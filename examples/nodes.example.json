@@ -1,0 +1,45 @@
+{
+  "subscription_combined": "https://{SUB_DOMAIN}:2097/{COMBINED_TOKEN}",
+  "_note_combined": "由 archi-sub 自托管聚合服务提供的「一个 URL 导入全部出口」合并订阅(HTTPS / Let's Encrypt)。详见 src/archi-sub-server.py 与 examples/archi-sub-routes.example.json。",
+  "nodes": {
+    "USA-LAX-A1": {
+      "label": "美国 洛杉矶",
+      "country": "US",
+      "ip": "203.0.113.10",
+      "remote_port": 443,
+      "socks": 10828,
+      "http": 10829,
+      "outbound": "proxy-la",
+      "panel": "https://203.0.113.10:2053/{PANEL_PATH}/panel/",
+      "subscription": "https://203.0.113.10:2096/sub/{SUBSCRIPTION_TOKEN}",
+      "enabled": true,
+      "note": "主节点示例。生产使用前替换为真实节点。"
+    },
+    "NLD-AMS-A1": {
+      "label": "荷兰 阿姆斯特丹",
+      "country": "NL",
+      "ip": "198.51.100.20",
+      "remote_port": 443,
+      "socks": 10818,
+      "http": 10819,
+      "outbound": "proxy-ams",
+      "panel": "https://198.51.100.20:2053/{PANEL_PATH}/panel/",
+      "subscription": "https://198.51.100.20:2096/sub/{SUBSCRIPTION_TOKEN}",
+      "enabled": true,
+      "note": "备用节点示例。生产使用前替换为真实节点。"
+    },
+    "USA-LAX-A2": {
+      "label": "美国 洛杉矶",
+      "country": "US",
+      "ip": "192.0.2.30",
+      "remote_port": 443,
+      "socks": 10838,
+      "http": 10839,
+      "outbound": "proxy-la2",
+      "panel": "https://192.0.2.30:2053/{PANEL_PATH}/panel/",
+      "subscription": "https://{SUB_DOMAIN}:2096/sub/{SUBSCRIPTION_TOKEN}",
+      "enabled": true,
+      "note": "备用节点示例。节点由 Xray-core 承载 443,3x-ui 仅提供订阅。生产使用前替换为真实节点。"
+    }
+  }
+}

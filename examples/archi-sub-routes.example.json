@@ -1,0 +1,13 @@
+{
+  "_note": "令牌 -> 内容文件 映射示例。生产使用前用不可猜测的随机令牌替换占位符;本文件与内容文件(*.b64,均为 vless 链接拼接后的 base64)应放在服务器 /opt/archi-sub/routes/ 下,且 gitignore,切勿提交。",
+  "_layout": {
+    "combined.b64": "全部节点的 vless 链接按行拼接后的 base64",
+    "lax.b64": "单节点(洛杉矶)的 vless 链接 base64",
+    "ams.b64": "单节点(阿姆斯特丹)的 vless 链接 base64",
+    "cal.b64": "单节点(加州)的 vless 链接 base64"
+  },
+  "{COMBINED_TOKEN}": "combined.b64",
+  "{LAX_TOKEN}": "lax.b64",
+  "{AMS_TOKEN}": "ams.b64",
+  "{CAL_TOKEN}": "cal.b64"
+}

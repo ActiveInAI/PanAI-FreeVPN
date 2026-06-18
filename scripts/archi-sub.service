@@ -1,0 +1,14 @@
+[Unit]
+Description=PanAI-Free self-hosted subscription aggregator (archi-sub)
+After=network.target
+
+[Service]
+# 安装:把 src/archi-sub-server.py 放到 /opt/archi-sub/server.py
+ExecStart=/usr/bin/python3 /opt/archi-sub/server.py
+Environment=ARCHI_SUB_DIR=/opt/archi-sub
+Environment=ARCHI_SUB_PORT=2097
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

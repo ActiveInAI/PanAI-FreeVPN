@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=PanAI-Free Tray
+Name[zh_CN]=PanAI-Free 托盘
+Comment=PanAI-Free Xray 代理状态托盘图标
+Exec=/usr/bin/python3 ${HOME}/.local/share/panai-free/tray.py
+Icon=network-vpn
+Terminal=false
+Categories=Network;
+StartupNotify=false
+X-GNOME-Autostart-enabled=true
+Hidden=false

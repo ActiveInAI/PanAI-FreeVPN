@@ -1,0 +1,16 @@
+__pycache__/
+*.pyc
+nodes.json
+mode.json
+*.bak*
+*.log
+*.zip
+.env
+.env.*
+
+# archi-sub 自托管订阅:真实令牌映射、订阅内容、证书 —— 一律不入库
+routes/
+*.b64
+cert.pem
+key.pem
+*.example.b64
