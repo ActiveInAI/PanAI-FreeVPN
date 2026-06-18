@@ -58,21 +58,21 @@ PanAI-Free 可以借鉴和兼容 Xray、v2rayN、v2rayNG，但必须分清“协
 PanAI-Free Client 已作为独立 GPL 项目发布：
 
 - Release 页面：<https://github.com/ActiveInAI/PanAI-Free-Client/releases/latest>
-- v0.5.1：<https://github.com/ActiveInAI/PanAI-Free-Client/releases/tag/v0.5.1>
-- Windows x64：<https://github.com/ActiveInAI/PanAI-Free-Client/releases/download/v0.5.1/PanAI-Free-Client-windows-x86_64.exe>
-- Windows arm64：<https://github.com/ActiveInAI/PanAI-Free-Client/releases/download/v0.5.1/PanAI-Free-Client-windows-arm64.exe>
-- Linux x64：<https://github.com/ActiveInAI/PanAI-Free-Client/releases/download/v0.5.1/PanAI-Free-Client-linux-x86_64>
-- Linux arm64：<https://github.com/ActiveInAI/PanAI-Free-Client/releases/download/v0.5.1/PanAI-Free-Client-linux-arm64>
-- macOS x64：<https://github.com/ActiveInAI/PanAI-Free-Client/releases/download/v0.5.1/PanAI-Free-Client-macos-x86_64>
-- macOS arm64：<https://github.com/ActiveInAI/PanAI-Free-Client/releases/download/v0.5.1/PanAI-Free-Client-macos-arm64>
-- Android debug APK：<https://github.com/ActiveInAI/PanAI-Free-Client/releases/download/v0.5.1/PanAI-Free-Client-android-universal-debug.apk>
-- Android unsigned release APK：<https://github.com/ActiveInAI/PanAI-Free-Client/releases/download/v0.5.1/PanAI-Free-Client-android-universal-release-unsigned.apk>
-- Android unsigned release AAB：<https://github.com/ActiveInAI/PanAI-Free-Client/releases/download/v0.5.1/PanAI-Free-Client-android-universal-release-unsigned.aab>
-- iOS simulator：<https://github.com/ActiveInAI/PanAI-Free-Client/releases/download/v0.5.1/PanAI-Free-Client-ios-simulator.zip>
-- iOS Xcode source：<https://github.com/ActiveInAI/PanAI-Free-Client/releases/download/v0.5.1/PanAI-Free-Client-ios-source.zip>
-- Python wheel：<https://github.com/ActiveInAI/PanAI-Free-Client/releases/download/v0.5.1/architoken_vpn_client-0.5.1-py3-none-any.whl>
+- v0.5.2：<https://github.com/ActiveInAI/PanAI-Free-Client/releases/tag/v0.5.2>
+- Windows x64：<https://github.com/ActiveInAI/PanAI-Free-Client/releases/download/v0.5.2/PanAI-Free-Client-windows-x86_64.exe>
+- Windows arm64：<https://github.com/ActiveInAI/PanAI-Free-Client/releases/download/v0.5.2/PanAI-Free-Client-windows-arm64.exe>
+- Linux x64：<https://github.com/ActiveInAI/PanAI-Free-Client/releases/download/v0.5.2/PanAI-Free-Client-linux-x86_64>
+- Linux arm64：<https://github.com/ActiveInAI/PanAI-Free-Client/releases/download/v0.5.2/PanAI-Free-Client-linux-arm64>
+- macOS x64：<https://github.com/ActiveInAI/PanAI-Free-Client/releases/download/v0.5.2/PanAI-Free-Client-macos-x86_64>
+- macOS arm64：<https://github.com/ActiveInAI/PanAI-Free-Client/releases/download/v0.5.2/PanAI-Free-Client-macos-arm64>
+- Android debug APK：<https://github.com/ActiveInAI/PanAI-Free-Client/releases/download/v0.5.2/PanAI-Free-Client-android-universal-debug.apk>
+- Android unsigned release APK：<https://github.com/ActiveInAI/PanAI-Free-Client/releases/download/v0.5.2/PanAI-Free-Client-android-universal-release-unsigned.apk>
+- Android unsigned release AAB：<https://github.com/ActiveInAI/PanAI-Free-Client/releases/download/v0.5.2/PanAI-Free-Client-android-universal-release-unsigned.aab>
+- iOS simulator：<https://github.com/ActiveInAI/PanAI-Free-Client/releases/download/v0.5.2/PanAI-Free-Client-ios-simulator.zip>
+- iOS Xcode source：<https://github.com/ActiveInAI/PanAI-Free-Client/releases/download/v0.5.2/PanAI-Free-Client-ios-source.zip>
+- Python wheel：<https://github.com/ActiveInAI/PanAI-Free-Client/releases/download/v0.5.2/panai_free_client-0.5.2-py3-none-any.whl>
 
-说明：Windows、Linux、macOS 已覆盖 x64 与 arm64。Android 已接入 `VpnService`、Xray 配置生成、私有 `xray + tun2socks` 或单体 `runner` 运行器注入、运行时缺失保护，并在 CI 中预留 Android keystore 签名入口；未配置私有签名材料时只发布 debug APK、未签名 release APK 和未签名 AAB。iOS 已接入嵌入式 PacketTunnel extension、`PacketRuntime` / `PacketRunner` 私有内核挂钩、NetworkExtension 配置管理和签名导出脚本；未配置 Apple 证书、描述文件和私有 PacketCore 时只发布 simulator 构建和 Xcode 源码包。`v0.5.1` 已使用新版 GitHub Actions 重新打包，并固定 Windows x64 构建到 `windows-2025-vs2026`。生产运行器、证书、keystore、描述文件必须通过 GitHub Actions secrets 或私有包注入，不提交到公开仓库。
+说明：Windows、Linux、macOS 已覆盖 x64 与 arm64。Android 已接入 `VpnService`、Xray 配置生成、私有 `xray + tun2socks` 或单体 `runner` 运行器注入、运行时缺失保护，并在 CI 中预留 Android keystore 签名入口；未配置私有签名材料时只发布 debug APK、未签名 release APK 和未签名 AAB。iOS 已接入嵌入式 PacketTunnel extension、`PacketRuntime` / `PacketRunner` 私有内核挂钩、NetworkExtension 配置管理和签名导出脚本；未配置 Apple 证书、描述文件和私有 PacketCore 时只发布 simulator 构建和 Xcode 源码包。`v0.5.2` 已使用新版 GitHub Actions 重新打包，并固定 Windows x64 构建到 `windows-2025-vs2026`。生产运行器、证书、keystore、描述文件必须通过 GitHub Actions secrets 或私有包注入，不提交到公开仓库。
 
 ### 运维端工具
 
