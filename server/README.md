@@ -3,11 +3,20 @@
 本目录是**面板后端**的参考实现，部署在服务器（生产为 `93:/opt/panai-panel`，端口 9009），
 不随桌面 `install.sh` 安装。
 
-## deploy-api-handler.py — 自动部署端点
+## deploy-api-handler.py — 自动部署端点（异步任务）
 
-面板前端「自动部署新节点」卡片 POST 同源 `/deploy/kiwivm` → 反代到本服务 → 调
-`../src/deploy-remote.py` 执行「KiwiVM 重装 → SSH 推 `deploy-reality-node.sh` → 抓 `vless://`」，
-回 `{ok, vless, log}`。
+面板前端「自动部署新节点」卡片走异步：
+
+| 端点 | 作用 |
+|---|---|
+| `POST /deploy/kiwivm` | 校验入参 → 入队 → 起后台线程，立即返 `{job_id, status:"queued"}`（202）。非法入参 400。|
+| `GET /deploy/status/{job_id}` | 查任务状态：`{status: queued\|running\|done, ok?, vless?, log?, error?}`；`done` 即终态。未知 id → 404。|
+| `GET /deploy/health` | 探活 + 报告 deploy-remote.py 是否就位。|
+
+任务体调 `../src/deploy-remote.py`：「KiwiVM 重装 → SSH 推 `deploy-reality-node.sh` → 抓 `vless://`」。
+
+> 部署耗时数分钟，故用异步：避免同步长连接被代理超时 / 关页丢任务。任务存储为**进程内内存**
+> （重启即失、单机），真生产宜换持久队列（Redis/DB）+ 多 worker。
 
 ```bash
 pip install -r server/requirements.txt
