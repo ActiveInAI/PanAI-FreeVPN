@@ -1,0 +1,5 @@
+# PanAI-FreeVPN 9009 后端「自动部署」handler 依赖（仅服务器侧需要）
+# 桌面客户端 / 编排器不需要这些。版本取官方最新稳定版（对齐最新策略）。
+fastapi
+uvicorn
+paramiko

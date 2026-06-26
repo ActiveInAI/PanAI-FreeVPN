@@ -14,3 +14,10 @@ routes/
 cert.pem
 key.pem
 *.example.b64
+
+# 远程自动部署:厂商 API 凭据、节点 payload(含真实 vless 凭据)、运行时产物 —— 一律不入库
+.runtime/
+*.node.json
+*.creds.json
+kiwivm*.json
+!examples/*.example.json
