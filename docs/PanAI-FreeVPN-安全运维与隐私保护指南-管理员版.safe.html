@@ -6,7 +6,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <meta name="referrer" content="no-referrer">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self' 'unsafe-inline' data: blob:; img-src 'self' data:; connect-src 'none'; font-src 'self' data:; base-uri 'none'; form-action 'none'">
-<title>PanAI-Free · 安全运维与隐私保护指南</title>
+<title>PanAI-FreeVPN · 安全运维与隐私保护指南</title>
 <style>
 :root {
   --ink:#ebe6d8; --ink-dim:#a9a18e; --ink-mute:#6e695a;
@@ -153,7 +153,7 @@ td.okc{color:var(--signal)} td.warnc{color:var(--warn)} td.noc{color:var(--dange
       <tr><td>成员参数文件</td><td class="m">/root/{MEMBER_ID}.env</td><td>root 600</td><td>临时使用；发放后可归档到密码库</td></tr>
       <tr><td>本机客户端配置</td><td class="m">/etc/xray-client/config.json</td><td>root 600/640</td><td>含成员出站参数，禁止贴日志</td></tr>
       <tr><td>用户 HTML 手册</td><td class="m">*.html</td><td>可发</td><td>必须无真实凭证</td></tr>
-      <tr><td>备份</td><td class="m">/opt/panai-free/backups/</td><td>root 700</td><td>建议加密后异地保存</td></tr>
+      <tr><td>备份</td><td class="m">/opt/panai-freevpn/backups/</td><td>root 700</td><td>建议加密后异地保存</td></tr>
     </tbody>
   </table>
   <div class="cmd"><button class="copy" data-copy="1">COPY</button># 服务端权限基线
@@ -193,7 +193,7 @@ sudo chmod 600 /etc/xray-client/config.json</div>
 <section id="o02" class="block">
   <div class="sect-head"><div class="sect-num">02</div><div><div class="sect-title">文档防外泄脱敏检查</div><div class="sect-en">Redaction Gate</div></div></div>
   <p>每次把 HTML/Markdown/PDF 发给用户前，先运行脱敏扫描。若命中 VPN URL、UUID、私钥、公钥、非批准真实 IP、面板路径、Webhook Token，就不允许发出。管理员版允许出现当前生产节点 IP，但用户版不允许出现完整凭证。</p>
-  <div class="cmd"><button class="copy" data-copy="1">COPY</button>cat &gt; /tmp/panai-free-redaction-scan.py &lt;&lt;&#x27;PY&#x27;
+  <div class="cmd"><button class="copy" data-copy="1">COPY</button>cat &gt; /tmp/panai-freevpn-redaction-scan.py &lt;&lt;&#x27;PY&#x27;
 import re, sys, pathlib
 
 # 允许出现的文档/本机地址：环回、私网、RFC 5737 文档地址、占位符
@@ -247,9 +247,9 @@ for fname in sys.argv[1:]:
 sys.exit(1 if failed else 0)
 PY
 
-python3 /tmp/panai-free-doc-redaction-scan.py \
-  &quot;PanAI-Free-团队安全接入指南.html&quot; \
-  &quot;PanAI-Free-安全运维与隐私保护指南.html&quot;</div>
+python3 /tmp/panai-freevpn-doc-redaction-scan.py \
+  &quot;PanAI-FreeVPN-团队安全接入指南.html&quot; \
+  &quot;PanAI-FreeVPN-安全运维与隐私保护指南.html&quot;</div>
   <div class="ok"><div class="box-title">CI 建议</div><p>把扫描脚本放进内部仓库的 pre-commit 或 CI。任何含 <code>vless&#58;//</code>、UUID、真实公网 IP 的文档提交都直接失败。</p></div>
 </section>
 
@@ -289,7 +289,7 @@ EOF
 sudo logrotate -d /etc/logrotate.d/xray
 
 # 删除本机临时成员参数文件
-shred -u /tmp/panai-free-*.env 2&gt;/dev/null || rm -f /tmp/panai-free-*.env</div>
+shred -u /tmp/panai-freevpn-*.env 2&gt;/dev/null || rm -f /tmp/panai-freevpn-*.env</div>
   <div class="warn"><div class="box-title">排障窗口</div><p>需要打开 access log 时，先声明窗口，例如“打开 20 分钟排障”，排障后关闭并清理。不要长期记录用户访问目标域名。</p></div>
 </section>
 
@@ -306,7 +306,7 @@ shred -u /tmp/panai-free-*.env 2&gt;/dev/null || rm -f /tmp/panai-free-*.env</di
     </tbody>
   </table>
   <div class="cmd"><button class="copy" data-copy="1">COPY</button># 本机 xray-client 动态状态检查：期望出口取 config.json 第一条 outbound
-cat &gt; /tmp/panai-free-health.sh &lt;&lt;&#x27;EOF&#x27;
+cat &gt; /tmp/panai-freevpn-health.sh &lt;&lt;&#x27;EOF&#x27;
 #!/usr/bin/env bash
 set -euo pipefail
 
@@ -336,8 +336,8 @@ else
 fi
 EOF
 
-chmod +x /tmp/panai-free-health.sh
-/tmp/panai-free-health.sh</div>
+chmod +x /tmp/panai-freevpn-health.sh
+/tmp/panai-freevpn-health.sh</div>
 </section>
 
 <section id="o05" class="block">
@@ -379,12 +379,12 @@ sudo systemctl restart xray-client</div>
       <tr><td>NAS/Router</td><td>插件是否支持 Reality</td><td>把个人链接装到路由器导致全家共享</td><td>单独给路由器建低权限凭证</td></tr>
     </tbody>
   </table>
-  <div class="ok"><div class="box-title">PanAI-Free 托盘基线</div><p>桌面托盘只展示 <strong>全局代理</strong> 与 <strong>国内直连</strong> 两个模式。状态灯采用交通灯语义：绿色正常，黄色预警或可切换，红色异常。系统代理仅作为命令行高级兜底，不作为日常模式发放。</p></div>
+  <div class="ok"><div class="box-title">PanAI-FreeVPN 托盘基线</div><p>桌面托盘只展示 <strong>全局代理</strong> 与 <strong>国内直连</strong> 两个模式。状态灯采用交通灯语义：绿色正常，黄色预警或可切换，红色异常。系统代理仅作为命令行高级兜底，不作为日常模式发放。</p></div>
   <div class="ok"><div class="box-title">安全支持模板</div><p>“请只发：平台、客户端名称、是否显示 connected、测试页出口 IP 是否等于管理员告知值、错误码。不要发完整配置链接、二维码或 JSON。”</p></div>
 </section>
 
 <footer class="footer">
-  <span>PanAI-Free · OPS PRIVACY EDITION</span>
+  <span>PanAI-FreeVPN · OPS PRIVACY EDITION</span>
   <span>Redaction first · least logging</span>
   <span>2026-04-28</span>
 </footer>

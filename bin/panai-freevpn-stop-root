@@ -1,0 +1,3 @@
+#!/bin/bash
+# PanAI-FreeVPN 停止代理(断开 VPN)
+systemctl stop panai-freevpn-xray-tun.service xray-client

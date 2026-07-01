@@ -1,9 +1,9 @@
 [Desktop Entry]
 Type=Application
-Name=PanAI-Free Tray
-Name[zh_CN]=PanAI-Free 托盘
-Comment=PanAI-Free Xray 代理状态托盘图标
-Exec=/usr/bin/python3 ${HOME}/.local/share/panai-free/tray.py
+Name=PanAI-FreeVPN Tray
+Name[zh_CN]=PanAI-FreeVPN 托盘
+Comment=PanAI-FreeVPN Xray 代理状态托盘图标
+Exec=/usr/bin/python3 ${HOME}/.local/share/panai-freevpn/tray.py
 Icon=network-vpn
 Terminal=false
 Categories=Network;

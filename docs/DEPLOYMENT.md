@@ -1,6 +1,6 @@
 # 部署流程
 
-本文档描述 PanAI-Free 的生产部署步骤。公开仓库只提供工具与模板，不包含真实生产凭证。
+本文档描述 PanAI-FreeVPN 的生产部署步骤。公开仓库只提供工具与模板，不包含真实生产凭证。
 
 ## 1. VPS 侧
 
@@ -59,13 +59,75 @@ curl -fsS --socks5-hostname 127.0.0.1:10808 https://api.ipify.org
 curl -fsS --proxy http://127.0.0.1:10809 https://www.google.com/generate_204
 ```
 
+### 1.5 远程自动部署（厂商 API + 返佣）
+
+把 1.2–1.4 的「重装 → 部署 → 出 vless」全自动化，由 `src/deploy-remote.py` 编排，
+供应商驱动在 `src/providers.py`（Registry over Enum：每家一个 `@register` 驱动）。
+
+商业闭环：本产品不直接收费，靠 VPS 返佣变现。
+
+> **买机器走返佣链接（搬瓦工 BandwagonHost）：**
+> <https://bandwagonhost.com/aff.php?aff=81547>
+
+第一个驱动 = 搬瓦工 / KiwiVM。**KiwiVM API 只能管已有机器（重装/重启/查信息），
+不能 API 开机** —— 所以「买」这步必须经上面返佣链接人工下单，API 仅接管「重装 → 部署」。
+凭据 = `veid` + `api_key`（KiwiVM 控制面板可查、可重置）；重装时厂商临时生成的 root 密码
+是用完即抛的瞬时值，不落库。
+
+```bash
+# 离线演练（不触网、不动机器）
+python3 src/deploy-remote.py --provider kiwivm --node-code USA-LAX-A1 \
+    --label "美国 洛杉矶" --country US --dry-run
+
+# 真跑（凭据走环境变量，避免落命令行历史；需 paramiko）
+pip install --upgrade paramiko
+KIWIVM_VEID=... KIWIVM_API_KEY=... \
+python3 src/deploy-remote.py --provider kiwivm --node-code USA-LAX-A1 \
+    --label "美国 洛杉矶" --country US --register
+```
+
+> 注：安装后脚本平铺在 `~/.local/share/panai-freevpn/`，`deploy-reality-node.sh` 不在其中，
+> 此时用 `--deploy-script <路径>` 指向脚本。KiwiVM 的 JSON 字段名（`rootpassword` /
+> `ssh_port` / `ip_addresses`）按 64clouds API 编写，**首次接真号需校验一次**再投产。
+
+### 1.6 网页端一键部署（面板 + 9009 后端 handler）
+
+面板（`panel/`）节点页有「自动部署新节点」卡片：买机器（返佣链接）→ 填 VEID/API key →
+一键部署。前端只「发起」，POST 同源 `/deploy/kiwivm`；真正的 SSH 出站部署由后端执行。
+
+后端参考实现：`server/deploy-api-handler.py`（FastAPI，薄壳调 `src/deploy-remote.py`）。
+
+```bash
+# 9009 后端机器上
+pip install fastapi uvicorn paramiko
+export PANAI_DEPLOY_KEYS="<允许部署的 admin uuid，逗号分隔>"   # 未配置=一律拒绝
+python3 server/deploy-api-handler.py        # 默认 127.0.0.1:9009
+```
+
+鉴权：请求头 `Hiddify-API-Key` 必须在 `PANAI_DEPLOY_KEYS` 白名单内（默认安全：不配置即全拒）。
+此端点能重装任意 VPS，**只能挂在面板反代之后 + HTTPS，严禁公网裸放**。
+
+面板同源反代（nginx 示例，与既有 `/api/v2` 同套路）：
+
+```nginx
+location /deploy/ {
+    proxy_pass http://127.0.0.1:9009;
+    proxy_read_timeout 1800s;   # 重装+部署可达数分钟
+    proxy_set_header Host $host;
+}
+```
+
+契约为**异步任务**：`POST /deploy/kiwivm` 立即入队返 `{job_id, status:"queued"}`，前端轮询
+`GET /deploy/status/{job_id}` 至 `status:"done"`。避免同步长连接被代理超时 / 关页丢任务。
+（任务存储为进程内内存，真生产宜换持久队列 + 多 worker。）
+
 ## 2. Linux 客户端 / 运维端
 
 ### 2.1 安装用户态文件
 
 ```bash
-git clone https://github.com/ActiveInAI/PanAI-Free.git
-cd PanAI-Free
+git clone https://github.com/ActiveInAI/PanAI-FreeVPN.git
+cd PanAI-FreeVPN
 ./install.sh
 ```
 
@@ -98,7 +160,7 @@ TUN 层用于接管系统流量。生产环境可以使用 sing-box 作为外围
 
 建议：
 
-- TUN 接口名：`panai-free`
+- TUN 接口名：`panai-freevpn`
 - 国内直连：国内 IP/域名直连
 - 国外代理：转发到 Xray `10808/10809`
 - DNS：DoH 或可信 DNS，上游配置由生产环境决定

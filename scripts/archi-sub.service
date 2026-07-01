@@ -1,5 +1,5 @@
 [Unit]
-Description=PanAI-Free self-hosted subscription aggregator (archi-sub)
+Description=PanAI-FreeVPN self-hosted subscription aggregator (archi-sub)
 After=network.target
 
 [Service]

@@ -1,15 +1,15 @@
 # 全平台客户端策略
 
-PanAI-Free 的全平台路线分为两层：协议兼容优先，代码复用谨慎。
+PanAI-FreeVPN 的全平台路线分为两层：协议兼容优先，代码复用谨慎。
 
 独立客户端仓库：
 
-- Repository: <https://github.com/ActiveInAI/PanAI-Free-Client>
+- Repository: <https://github.com/ActiveInAI/PanAI-FreeVPN-Client>
 - License: GPL-3.0-or-later
 - Scope: Windows / Linux / macOS / Android / iOS simulator 客户端构建
 - Relationship: 本仓库继续负责运维、部署、Linux 托盘和服务端文档；客户端仓库负责面向用户的全平台软件。
-- Latest release: <https://github.com/ActiveInAI/PanAI-Free-Client/releases/latest>
-- Current release: <https://github.com/ActiveInAI/PanAI-Free-Client/releases/tag/v0.5.1>
+- Latest release: <https://github.com/ActiveInAI/PanAI-FreeVPN-Client/releases/latest>
+- Current release: <https://github.com/ActiveInAI/PanAI-FreeVPN-Client/releases/tag/v0.5.1>
 
 ## 可以直接借鉴的内容
 
@@ -24,13 +24,13 @@ PanAI-Free 的全平台路线分为两层：协议兼容优先，代码复用谨
 
 ## 需要谨慎的内容
 
-v2rayN 和 v2rayNG 都是 GPL-3.0 项目。如果直接复制、fork、修改并分发它们的代码，PanAI-Free 的衍生客户端必须遵守 GPL-3.0，包括提供对应源码和保留许可证声明。
+v2rayN 和 v2rayNG 都是 GPL-3.0 项目。如果直接复制、fork、修改并分发它们的代码，PanAI-FreeVPN 的衍生客户端必须遵守 GPL-3.0，包括提供对应源码和保留许可证声明。
 
 更稳妥的路线：
 
-1. 本仓库维护 PanAI-Free 的配置、节点、订阅、二维码、诊断和运维能力。
-2. Windows 用户先使用 v2rayN 官方客户端导入 PanAI-Free 订阅。
-3. Android 用户先使用 v2rayNG 官方客户端导入 PanAI-Free 订阅。
+1. 本仓库维护 PanAI-FreeVPN 的配置、节点、订阅、二维码、诊断和运维能力。
+2. Windows 用户先使用 v2rayN 官方客户端导入 PanAI-FreeVPN 订阅。
+3. Android 用户先使用 v2rayNG 官方客户端导入 PanAI-FreeVPN 订阅。
 4. 如果后续需要自研客户端，优先写独立 UI 和配置生成器，通过 Xray-core 或系统服务调用实现，不直接复制 GPL 客户端代码。
 5. 如果决定 fork v2rayN/v2rayNG，则建立单独仓库并按 GPL-3.0 发布完整源码。
 
@@ -85,7 +85,7 @@ v2rayN 和 v2rayNG 都是 GPL-3.0 项目。如果直接复制、fork、修改并
 
 第二阶段：
 
-- 开发 PanAI-Free Windows 配置助手。
+- 开发 PanAI-FreeVPN Windows 配置助手。
 - 检测 v2rayN 安装路径。
 - 一键导入订阅。
 - 调用 v2rayN 或 Xray-core 进行延迟和出口检查。

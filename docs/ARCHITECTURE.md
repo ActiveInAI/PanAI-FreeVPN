@@ -1,4 +1,4 @@
-# PanAI-Free 架构
+# PanAI-FreeVPN 架构
 
 ## 分层
 
@@ -11,7 +11,7 @@
 本机接入层
   ├─ Xray SOCKS 10808
   ├─ Xray HTTP 10809
-  └─ TUN 接口 panai-free
+  └─ TUN 接口 panai-freevpn
         │
         ▼
 路由层

@@ -1,0 +1,106 @@
+import { Grid, Card, CardContent, Box, Typography, LinearProgress, Stack, Avatar } from '@mui/material';
+import PeopleRoundedIcon from '@mui/icons-material/PeopleRounded';
+import BoltRoundedIcon from '@mui/icons-material/BoltRounded';
+import SouthRoundedIcon from '@mui/icons-material/SouthRounded';
+import NorthRoundedIcon from '@mui/icons-material/NorthRounded';
+import MemoryRoundedIcon from '@mui/icons-material/MemoryRounded';
+import { useServerStatus, useUsers } from '../lib/api';
+import { GOLD_GRADIENT } from '../theme';
+
+function fmtBytes(n = 0) {
+  const u = ['B', 'KB', 'MB', 'GB', 'TB'];
+  let i = 0; let v = n;
+  while (v >= 1024 && i < u.length - 1) { v /= 1024; i++; }
+  return `${v.toFixed(v < 10 && i > 0 ? 2 : 0)} ${u[i]}`;
+}
+
+function StatCard({ icon, label, value, sub, accent }: {
+  icon: React.ReactNode; label: string; value: string; sub?: string; accent?: string;
+}) {
+  return (
+    <Card>
+      <CardContent>
+        <Stack direction="row" spacing={2} sx={{ alignItems: 'center' }}>
+          <Avatar variant="rounded" sx={{ background: accent ?? GOLD_GRADIENT, color: '#1a1205', width: 52, height: 52 }}>
+            {icon}
+          </Avatar>
+          <Box>
+            <Typography variant="body2" color="text.secondary">{label}</Typography>
+            <Typography variant="h5">{value}</Typography>
+            {sub && <Typography variant="caption" color="text.secondary">{sub}</Typography>}
+          </Box>
+        </Stack>
+      </CardContent>
+    </Card>
+  );
+}
+
+export default function Dashboard() {
+  const ss = useServerStatus();
+  const users = useUsers();
+  const sys = ss.data?.stats?.system ?? {};
+  const ramPct = sys.ram_total ? Math.round(((sys.ram_used ?? 0) / sys.ram_total) * 100) : 0;
+  const onlineUsers = (users.data ?? []).filter((u) => u.is_active).length;
+
+  return (
+    <Box>
+      <Grid container spacing={2.5}>
+        <Grid size={{ xs: 12, sm: 6, md: 3 }}>
+          <StatCard icon={<PeopleRoundedIcon />} label="用户总数" value={String(users.data?.length ?? '—')}
+            sub={`${onlineUsers} 个活跃`} />
+        </Grid>
+        <Grid size={{ xs: 12, sm: 6, md: 3 }}>
+          <StatCard icon={<SouthRoundedIcon />} label="实时下行" value={`${fmtBytes(sys.bytes_recv)}/s`}
+            sub={`累计 ${fmtBytes(sys.bytes_recv_cumulative)}`} accent="linear-gradient(135deg,#3ddc97,#2bb673)" />
+        </Grid>
+        <Grid size={{ xs: 12, sm: 6, md: 3 }}>
+          <StatCard icon={<NorthRoundedIcon />} label="实时上行" value={`${fmtBytes(sys.bytes_sent)}/s`}
+            sub={`累计 ${fmtBytes(sys.bytes_sent_cumulative)}`} accent="linear-gradient(135deg,#7c9cff,#5a78e0)" />
+        </Grid>
+        <Grid size={{ xs: 12, sm: 6, md: 3 }}>
+          <StatCard icon={<BoltRoundedIcon />} label="连接数 / 独立IP"
+            value={`${sys.total_connections ?? 0} / ${sys.total_unique_ips ?? 0}`} sub="实时"
+            accent="linear-gradient(135deg,#ffb347,#ff7c5c)" />
+        </Grid>
+
+        <Grid size={{ xs: 12, md: 6 }}>
+          <Card>
+            <CardContent>
+              <Stack direction="row" spacing={1.5} sx={{ alignItems: 'center', mb: 2 }}>
+                <MemoryRoundedIcon color="primary" />
+                <Typography variant="h6">服务器资源 (主面板节点)</Typography>
+              </Stack>
+              <Typography variant="body2" color="text.secondary">内存 {fmtBytes(sys.ram_used)} / {fmtBytes(sys.ram_total)} ({ramPct}%)</Typography>
+              <LinearProgress variant="determinate" value={ramPct} sx={{ my: 1, height: 10, borderRadius: 6 }} />
+              <Typography variant="body2" color="text.secondary">CPU {Math.round(sys.cpu_percent ?? 0)}%</Typography>
+              <LinearProgress variant="determinate" value={Math.round(sys.cpu_percent ?? 0)} color="warning" sx={{ mt: 1, height: 10, borderRadius: 6 }} />
+            </CardContent>
+          </Card>
+        </Grid>
+        <Grid size={{ xs: 12, md: 6 }}>
+          <Card sx={{ height: '100%' }}>
+            <CardContent>
+              <Typography variant="h6" sx={{ mb: 1 }}>加密 / 协议</Typography>
+              <Stack spacing={1}>
+                <Row k="核心" v="Xray-core (latest)" />
+                <Row k="传输安全" v="REALITY · 伪装 www.apple.com" />
+                <Row k="数据加密" v="ML-KEM-768 后量子 (mlkem768x25519plus)" hot />
+                <Row k="端口" v="443" />
+                <Row k="节点" v="美国LAX-A1 · 荷兰AMS-A1 · 美国LAX-A2" />
+              </Stack>
+            </CardContent>
+          </Card>
+        </Grid>
+      </Grid>
+    </Box>
+  );
+}
+
+function Row({ k, v, hot }: { k: string; v: string; hot?: boolean }) {
+  return (
+    <Stack direction="row" sx={{ justifyContent: 'space-between', py: 0.75, borderBottom: '1px solid rgba(255,255,255,.06)' }}>
+      <Typography variant="body2" color="text.secondary">{k}</Typography>
+      <Typography variant="body2" sx={{ fontWeight: 600, color: hot ? 'primary.main' : 'text.primary' }}>{v}</Typography>
+    </Stack>
+  );
+}

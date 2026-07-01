@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# PanAI-Free — Xray Reality VPN 运维与全平台接入工具
+# PanAI-FreeVPN — Xray Reality VPN 运维与全平台接入工具
 # Copyright (C) 2026 ActiveInAI
 #
 # This program is free software: you can redistribute it and/or modify it under

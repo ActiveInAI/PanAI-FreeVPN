@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# PanAI-Free — Xray Reality VPN 运维与全平台接入工具
+# PanAI-FreeVPN — Xray Reality VPN 运维与全平台接入工具
 # Copyright (C) 2026 ActiveInAI
 #
 # This program is free software: you can redistribute it and/or modify it under
@@ -7,7 +7,7 @@
 # Software Foundation, either version 3 of the License, or (at your option) any
 # later version. See <https://www.gnu.org/licenses/agpl-3.0.html>.
 ###############################################################################
-# PanAI-Free · VLESS + Reality 服务端一键部署
+# PanAI-FreeVPN · VLESS + Reality 服务端一键部署
 # 目标: 全新 Ubuntu 22.04/24.04 KVM VPS
 # 产出: 安装 Xray-core, 运行时生成节点凭据, 启动服务, 打印 vless:// 链接
 # 约定: SNI=www.microsoft.com · flow=xtls-rprx-vision · fp=chrome

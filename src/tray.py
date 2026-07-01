@@ -1,12 +1,5 @@
 #!/usr/bin/env python3
-# PanAI-Free — Xray Reality VPN 运维与全平台接入工具
-# Copyright (C) 2026 ActiveInAI
-#
-# This program is free software: you can redistribute it and/or modify it under
-# the terms of the GNU Affero General Public License as published by the Free
-# Software Foundation, either version 3 of the License, or (at your option) any
-# later version. See <https://www.gnu.org/licenses/agpl-3.0.html>.
-# PanAI-Free · 桌面托盘指示器
+# PanAI-FreeVPN · 桌面托盘指示器
 # 依赖: python3-gi, gir1.2-ayatanaappindicator3-0.1
 
 import gi, os, signal, subprocess, threading, time, urllib.request, socket, json, warnings, html, re, tempfile
@@ -32,19 +25,28 @@ def re_match_ip(text):
 NODES = {
     "USA-LAX-A1": {
         "label": "美国 洛杉矶",
-        "ip": "203.0.113.10",
+        "ip": "93.179.112.188",
         "socks": 10828,
         "http": 10829,
-        "panel": "https://203.0.113.10:2053/{PANEL_PATH}/panel/",
+        "panel": "https://93.179.112.188:2053/nv9lbwry3PEtG9M2ko/panel/",
         "enabled": True,
-        "note": "主节点 · 续费后继续承载主流量",
+        "note": "主节点 · 默认出口",
+    },
+    "USA-LAX-A2": {
+        "label": "美国 洛杉矶",
+        "ip": "104.194.83.102",
+        "socks": 10838,
+        "http": 10839,
+        "panel": "http://104.194.83.102:17485/6TD9VEbQwNYHv9RRN9/",
+        "enabled": True,
+        "note": "备用节点 · 当前可用",
     },
     "NLD-AMS-A1": {
         "label": "荷兰 阿姆斯特丹",
-        "ip": "198.51.100.20",
+        "ip": "185.239.69.219",
         "socks": 10818,
         "http": 10819,
-        "panel": "https://198.51.100.20:2053/{PANEL_PATH}/panel/",
+        "panel": "https://185.239.69.219:2053/nv9lbwry3PEtG9M2ko/panel/",
         "enabled": True,
         "note": "备用节点 · 当前可用",
     },
@@ -53,15 +55,15 @@ DEFAULT_NODE = "USA-LAX-A1"
 AUTO_SOCKS_PORT = 10808
 AUTO_HTTP_PORT = 10809
 VPS_IPS = {node["ip"] for node in NODES.values()}
-OUTBOUND_TO_NODE = {"proxy-la": "USA-LAX-A1", "proxy-ams": "NLD-AMS-A1"}
+OUTBOUND_TO_NODE = {"proxy-la2": "USA-LAX-A2", "proxy-la": "USA-LAX-A1", "proxy-ams": "NLD-AMS-A1"}
 APP_DIR = Path(__file__).resolve().parent
 DOWNLOAD_DIR = Path.home() / "下载"
 REGISTRY_PATH = APP_DIR / "nodes.json"
 REGISTER_SCRIPT = str(APP_DIR / "register-node.py")
 DEFAULT_TEMPLATE_PATHS = [
-    DOWNLOAD_DIR / "PanAI-Free-运维管理文档.html",
-    DOWNLOAD_DIR / "PanAI-Free-安全版双文档" / "PanAI-Free-安全运维与隐私保护指南-管理员版.html",
-    DOWNLOAD_DIR / "PanAI-Free-安全版双文档" / "PanAI-Free-团队安全接入指南-全平台用户版.html",
+    DOWNLOAD_DIR / "PanAI-FreeVPN-运维管理文档.html",
+    DOWNLOAD_DIR / "PanAI-FreeVPN-安全版双文档" / "PanAI-FreeVPN-安全运维与隐私保护指南-管理员版.html",
+    DOWNLOAD_DIR / "PanAI-FreeVPN-安全版双文档" / "PanAI-FreeVPN-团队安全接入指南-全平台用户版.html",
 ]
 SWITCH_SCRIPT = str(APP_DIR / "switch-node.py")
 DIAG_SCRIPT = str(APP_DIR / "vpn-diagnose.py")
@@ -78,7 +80,7 @@ MODE_LABELS = {
     "proxy": "系统代理（高级兜底）",
 }
 BUILTIN_NODES = json.loads(json.dumps(NODES))
-BUILTIN_OUTBOUNDS = {"USA-LAX-A1": "proxy-la", "NLD-AMS-A1": "proxy-ams"}
+BUILTIN_OUTBOUNDS = {"USA-LAX-A2": "proxy-la2", "USA-LAX-A1": "proxy-la", "NLD-AMS-A1": "proxy-ams"}
 
 
 def node_outbound_tag(code, node=None):
@@ -154,29 +156,31 @@ class WebRTCCheckHandler(http.server.BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         return
 
-class AIFreeTray:
+class ArchITokenVPNTray:
     def __init__(self):
         self.indicator = AppIndicator.Indicator.new(
-            "panai-free",
+            "panai-freevpn",
             "network-vpn-symbolic",
             AppIndicator.IndicatorCategory.SYSTEM_SERVICES
         )
         self.indicator.set_status(AppIndicator.IndicatorStatus.ACTIVE)
-        self.indicator.set_title("PanAI-Free")
+        self.indicator.set_title("Arch-GPT-VPN")
 
         self.current_ip = "检测中..."
         self.service_active = False
         self.tun_active = False
         self.mode_status = {"mode": "tun", "label": MODE_LABELS["tun"]}
         self.active_node = DEFAULT_NODE
+        self.node_reachable = {}        # code -> bool(节点 443 是否可达),由 update_status 本地探测填充
         self.webrtc_server = None
         self.dot_pixbufs = {}
         self.install_theme()
         self.ensure_webrtc_server()
         self.build_menu()
-        
-        # 启动后台状态检测
+
+        # 启动后台状态检测 + 断网自愈看门狗
         threading.Thread(target=self.status_loop, daemon=True).start()
+        threading.Thread(target=self.watchdog_loop, daemon=True).start()
     
     def run_cmd(self, cmd, timeout=5):
         try:
@@ -250,7 +254,7 @@ class AIFreeTray:
         return out.strip() == "active"
 
     def check_tun_service(self):
-        out, _ = self.run_cmd("systemctl is-active panai-free-xray-tun.service")
+        out, _ = self.run_cmd("systemctl is-active panai-freevpn-xray-tun.service")
         return out.strip() == "active"
 
     def get_mode_status(self):
@@ -357,13 +361,47 @@ class AIFreeTray:
             self.indicator.set_icon_full("network-vpn-disconnected-symbolic", "已断开")
             self.indicator.set_label(" 🔴", "")
         
+        # 本地探测各节点 443 可达性(TCP connect,短超时;供菜单显示在线/不可达)
+        reach = {}
+        for code, node in NODES.items():
+            ip = node.get("ip")
+            if ip:
+                reach[code] = self.check_remote_port(ip, 443, timeout=2)
+        self.node_reachable = reach
+
         GLib.idle_add(self.rebuild_menu)
         return False
-    
+
     def status_loop(self):
         while True:
             self.update_status()
             time.sleep(CHECK_INTERVAL)
+
+    def _proxy_ok(self):
+        """经本机代理 10809 做一次轻量连通检测(204=通)。"""
+        _, rc = self.run_cmd(
+            "curl -s -o /dev/null -m 5 -x http://127.0.0.1:10809 http://www.gstatic.com/generate_204",
+            timeout=8,
+        )
+        return rc == 0
+
+    def watchdog_loop(self):
+        """断网自愈:连续多轮检测不通 → 自动修复(免密,无需人工)。"""
+        time.sleep(45)  # 开机后等服务就绪
+        fails = 0
+        while True:
+            if self._proxy_ok():
+                fails = 0
+            else:
+                fails += 1
+                if fails >= 2:  # 连续两轮(约 2.5 分钟)断网才自愈,避免误触
+                    self.notify("检测到断网,正在自动修复…")
+                    self.set_manual_proxy()
+                    self.run_cmd("sudo -n /usr/local/bin/panai-freevpn-repair-root", timeout=60)
+                    time.sleep(6)
+                    fails = 0
+                    self.notify("自动修复完成 ✅" if self._proxy_ok() else "自动修复后仍异常,请手动排查")
+            time.sleep(75)
     
     def build_menu(self):
         self.menu = Gtk.Menu()
@@ -447,8 +485,8 @@ class AIFreeTray:
             self.menu.remove(child)
         
         # 标题
-        self.append_item('<b>PanAI-Free 控制台</b>', markup=True)
-        self.append_item('<span foreground="#93c5fd">主节点 USA-LAX-A1</span>  |  <span foreground="#c4b5fd">备用 NLD-AMS-A1</span>', markup=True)
+        self.append_item('<b>Arch-GPT-VPN 控制台</b>', markup=True)
+        self.append_item('<span foreground="#93c5fd">主 USA-LAX-A1</span> · <span foreground="#c4b5fd">备 USA-LAX-A2 / NLD-AMS-A1</span>', markup=True)
         self.menu.append(Gtk.SeparatorMenuItem())
         
         # 状态
@@ -484,7 +522,7 @@ class AIFreeTray:
         proxy_text = "开启（高级兜底）" if manual_proxy else "关闭"
         tun_level = "ok" if self.tun_active else ("warn" if mode_code == "proxy" else "bad")
         proxy_level = "warn" if manual_proxy else "ok"
-        self.append_status_item(tun_level, f"TUN 路由层：{tun_text} · panai-free")
+        self.append_status_item(tun_level, f"TUN 路由层：{tun_text} · panai-freevpn")
         self.append_status_item(proxy_level, f"系统代理：{proxy_text}")
         
         self.menu.append(Gtk.SeparatorMenuItem())
@@ -511,9 +549,14 @@ class AIFreeTray:
         for code, node in NODES.items():
             selected = code == self.active_node
             role = "主节点" if code == DEFAULT_NODE else "备用"
+            reach = self.node_reachable.get(code)  # True/False/None(未探测)
+            dot = "● 在线" if reach else ("○ 不可达" if reach is False else "")
             if not node.get("enabled", True):
                 level = "bad"
                 health = "暂停"
+            elif reach is False:
+                level = "bad"
+                health = "不可达"
             elif selected and self.current_ip == node["ip"]:
                 level = "ok"
                 health = "当前出口"
@@ -521,11 +564,12 @@ class AIFreeTray:
                 level = "warn"
                 health = "已选择，待检测"
             else:
-                level = "warn"
+                level = "ok" if reach else "warn"
                 health = "可切换"
+            tail = f' · {dot}' if dot and health not in ("不可达",) else ''
             self.append_status_item(
                 level,
-                f'{role}：{code} · {node["label"]} · {node["ip"]} · {health}',
+                f'{role}：{code} · {node["label"]} · {node["ip"]} · {health}{tail}',
                 self.select_node,
                 code,
             )
@@ -534,26 +578,31 @@ class AIFreeTray:
         
         # 操作菜单
         actions = [
+            ("🔧 一键排查修复（离线）", self.diagnose_repair),
             ("刷新状态", lambda w: threading.Thread(target=self.update_status, daemon=True).start()),
             ("详细连接测试", self.test_connection),
             ("打开 WebRTC 检测页", self.open_webrtc_check),
             ("重启 Xray / TUN 服务", self.restart_service),
-            ("复制 SOCKS5 地址", self.copy_socks),
+            ("复制 SOCKS5 地址（10808）", self.copy_socks),
+            ("复制 HTTP 代理地址（10809）", self.copy_http),
             ("新增节点并导出 HTML", self.export_node_html_dialog),
             ("打开配置文件", self.open_config),
             ("查看实时日志", self.open_log),
-            ("打开当前节点 3x-ui 面板", self.open_panel),
+            ("打开管理面板（Arch-GPT-VPN）", self.open_panel_web),
         ]
         for label, cb in actions:
             item = Gtk.MenuItem(label=label)
             item.connect('activate', cb)
             self.menu.append(item)
-        
+
         self.menu.append(Gtk.SeparatorMenuItem())
-        
-        quit_item = Gtk.MenuItem(label="退出托盘（代理服务继续运行）")
-        quit_item.connect('activate', self.quit)
-        self.menu.append(quit_item)
+
+        quit_keep = Gtk.MenuItem(label="退出托盘（代理继续运行,仍可上网）")
+        quit_keep.connect('activate', self.quit)
+        self.menu.append(quit_keep)
+        quit_stop = Gtk.MenuItem(label="退出并停止代理（断开 VPN,走直连）")
+        quit_stop.connect('activate', self.quit_and_stop)
+        self.menu.append(quit_stop)
         
         self.menu.show_all()
 
@@ -570,7 +619,7 @@ class AIFreeTray:
             if result.returncode != 0:
                 msg = result.stderr.strip() or result.stdout.strip() or "模式切换失败"
                 self.notify(msg[:180])
-                GLib.idle_add(self.show_dialog, "PanAI-Free · 模式切换失败", msg)
+                GLib.idle_add(self.show_dialog, "Arch-GPT-VPN ·模式切换失败", msg)
                 return
             self.notify(f"已切换 → {label}")
             self.update_status()
@@ -609,7 +658,7 @@ class AIFreeTray:
                 "请先在托盘脚本中恢复 enabled 状态，再重新切换。"
             )
             self.notify(f"{code} 当前未启用，未切换")
-            GLib.idle_add(self.show_dialog, "PanAI-Free · 节点未启用", msg)
+            GLib.idle_add(self.show_dialog, "Arch-GPT-VPN ·节点未启用", msg)
             return
         def do_switch():
             self.notify(f"正在切换出口 → {code}")
@@ -622,7 +671,7 @@ class AIFreeTray:
             if result.returncode != 0:
                 msg = result.stderr.strip() or result.stdout.strip() or "切换失败"
                 self.notify(msg[:180])
-                GLib.idle_add(self.show_dialog, "PanAI-Free · 切换失败", msg)
+                GLib.idle_add(self.show_dialog, "Arch-GPT-VPN ·切换失败", msg)
                 return
             self.notify(f"已切换出口 → {code} · {node['ip']}；系统代理未自动开启")
             self.update_status()
@@ -639,7 +688,7 @@ class AIFreeTray:
                 timeout=90,
             )
             out = result.stdout.strip() or result.stderr.strip() or "测试失败"
-            GLib.idle_add(self.show_dialog, "PanAI-Free · 连接测试", out)
+            GLib.idle_add(self.show_dialog, "Arch-GPT-VPN ·连接测试", out)
         threading.Thread(target=do_test, daemon=True).start()
     
     def show_dialog(self, title, msg):
@@ -668,7 +717,7 @@ class AIFreeTray:
         dialog.destroy()
 
     def export_node_html_dialog(self, widget):
-        dialog = Gtk.Dialog(title="PanAI-Free · 新增节点导出", flags=Gtk.DialogFlags.MODAL)
+        dialog = Gtk.Dialog(title="Arch-GPT-VPN ·新增节点导出", flags=Gtk.DialogFlags.MODAL)
         dialog.set_default_size(900, 800)
         dialog.set_resizable(True)
         dialog.add_button("取消", Gtk.ResponseType.CANCEL)
@@ -746,7 +795,7 @@ class AIFreeTray:
 
         def choose_templates(_button):
             chooser = Gtk.FileChooserDialog(
-                title="选择 PanAI-Free HTML 模板",
+                title="选择 PanAI-FreeVPN HTML 模板",
                 parent=dialog,
                 action=Gtk.FileChooserAction.OPEN,
             )
@@ -807,14 +856,14 @@ class AIFreeTray:
                         self.switch_registered_node(data["node_code"].upper())
                         status_lines.append("已切换到新增节点。")
             except Exception as exc:
-                GLib.idle_add(self.show_dialog, "PanAI-Free · 导出失败", str(exc))
+                GLib.idle_add(self.show_dialog, "Arch-GPT-VPN ·导出失败", str(exc))
             else:
                 self.notify(f"节点 HTML 已导出: {output_path.name}")
                 refresh_node_globals()
                 GLib.idle_add(self.rebuild_menu)
                 GLib.idle_add(
                     self.show_dialog,
-                    "PanAI-Free · 导出完成",
+                    "Arch-GPT-VPN ·导出完成",
                     "\n\n".join(status_lines),
                 )
         dialog.destroy()
@@ -842,7 +891,7 @@ class AIFreeTray:
         if not data.get("vless"):
             raise ValueError("要接入 Xray 并支持托盘切换，必须填写 VLESS 链接。")
         payload = {"node_code": code, **self.registry_payload(data)}
-        fd, payload_path = tempfile.mkstemp(prefix="panai-free-node-", suffix=".json", dir="/tmp")
+        fd, payload_path = tempfile.mkstemp(prefix="panai-freevpn-node-", suffix=".json", dir="/tmp")
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as f:
                 json.dump(payload, f, ensure_ascii=False, indent=2)
@@ -882,7 +931,7 @@ class AIFreeTray:
         self.validate_node_form(node_code, ip, remote_port)
 
         stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-        output_path = DOWNLOAD_DIR / f"PanAI-Free-新增节点-{node_code}-{stamp}.html"
+        output_path = DOWNLOAD_DIR / f"PanAI-FreeVPN-新增节点-{node_code}-{stamp}.html"
         output_path.write_text(self.render_node_html(data, stamp), encoding="utf-8")
         return output_path
 
@@ -918,7 +967,7 @@ class AIFreeTray:
         if self.has_marker(text, marker):
             return self.replace_marker(text, marker, section)
 
-        if "PanAI-Free · 运维管理文档" in text or "节点与二维码" in text:
+        if "Arch-GPT-VPN ·运维管理文档" in text or "节点与二维码" in text:
             text = self.insert_after_section_heading(text, "节点与二维码", self.marked_block(marker, section))
             if data.get("subscription"):
                 text = self.insert_marked_row(
@@ -1029,7 +1078,7 @@ class AIFreeTray:
     def render_node_html(self, data, stamp):
         esc = lambda value: html.escape(str(value or ""), quote=True)
         node_code = data.get("node_code", "").upper()
-        title = f"PanAI-Free · 新增节点台账 · {node_code}"
+        title = f"Arch-GPT-VPN ·新增节点台账 · {node_code}"
         rows = [
             ("节点代码", node_code),
             ("节点角色", data.get("role")),
@@ -1085,7 +1134,7 @@ textarea {{ width:100%; min-height:120px; padding:12px; background:#0f1118; colo
 <body>
 <header>
   <h1>{esc(title)}</h1>
-  <div class="muted">本文件由 PanAI-Free 托盘本地导出，仅用于新增节点运维台账；不会修改生产 Xray 配置。</div>
+  <div class="muted">本文件由 PanAI-FreeVPN 托盘本地导出，仅用于新增节点运维台账；不会修改生产 Xray 配置。</div>
 </header>
 <main>
   <section>
@@ -1113,10 +1162,72 @@ textarea {{ width:100%; min-height:120px; padding:12px; background:#0f1118; colo
 </html>
 """
     
+    def set_manual_proxy(self):
+        """系统代理 -> 手动 10809/10808(本机浏览器命根子;纯本地,离线可用)。"""
+        for c in (
+            "gsettings set org.gnome.system.proxy mode manual",
+            "gsettings set org.gnome.system.proxy.http host 127.0.0.1",
+            "gsettings set org.gnome.system.proxy.http port 10809",
+            "gsettings set org.gnome.system.proxy.https host 127.0.0.1",
+            "gsettings set org.gnome.system.proxy.https port 10809",
+            "gsettings set org.gnome.system.proxy.socks host 127.0.0.1",
+            "gsettings set org.gnome.system.proxy.socks port 10808",
+        ):
+            self.run_cmd(c)
+
+    def diagnose_repair(self, widget):
+        """离线一键排查修复:全程仅本地检查 + 本地修复,不发任何网络请求,断网也能用。"""
+        def work():
+            import time as _t
+            self.notify("开始离线排查修复…（约 5 秒,会弹一次密码框）")
+
+            def is_active(s):
+                out, _ = self.run_cmd(f"systemctl is-active {s}")
+                return out.strip() == "active"
+
+            def proxy_mode():
+                out, _ = self.run_cmd("gsettings get org.gnome.system.proxy mode")
+                return out.strip().strip("'")
+
+            # —— 修复前快照(全本地)——
+            b = (is_active("xray-client"), is_active("panai-freevpn-xray-tun.service"),
+                 Path("/sys/class/net/panai-freevpn").exists(),
+                 self.check_port(10809), self.check_port(10808), proxy_mode())
+
+            # —— 修复(全本地,无网络)——
+            self.set_manual_proxy()  # 1) 系统代理 -> 手动(浏览器命根子)
+            # 2) 默认出口回 LA1 + 双重启(免密助手,无需密码框)
+            self.run_cmd("sudo -n /usr/local/bin/panai-freevpn-repair-root", timeout=60)
+            _t.sleep(3)
+
+            # —— 修复后复检(全本地)——
+            a = (is_active("xray-client"), is_active("panai-freevpn-xray-tun.service"),
+                 Path("/sys/class/net/panai-freevpn").exists(),
+                 self.check_port(10809), self.check_port(10808), proxy_mode())
+
+            mk = lambda x: "✅" if x else "❌"
+            report = (
+                "【离线排查修复完成】(全程未联网)\n\n"
+                f"xray-client : {mk(b[0])} → {mk(a[0])}\n"
+                f"TUN 服务    : {mk(b[1])} → {mk(a[1])}\n"
+                f"TUN 网卡    : {mk(b[2])} → {mk(a[2])}\n"
+                f"代理口10809 : {mk(b[3])} → {mk(a[3])}\n"
+                f"代理口10808 : {mk(b[4])} → {mk(a[4])}\n"
+                f"系统代理    : {b[5]} → {a[5]}（应为 manual）\n\n"
+                "已执行:系统代理→手动10809/10808、默认出口→LA1、xray+TUN 双重启。\n"
+                "若仍打不开:确认浏览器设为「使用系统代理设置」。"
+            )
+            ok = a[0] and a[1] and a[5] == "manual"
+            self.notify("排查修复完成" + ("，关键项全绿 ✅" if ok else "，请看详情弹窗"))
+            GLib.idle_add(self.show_dialog, "Arch-GPT-VPN ·离线排查修复", report)
+            self.update_status()
+
+        threading.Thread(target=work, daemon=True).start()
+
     def restart_service(self, widget):
         self.run_cmd("pkexec systemctl restart xray-client", timeout=15)
         if self.tun_active:
-            self.run_cmd("pkexec systemctl restart panai-free-xray-tun.service", timeout=15)
+            self.run_cmd("pkexec systemctl restart panai-freevpn-xray-tun.service", timeout=15)
             self.notify("Xray 与 TUN 服务已重启")
         else:
             self.notify("Xray 服务已重启")
@@ -1127,12 +1238,21 @@ textarea {{ width:100%; min-height:120px; padding:12px; background:#0f1118; colo
         text = f"127.0.0.1:{socks_port}"
         self.run_cmd(f"echo -n '{text}' | xclip -selection clipboard 2>/dev/null || echo -n '{text}' | xsel -ib 2>/dev/null")
         self.notify(f"已复制: {text}")
+
+    def copy_http(self, widget):
+        text = "127.0.0.1:10809"
+        self.run_cmd(f"echo -n '{text}' | xclip -selection clipboard 2>/dev/null || echo -n '{text}' | xsel -ib 2>/dev/null")
+        self.notify(f"已复制 HTTP 代理: {text}")
     
     def open_config(self, widget):
         subprocess.Popen(["gnome-terminal", "--", "bash", "-c", "sudo nano /etc/xray-client/config.json; read -p '按回车关闭...'"])
     
+    def open_panel_web(self, widget):
+        # 新的统一管理面板(Arch-GPT-VPN,节点 93,取代已退役的本机 8770)
+        subprocess.Popen(["xdg-open", "https://93.179.112.188:8443/"])
+
     def open_log(self, widget):
-        subprocess.Popen(["gnome-terminal", "--", "bash", "-c", "sudo journalctl -u xray-client -u panai-free-xray-tun.service -f"])
+        subprocess.Popen(["gnome-terminal", "--", "bash", "-c", "sudo journalctl -u xray-client -u panai-freevpn-xray-tun.service -f"])
 
     def check_remote_port(self, host, port, timeout=3):
         try:
@@ -1152,7 +1272,7 @@ textarea {{ width:100%; min-height:120px; padding:12px; background:#0f1118; colo
                 "这通常表示该 VPS 没有部署 3x-ui 面板，或防火墙没有开放 2053。"
             )
             self.notify(f"当前节点面板不可达 → {code}")
-            GLib.idle_add(self.show_dialog, "PanAI-Free · 面板不可达", msg)
+            GLib.idle_add(self.show_dialog, "Arch-GPT-VPN ·面板不可达", msg)
             return
         self.notify(f"打开 3x-ui 面板 → {code} · {node['ip']}")
         subprocess.Popen(["xdg-open", node["panel"]])
@@ -1165,9 +1285,29 @@ textarea {{ width:100%; min-height:120px; padding:12px; background:#0f1118; colo
         subprocess.Popen(["xdg-open", WEBRTC_URL])
     
     def notify(self, msg):
-        subprocess.Popen(["notify-send", "PanAI-Free", msg, "-i", "network-vpn"])
+        subprocess.Popen(["notify-send", "Arch-GPT-VPN", msg, "-i", "network-vpn"])
     
     def quit(self, widget):
+        Gtk.main_quit()
+
+    def quit_and_stop(self, widget):
+        """退出托盘并停止代理(断开 VPN),系统代理设回 none 走直连。二次确认防误点。"""
+        dlg = Gtk.MessageDialog(
+            transient_for=None, modal=True,
+            message_type=Gtk.MessageType.QUESTION, buttons=Gtk.ButtonsType.YES_NO,
+            text="退出并停止代理(断开 VPN)?",
+        )
+        dlg.format_secondary_text(
+            "将停止 xray-client 与 TUN 并切回直连。之后浏览器走本地真实网络,"
+            "可能打不开被墙的站点。确定?")
+        resp = dlg.run()
+        dlg.destroy()
+        if resp != Gtk.ResponseType.YES:
+            return
+        # 免密停止;手动代理会指向死口 -> 设回 none 让浏览器直连
+        self.run_cmd("sudo -n /usr/local/bin/panai-freevpn-stop-root", timeout=30)
+        self.run_cmd("gsettings set org.gnome.system.proxy mode none")
+        self.notify("已断开 VPN 并停止代理,走直连。托盘退出。")
         Gtk.main_quit()
 
 if __name__ == "__main__":
@@ -1189,7 +1329,7 @@ if __name__ == "__main__":
         time.sleep(0.2)
     except Exception:
         pass
-    app = AIFreeTray()
+    app = ArchITokenVPNTray()
     try:
         Gtk.main()
     except KeyboardInterrupt:

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# PanAI-Free — Xray Reality VPN 运维与全平台接入工具
+# PanAI-FreeVPN — Xray Reality VPN 运维与全平台接入工具
 # Copyright (C) 2026 ActiveInAI
 #
 # This program is free software: you can redistribute it and/or modify it under
@@ -25,8 +25,8 @@ APP_DIR = Path(__file__).resolve().parent
 MODE_SCRIPT = APP_DIR / "vpn-mode.py"
 WEBRTC_CHECK = APP_DIR / "webrtc-check.html"
 WEBRTC_URL = "http://127.0.0.1:18765/webrtc-check.html"
-TUN_SERVICE = "panai-free-xray-tun.service"
-TUN_INTERFACE = "panai-free"
+TUN_SERVICE = "panai-freevpn-xray-tun.service"
+TUN_INTERFACE = "panai-freevpn"
 TUN_PORTS = {"mixed": 51867, "socks": 51869, "http": 51871, "api": 51873}
 REGISTRY_PATH = APP_DIR / "nodes.json"
 
@@ -421,7 +421,7 @@ def main():
     )
 
     print("══════════════════════════════════════")
-    print("     PanAI-Free · 详细诊断")
+    print("     PanAI-FreeVPN · 详细诊断")
     print("══════════════════════════════════════")
     section("服务")
     line("当前模式", mode.get("label"))

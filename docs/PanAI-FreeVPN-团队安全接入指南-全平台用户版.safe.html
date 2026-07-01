@@ -6,7 +6,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <meta name="referrer" content="no-referrer">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self' 'unsafe-inline' data: blob:; img-src 'self' data:; connect-src 'none'; font-src 'self' data:; base-uri 'none'; form-action 'none'">
-<title>PanAI-Free · 团队安全接入与全平台部署指南</title>
+<title>PanAI-FreeVPN · 团队安全接入与全平台部署指南</title>
 <style>
 :root {
   --ink:#ebe6d8; --ink-dim:#a9a18e; --ink-mute:#6e695a;
@@ -163,7 +163,7 @@ td.okc{color:var(--signal)} td.warnc{color:var(--warn)} td.noc{color:var(--dange
   <table>
     <thead><tr><th>变量</th><th>含义</th><th>是否可给用户</th><th>备注</th></tr></thead>
     <tbody>
-      <tr><td class="m">{VPN_NAME}</td><td>节点显示名</td><td class="okc">可以</td><td>例如 PanAI-Free / Team VPN，不含真实机房细节</td></tr>
+      <tr><td class="m">{VPN_NAME}</td><td>节点显示名</td><td class="okc">可以</td><td>例如 PanAI-FreeVPN / Team VPN，不含真实机房细节</td></tr>
       <tr><td class="m">{MEMBER_CONFIG_URL}</td><td>成员专属导入链接</td><td class="warnc">仅给本人</td><td>不要写入 HTML；单独加密发送</td></tr>
       <tr><td class="m">{MEMBER_QR}</td><td>成员专属二维码</td><td class="warnc">仅给本人</td><td>二维码等价于明文凭证</td></tr>
       <tr><td class="m">{EXPECTED_EXIT_IP}</td><td>验证用出口 IP（主/备节点之一）</td><td class="warnc">按需</td><td>可只发给需要自检的用户；用户版默认写占位符</td></tr>
@@ -221,7 +221,7 @@ td.okc{color:var(--signal)} td.warnc{color:var(--warn)} td.noc{color:var(--dange
   <div class="steps">
     <div class="step"><div><h4>从管理员处获取个人链接</h4><p>只接收发给你本人的 <code>{MEMBER_CONFIG_URL}</code>。不要要求管理员把所有人的链接发群里。</p></div></div>
     <div class="step"><div><h4>客户端选择“从剪贴板导入”</h4><p>复制个人链接，进入客户端，选择从剪贴板/URL 导入。导入后节点名应显示为 <code>{VPN_NAME}-{MEMBER_ID}</code> 或管理员指定名称。</p></div></div>
-    <div class="step"><div><h4>启用客户端代理或 VPN/TUN 接管</h4><p>桌面系统一次只开启一个代理或 TUN 接管入口；手机系统启用 VPN 接管。PanAI-Free 托盘只保留 <code>全局代理</code> 与 <code>国内直连</code> 两个模式，日常优先使用 <code>国内直连</code>。</p></div></div>
+    <div class="step"><div><h4>启用客户端代理或 VPN/TUN 接管</h4><p>桌面系统一次只开启一个代理或 TUN 接管入口；手机系统启用 VPN 接管。PanAI-FreeVPN 托盘只保留 <code>全局代理</code> 与 <code>国内直连</code> 两个模式，日常优先使用 <code>国内直连</code>。</p></div></div>
     <div class="step"><div><h4>验证出口</h4><p>访问 <code>https://ip.sb</code> 或 <code>https://ifconfig.me</code>。看到管理员告知的 <code>{PRIMARY_EXIT_IP}</code>、<code>{SECONDARY_EXIT_IP}</code> 或 <code>{TERTIARY_EXIT_IP}</code> 即成功。</p></div></div>
   </div>
   <div class="info"><div class="box-title">托盘状态灯</div><p>绿色表示正常运行或当前出口，黄色表示可切换、待检测或预警，红色表示服务异常、节点不可用或出口异常。看到红色时不要重复扫码，先把错误截图按脱敏规则发给管理员。</p></div>
@@ -305,7 +305,7 @@ curl -x http://127.0.0.1:10809 -4 https://ifconfig.me</div>
 </section>
 
 <footer class="footer">
-  <span>PanAI-Free · COLLEAGUE SAFE EDITION</span>
+  <span>PanAI-FreeVPN · COLLEAGUE SAFE EDITION</span>
   <span>No embedded secrets · no external assets</span>
   <span>2026-04-28</span>
 </footer>

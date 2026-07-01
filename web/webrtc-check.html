@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>PanAI-Free WebRTC Leak Check</title>
+  <title>PanAI-FreeVPN WebRTC Leak Check</title>
   <style>
     :root { color-scheme: dark; font-family: system-ui, sans-serif; background: #101116; color: #f3efe4; }
     body { margin: 0; padding: 28px; }
@@ -16,7 +16,7 @@
 </head>
 <body>
 <main>
-  <h1>PanAI-Free WebRTC 泄漏检测</h1>
+  <h1>PanAI-FreeVPN WebRTC 泄漏检测</h1>
   <p class="muted">检测浏览器 WebRTC ICE candidate。若看到非 VPN 公网 IP 或本地网段暴露，需要在浏览器中禁用非代理 UDP。</p>
   <button id="run">开始检测</button>
   <pre id="out">等待检测...</pre>
@@ -61,7 +61,7 @@ async function runCheck() {
   }
   const pc = new RTCPeerConnection({ iceServers: stunServers });
   const seen = new Set();
-  pc.createDataChannel('panai-free-check');
+  pc.createDataChannel('panai-freevpn-check');
   pc.onicecandidate = ev => {
     if (!ev.candidate) return;
     const c = ev.candidate.candidate;

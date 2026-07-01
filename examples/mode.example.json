@@ -3,7 +3,7 @@
   "label": "国内直连（TUN 接管，国内直连 / 国外代理）",
   "xray_socks": 10808,
   "xray_http": 10809,
-  "tun_interface": "panai-free",
+  "tun_interface": "panai-freevpn",
   "tun_ports": {
     "mixed": 51867,
     "socks": 51869,

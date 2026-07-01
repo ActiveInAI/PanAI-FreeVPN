@@ -1,6 +1,6 @@
-# PanAI-Free
+# PanAI-FreeVPN
 
-PanAI-Free 是围绕 **Xray VLESS / TCP / Reality** 构建的团队 VPN 运维与全平台接入工具。项目目标不是替换 Xray，而是在 Xray 主代理引擎外面补齐桌面托盘、节点切换、TUN 路由、诊断、WebRTC 检测、文档模板和未来全平台客户端接入流程。
+PanAI-FreeVPN 是围绕 **Xray VLESS / TCP / Reality** 构建的团队 VPN 运维与全平台接入工具。项目目标不是替换 Xray，而是在 Xray 主代理引擎外面补齐桌面托盘、节点切换、TUN 路由、诊断、WebRTC 检测、文档模板和未来全平台客户端接入流程。
 
 本仓库是公开仓库，所有生产凭证均已脱敏。不要把真实 VLESS 链接、UUID、Reality key、ShortID、订阅 token、3x-ui 面板路径、个人邮箱或生产节点 IP 提交到这里。
 
@@ -24,7 +24,7 @@ PanAI-Free 是围绕 **Xray VLESS / TCP / Reality** 构建的团队 VPN 运维�
 ├── src/                         # 托盘、诊断、节点切换、节点注册、TUN 模式脚本
 ├── web/                         # 本地 WebRTC 泄漏检测页
 ├── install.sh                   # 当前用户安装脚本
-├── LICENSE                      # PanAI-Free 项目许可
+├── LICENSE                      # PanAI-FreeVPN 项目许可
 ├── SECURITY.md                  # 安全策略
 └── THIRD_PARTY_NOTICES.md       # Xray / v2rayN / v2rayNG 第三方声明
 ```
@@ -40,9 +40,9 @@ PanAI-Free 是围绕 **Xray VLESS / TCP / Reality** 构建的团队 VPN 运维�
 
 ## 全平台客户端路线
 
-PanAI-Free 可以借鉴和兼容 Xray、v2rayN、v2rayNG，但必须分清“协议兼容”和“代码复用”：
+PanAI-FreeVPN 可以借鉴和兼容 Xray、v2rayN、v2rayNG，但必须分清“协议兼容”和“代码复用”：
 
-- **独立客户端仓库**：全平台客户端作为关联项目单独开发，仓库为 [ActiveInAI/PanAI-Free-Client](https://github.com/ActiveInAI/PanAI-Free-Client)，采用 GPL-3.0-or-later。
+- **独立客户端仓库**：全平台客户端作为关联项目单独开发，仓库为 [ActiveInAI/PanAI-FreeVPN-Client](https://github.com/ActiveInAI/PanAI-FreeVPN-Client)，采用 GPL-3.0-or-later。
 - **Linux / 运维端**：本仓库维护托盘、诊断、TUN、节点注册和模板导出。
 - **Windows**：优先兼容 v2rayN 的 VLESS 分享链接、订阅导入、Xray TUN 使用方式；若直接 fork/修改 v2rayN 代码，需要遵守 GPL-3.0。
 - **Android**：优先兼容 v2rayNG 的 VLESS 分享链接、订阅、二维码、Xray TUN/路由能力；若直接 fork/修改 v2rayNG 代码，需要遵守 GPL-3.0。
@@ -55,22 +55,22 @@ PanAI-Free 可以借鉴和兼容 Xray、v2rayN、v2rayNG，但必须分清“协
 
 ### 全平台客户端
 
-PanAI-Free Client 已作为独立 GPL 项目发布：
+PanAI-FreeVPN Client 已作为独立 GPL 项目发布：
 
-- Release 页面：<https://github.com/ActiveInAI/PanAI-Free-Client/releases/latest>
-- v0.5.2：<https://github.com/ActiveInAI/PanAI-Free-Client/releases/tag/v0.5.2>
-- Windows x64：<https://github.com/ActiveInAI/PanAI-Free-Client/releases/download/v0.5.2/PanAI-Free-Client-windows-x86_64.exe>
-- Windows arm64：<https://github.com/ActiveInAI/PanAI-Free-Client/releases/download/v0.5.2/PanAI-Free-Client-windows-arm64.exe>
-- Linux x64：<https://github.com/ActiveInAI/PanAI-Free-Client/releases/download/v0.5.2/PanAI-Free-Client-linux-x86_64>
-- Linux arm64：<https://github.com/ActiveInAI/PanAI-Free-Client/releases/download/v0.5.2/PanAI-Free-Client-linux-arm64>
-- macOS x64：<https://github.com/ActiveInAI/PanAI-Free-Client/releases/download/v0.5.2/PanAI-Free-Client-macos-x86_64>
-- macOS arm64：<https://github.com/ActiveInAI/PanAI-Free-Client/releases/download/v0.5.2/PanAI-Free-Client-macos-arm64>
-- Android debug APK：<https://github.com/ActiveInAI/PanAI-Free-Client/releases/download/v0.5.2/PanAI-Free-Client-android-universal-debug.apk>
-- Android unsigned release APK：<https://github.com/ActiveInAI/PanAI-Free-Client/releases/download/v0.5.2/PanAI-Free-Client-android-universal-release-unsigned.apk>
-- Android unsigned release AAB：<https://github.com/ActiveInAI/PanAI-Free-Client/releases/download/v0.5.2/PanAI-Free-Client-android-universal-release-unsigned.aab>
-- iOS simulator：<https://github.com/ActiveInAI/PanAI-Free-Client/releases/download/v0.5.2/PanAI-Free-Client-ios-simulator.zip>
-- iOS Xcode source：<https://github.com/ActiveInAI/PanAI-Free-Client/releases/download/v0.5.2/PanAI-Free-Client-ios-source.zip>
-- Python wheel：<https://github.com/ActiveInAI/PanAI-Free-Client/releases/download/v0.5.2/panai_free_client-0.5.2-py3-none-any.whl>
+- Release 页面：<https://github.com/ActiveInAI/PanAI-FreeVPN-Client/releases/latest>
+- v0.5.2：<https://github.com/ActiveInAI/PanAI-FreeVPN-Client/releases/tag/v0.5.2>
+- Windows x64：<https://github.com/ActiveInAI/PanAI-FreeVPN-Client/releases/download/v0.5.2/PanAI-FreeVPN-Client-windows-x86_64.exe>
+- Windows arm64：<https://github.com/ActiveInAI/PanAI-FreeVPN-Client/releases/download/v0.5.2/PanAI-FreeVPN-Client-windows-arm64.exe>
+- Linux x64：<https://github.com/ActiveInAI/PanAI-FreeVPN-Client/releases/download/v0.5.2/PanAI-FreeVPN-Client-linux-x86_64>
+- Linux arm64：<https://github.com/ActiveInAI/PanAI-FreeVPN-Client/releases/download/v0.5.2/PanAI-FreeVPN-Client-linux-arm64>
+- macOS x64：<https://github.com/ActiveInAI/PanAI-FreeVPN-Client/releases/download/v0.5.2/PanAI-FreeVPN-Client-macos-x86_64>
+- macOS arm64：<https://github.com/ActiveInAI/PanAI-FreeVPN-Client/releases/download/v0.5.2/PanAI-FreeVPN-Client-macos-arm64>
+- Android debug APK：<https://github.com/ActiveInAI/PanAI-FreeVPN-Client/releases/download/v0.5.2/PanAI-FreeVPN-Client-android-universal-debug.apk>
+- Android unsigned release APK：<https://github.com/ActiveInAI/PanAI-FreeVPN-Client/releases/download/v0.5.2/PanAI-FreeVPN-Client-android-universal-release-unsigned.apk>
+- Android unsigned release AAB：<https://github.com/ActiveInAI/PanAI-FreeVPN-Client/releases/download/v0.5.2/PanAI-FreeVPN-Client-android-universal-release-unsigned.aab>
+- iOS simulator：<https://github.com/ActiveInAI/PanAI-FreeVPN-Client/releases/download/v0.5.2/PanAI-FreeVPN-Client-ios-simulator.zip>
+- iOS Xcode source：<https://github.com/ActiveInAI/PanAI-FreeVPN-Client/releases/download/v0.5.2/PanAI-FreeVPN-Client-ios-source.zip>
+- Python wheel：<https://github.com/ActiveInAI/PanAI-FreeVPN-Client/releases/download/v0.5.2/panai_freevpn_client-0.5.2-py3-none-any.whl>
 
 说明：Windows、Linux、macOS 已覆盖 x64 与 arm64。Android 已接入 `VpnService`、Xray 配置生成、私有 `xray + tun2socks` 或单体 `runner` 运行器注入、运行时缺失保护，并在 CI 中预留 Android keystore 签名入口；未配置私有签名材料时只发布 debug APK、未签名 release APK 和未签名 AAB。iOS 已接入嵌入式 PacketTunnel extension、`PacketRuntime` / `PacketRunner` 私有内核挂钩、NetworkExtension 配置管理和签名导出脚本；未配置 Apple 证书、描述文件和私有 PacketCore 时只发布 simulator 构建和 Xcode 源码包。`v0.5.2` 已使用新版 GitHub Actions 重新打包，并固定 Windows x64 构建到 `windows-2025-vs2026`。生产运行器、证书、keystore、描述文件必须通过 GitHub Actions secrets 或私有包注入，不提交到公开仓库。
 
@@ -82,16 +82,16 @@ PanAI-Free Client 已作为独立 GPL 项目发布：
 
 安装脚本会把用户态文件安装到：
 
-- `~/.local/share/panai-free`
+- `~/.local/share/panai-freevpn`
 - `~/.local/bin/vpn-mode`
 - `~/.local/bin/vpn-status`
-- `~/.local/share/applications/panai-free-tray.desktop`
-- `~/.config/autostart/panai-free-tray.desktop`
+- `~/.local/share/applications/panai-freevpn-tray.desktop`
+- `~/.config/autostart/panai-freevpn-tray.desktop`
 
 系统级服务不会由公开包自动安装，因为它们依赖私有生产配置：
 
 - `/etc/xray-client/config.json`
-- `/etc/sing-box/panai-free-xray-tun.json`
+- `/etc/sing-box/panai-freevpn-xray-tun.json`
 - systemd 服务、路由规则、防火墙策略、私有节点密钥
 
 完整部署流程见 [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)。
@@ -112,7 +112,7 @@ PanAI-Free Client 已作为独立 GPL 项目发布：
 
 ## 许可证
 
-- PanAI-Free 本仓库代码采用 **AGPL-3.0**（GNU Affero GPL v3）——最严格的 copyleft 开源协议：任何人**修改并作为网络服务运行**也必须向使用者公开完整源码。原创编排代码，不含任何第三方源码。
+- PanAI-FreeVPN 本仓库代码采用 **AGPL-3.0**（GNU Affero GPL v3）——最严格的 copyleft 开源协议：任何人**修改并作为网络服务运行**也必须向使用者公开完整源码。原创编排代码，不含任何第三方源码。
 - Xray-core 使用 MPL-2.0（主代理引擎，作为独立二进制调用）。
 - sing-box 使用 GPL-3.0（可选 TUN 路由层，作为独立 systemd 服务调用，仅生成其配置）。
 - v2rayN / v2rayNG 使用 GPL-3.0（仅作为兼容客户端引用，不含其代码）。

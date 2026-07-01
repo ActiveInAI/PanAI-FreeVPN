@@ -1,0 +1,22 @@
+#!/usr/bin/env python3
+# 在本节点 xray 上 加/删 一个 vless client:持久化配置 + 热加删(adu/rmu,免重启)
+import json,sys,subprocess,os
+CFG="/usr/local/etc/xray/config.json"; API="127.0.0.1:10085"; TAG="vless-in"
+op,uid=sys.argv[1],sys.argv[2]
+c=json.load(open(CFG))
+ibs=[x for x in c["inbounds"] if x.get("tag")==TAG]
+if not ibs: print("NO_TAG"); raise SystemExit(1)
+ib=ibs[0]; cl=ib["settings"].setdefault("clients",[])
+if op=="add":
+    if not any(x.get("id")==uid for x in cl): cl.append({"id":uid,"email":uid})
+elif op=="del":
+    ib["settings"]["clients"]=[x for x in cl if x.get("id")!=uid]
+tmp=CFG+".tmp.json"; open(tmp,"w").write(json.dumps(c,indent=2)); os.replace(tmp,CFG)
+if op=="add":
+    ibc=json.loads(json.dumps(ib)); ibc["settings"]["clients"]=[{"id":uid,"email":uid}]
+    f="/tmp/.nodeadu.json"; open(f,"w").write(json.dumps({"inbounds":[ibc]}))
+    r=subprocess.run(["/usr/local/bin/xray","api","adu","-s",API,f],capture_output=True,text=True); os.remove(f)
+    print("OK" if "Added 1 user" in (r.stdout+r.stderr) else "ADU_FAIL:"+(r.stderr or r.stdout)[:100])
+else:
+    subprocess.run(["/usr/local/bin/xray","api","rmu","-s",API,f"-tag={TAG}",uid],capture_output=True)
+    print("OK")

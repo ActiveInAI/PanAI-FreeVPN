@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# PanAI-Free — Xray Reality VPN 运维与全平台接入工具
+# PanAI-FreeVPN — Xray Reality VPN 运维与全平台接入工具
 # Copyright (C) 2026 ActiveInAI
 #
 # This program is free software: you can redistribute it and/or modify it under
@@ -7,7 +7,7 @@
 # Software Foundation, either version 3 of the License, or (at your option) any
 # later version. See <https://www.gnu.org/licenses/agpl-3.0.html>.
 """
-PanAI-Free · archi-sub 自托管订阅聚合服务
+PanAI-FreeVPN · archi-sub 自托管订阅聚合服务
 
 把若干已 base64 编码的订阅内容(每个文件一份,内容为 vless 链接按行拼接后的
 base64)按「不可猜测令牌 -> 文件」映射对外提供,可用作:
@@ -27,7 +27,7 @@ base64)按「不可猜测令牌 -> 文件」映射对外提供,可用作:
 环境变量:
   ARCHI_SUB_DIR   根目录(默认 /opt/archi-sub)
   ARCHI_SUB_PORT  监听端口(默认 2097)
-  ARCHI_SUB_TITLE 订阅标题(默认 PanAI-Free)
+  ARCHI_SUB_TITLE 订阅标题(默认 PanAI-FreeVPN)
 """
 import http.server
 import socketserver
@@ -38,7 +38,7 @@ import base64
 
 D = os.environ.get("ARCHI_SUB_DIR", "/opt/archi-sub")
 PORT = int(os.environ.get("ARCHI_SUB_PORT", "2097"))
-TITLE = os.environ.get("ARCHI_SUB_TITLE", "PanAI-Free")
+TITLE = os.environ.get("ARCHI_SUB_TITLE", "PanAI-FreeVPN")
 ROUTES_DIR = os.path.join(D, "routes")
 
 # Profile-Title 头只能 latin-1,中文/非 ASCII 必须 base64 形式,否则连接会被重置

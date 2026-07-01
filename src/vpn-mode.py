@@ -1,11 +1,4 @@
 #!/usr/bin/env python3
-# PanAI-Free — Xray Reality VPN 运维与全平台接入工具
-# Copyright (C) 2026 ActiveInAI
-#
-# This program is free software: you can redistribute it and/or modify it under
-# the terms of the GNU Affero General Public License as published by the Free
-# Software Foundation, either version 3 of the License, or (at your option) any
-# later version. See <https://www.gnu.org/licenses/agpl-3.0.html>.
 import argparse
 import json
 import os
@@ -19,12 +12,12 @@ from pathlib import Path
 
 APP_DIR = Path(__file__).resolve().parent
 STATE_PATH = APP_DIR / "mode.json"
-SINGBOX_CONFIG = Path("/etc/sing-box/panai-free-xray-tun.json")
-SINGBOX_SERVICE = "panai-free-xray-tun.service"
+SINGBOX_CONFIG = Path("/etc/sing-box/panai-freevpn-xray-tun.json")
+SINGBOX_SERVICE = "panai-freevpn-xray-tun.service"
 XRAY_SERVICE = "xray-client"
-RULE_SET_SOURCE = Path("/tmp/panai-free-sing-box/rule-set")
+RULE_SET_SOURCE = APP_DIR / "rule-set"
 RULE_SET_DIR = Path("/etc/sing-box/rule-set")
-CACHE_DIR = Path("/var/cache/panai-free")
+CACHE_DIR = Path("/var/cache/panai-freevpn")
 
 XRAY_SOCKS = 10808
 XRAY_HTTP = 10809
@@ -34,8 +27,8 @@ PORTS = {
     "http": 51871,
     "api": 51873,
 }
-TUN_NAME = "panai-free"
-VPS_IPS = ["203.0.113.10", "198.51.100.20"]
+TUN_NAME = "panai-freevpn"
+VPS_IPS = ["93.179.112.188", "185.239.69.219", "104.194.83.102"]
 VALID_MODES = ("privacy", "proxy", "tun")
 MODE_LABELS = {
     "privacy": "全局代理（TUN 接管，公网全走 Xray）",
@@ -351,7 +344,7 @@ def root_apply(mode):
     config = build_config(mode)
 
     fd, tmp_path = tempfile.mkstemp(
-        prefix=".panai-free-xray-tun.", suffix=".json", dir=str(SINGBOX_CONFIG.parent)
+        prefix=".panai-freevpn-xray-tun.", suffix=".json", dir=str(SINGBOX_CONFIG.parent)
     )
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
@@ -389,12 +382,11 @@ def apply_mode(mode):
     if mode not in VALID_MODES:
         raise SystemExit(f"usage: vpn-mode [{'|'.join(VALID_MODES)}]")
     call_root(mode)
-    if mode == "proxy":
-        set_system_proxy(True)
-    else:
-        set_system_proxy(False)
+    # 任何模式都保持系统代理=手动 10809/10808:本机浏览器走系统代理(未被 TUN 透明接管),
+    # 设 none 会导致浏览器断网。手动代理与 TUN 可共存(走 loopback 不经 TUN),最稳。
+    set_system_proxy(True)
     write_state(mode)
-    print(f"PanAI-Free 已切换为: {MODE_LABELS[mode]}")
+    print(f"PanAI-FreeVPN 已切换为: {MODE_LABELS[mode]}")
 
 
 def current_status():
@@ -440,7 +432,7 @@ def print_status(as_json):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="PanAI-Free mode controller")
+    parser = argparse.ArgumentParser(description="PanAI-FreeVPN mode controller")
     parser.add_argument("mode", nargs="?", choices=VALID_MODES + ("status",))
     parser.add_argument("--json", action="store_true")
     parser.add_argument("--root", choices=VALID_MODES)
@@ -456,7 +448,7 @@ def main():
         else:
             apply_mode(args.mode)
     except Exception as exc:
-        print(f"PanAI-Free 模式切换失败: {exc}", file=sys.stderr)
+        print(f"PanAI-FreeVPN 模式切换失败: {exc}", file=sys.stderr)
         raise SystemExit(1)
 
 
