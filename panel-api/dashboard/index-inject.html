@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Arch-GPT-VPN 控制台</title>
+    <script type="module" crossorigin src="./assets/index-pzXdgEgp.js"></script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <!-- 连接画像入口:浮动按钮,打开 conn.html(自动复用面板已登录 apiKey) -->
+    <script>
+    (function(){
+      function key(){try{for(var i=0;i<localStorage.length;i++){var v=localStorage.getItem(localStorage.key(i));if(!v)continue;try{var o=JSON.parse(v);if(o&&typeof o==='object'&&o.apiKey)return o.apiKey;}catch(e){}}}catch(e){}return '';}
+      function add(){
+        if(document.getElementById('agvpn-ipfab'))return;
+        var a=document.createElement('a');a.id='agvpn-ipfab';
+        var k=key();a.href='./conn.html'+(k?('#'+k):'');a.target='_blank';a.rel='noopener';
+        a.textContent='🌐 连接IP详情';
+        a.title='查看每个用户的实时/历史 IP、归属地、客户端';
+        a.style.cssText='position:fixed;right:20px;bottom:20px;z-index:99999;background:linear-gradient(135deg,#f5c542,#e0962a);color:#1a1205;font:600 13px -apple-system,"PingFang SC",sans-serif;padding:11px 17px;border-radius:999px;box-shadow:0 6px 20px rgba(0,0,0,.45);text-decoration:none;border:1px solid #f5d77a';
+        document.body.appendChild(a);
+      }
+      if(document.body)add();else addEventListener('DOMContentLoaded',add);
+      setTimeout(add,1500);
+
+      // ---- 用户管理主表集成:每行注入「拉黑在线IP」按钮(文本锚定,失败不影响页面)----
+      var CONN=null, CONNTS=0;
+      async function getConn(){ if(CONN&&Date.now()-CONNTS<15000)return CONN; var k=key(); if(!k)return null;
+        try{ var r=await fetch('/api/v2/admin/connections/',{headers:{'Hiddify-API-Key':k}}); if(!r.ok)return null; CONN=await r.json(); CONNTS=Date.now(); return CONN; }catch(e){ return null; } }
+      async function blockIPs(ips){ for(var i=0;i<ips.length;i++){ try{ await fetch('/api/v2/admin/block_ip/',{method:'POST',headers:{'Hiddify-API-Key':key(),'Content-Type':'application/json'},body:JSON.stringify({ip:ips[i]})}); }catch(e){} } }
+      async function enhanceTable(){
+        if((location.hash||'').indexOf('#/users')!==0)return;
+        var data=await getConn(); if(!data||!data.users)return;
+        var rows=document.querySelectorAll('table tbody tr,[role="row"]');
+        rows.forEach(function(row){
+          if(row.querySelector('.agvpn-rowbtn'))return;
+          var txt=row.innerText||''; if(!txt)return;
+          var u=data.users.filter(function(x){return x.name&&txt.indexOf(x.name)>=0;})
+                          .sort(function(a,b){return b.name.length-a.name.length;})[0];
+          if(!u||!u.current||!u.current.length)return;
+          var ips=u.current.map(function(c){return c.ip;});
+          var cell=row.lastElementChild; if(!cell)return;
+          var b=document.createElement('button'); b.className='agvpn-rowbtn';
+          b.textContent='拉黑在线('+ips.length+')'; b.title='拉黑该账号当前在线 IP:\n'+ips.join('\n');
+          b.style.cssText='margin-left:6px;font-size:11px;padding:3px 8px;border-radius:6px;border:1px solid #5a2030;background:#2a1318;color:#ffb3c0;cursor:pointer';
+          b.onclick=async function(ev){ ev.stopPropagation(); ev.preventDefault();
+            if(!confirm('拉黑账号「'+u.name+'」当前在线 '+ips.length+' 个 IP?(全节点防火墙封禁)\n'+ips.join('\n')))return;
+            b.textContent='封禁中…'; await blockIPs(ips); b.textContent='已拉黑'; CONN=null; };
+          cell.appendChild(b);
+        });
+      }
+      setInterval(enhanceTable,3000); setTimeout(enhanceTable,2000);
+    })();
+    </script>
+  </body>
+</html>

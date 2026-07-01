@@ -88,6 +88,26 @@ try:
 except Exception:
     deploy_core = None
 
+# 连接画像采集器(每用户·每 IP·客户端/系统家族);缺文件优雅降级。
+try:
+    if "/opt/panai-panel" not in _sys.path:
+        _sys.path.insert(0, "/opt/panai-panel")
+    import panai_conn  # noqa: E402
+except Exception:
+    panai_conn = None
+
+# 管理动作层(nftables 拉黑/解封 + 每IP流量 + 最大IP自动封 + 踢下线);缺文件优雅降级。
+try:
+    import panai_admin  # noqa: E402
+except Exception:
+    panai_admin = None
+
+# 异常告警引擎(多国IP/超并发/新IP/异地/自动封 → 飞书App+企业微信);缺文件优雅降级。
+try:
+    import panai_alert  # noqa: E402
+except Exception:
+    panai_alert = None
+
 
 # ---------------- 名册(uuid -> 元数据,xray 只存 uuid) ----------------
 def load_roster():
@@ -238,10 +258,19 @@ def to_api_user(uid, meta, online=None):
         remaining = max(0, int(days - elapsed))
     on = online or {}
     is_online = bool(on.get("nodes"))
+    # 在 备注 列追加一行实时/历史 IP 摘要(不改存储的 comment,只改返回值)
+    comment = meta.get("comment", "")
+    if panai_conn is not None:
+        try:
+            s = panai_conn.ip_summary(uid)
+            if s:
+                comment = (comment + " ｜ " + s) if comment else s
+        except Exception:
+            pass
     return {
         "uuid": uid,
         "name": meta.get("name", uid[:8]),
-        "comment": meta.get("comment", ""),
+        "comment": comment,
         "current_usage_GB": meta.get("current_usage_GB", 0),
         "usage_limit_GB": meta.get("usage_limit_GB", 0),
         "package_days": days,
@@ -305,7 +334,7 @@ def update_user(uid, body):
     if meta is None:
         meta = {"name": uid[:8], "created": now_ts(), "enable": True}
     role_changed = "role" in body and body["role"] in (CFG.get("roles") or {}) and body["role"] != meta.get("role")
-    for k in ("name", "comment", "usage_limit_GB", "package_days", "enable", "role"):
+    for k in ("name", "comment", "usage_limit_GB", "package_days", "enable", "role", "max_ips"):
         if k in body:
             meta[k] = body[k]
     roster[uid] = meta
@@ -564,6 +593,30 @@ class H(BaseHTTPRequestHandler):
             return self._send(200, list_users())
         if p == "/admin/server_status/":
             return self._send(200, server_status())
+        if p == "/admin/connections/":
+            if panai_conn is None:
+                return self._send(503, {"detail": "连接画像模块未就绪(缺 panai_conn.py)"})
+            try:
+                return self._send(200, panai_conn.connections_view())
+            except Exception as e:
+                return self._send(500, {"detail": str(e)})
+        if p == "/admin/alert_config/":
+            if panai_alert is None:
+                return self._send(503, {"detail": "告警引擎未就绪"})
+            return self._send(200, panai_alert.get_settings())
+        if p == "/admin/traffic_report/":
+            if panai_conn is None:
+                return self._send(503, {"detail": "连接画像模块未就绪"})
+            days = 14
+            try:
+                from urllib.parse import parse_qs, urlparse
+                days = int(parse_qs(urlparse(self.path).query).get("days", ["14"])[0])
+            except Exception:
+                pass
+            try:
+                return self._send(200, panai_conn.traffic_report(days))
+            except Exception as e:
+                return self._send(500, {"detail": str(e)})
         if p == "/nodes/traffic/":
             return self._send(200, {"nodes": node_traffic(), "roles": CFG.get("roles", {})})
         if p == "/deploy/health/":
@@ -583,6 +636,39 @@ class H(BaseHTTPRequestHandler):
         if p == "/admin/user/":
             try:
                 return self._send(200, add_user(self._body()))
+            except Exception as e:
+                return self._send(400, {"detail": str(e)})
+        if p in ("/admin/block_ip/", "/admin/unblock_ip/"):
+            if panai_admin is None:
+                return self._send(503, {"detail": "管理层未就绪(缺 panai_admin.py)"})
+            b = self._body()
+            try:
+                if p == "/admin/block_ip/":
+                    return self._send(200, panai_admin.block_ip(
+                        (b.get("ip") or "").strip(), b.get("reason", ""), uuid=b.get("uuid")))
+                return self._send(200, panai_admin.unblock_ip((b.get("ip") or "").strip()))
+            except Exception as e:
+                return self._send(400, {"detail": str(e)})
+        m = re.match(r"^/admin/kick/([0-9a-fA-F-]{36})/$", p)
+        if m:
+            if panai_admin is None:
+                return self._send(503, {"detail": "管理层未就绪"})
+            try:
+                return self._send(200, panai_admin.kick(m.group(1)))
+            except Exception as e:
+                return self._send(400, {"detail": str(e)})
+        if p == "/admin/alert_test/":
+            if panai_alert is None:
+                return self._send(503, {"detail": "告警引擎未就绪"})
+            try:
+                return self._send(200, panai_alert.test_alert())
+            except Exception as e:
+                return self._send(400, {"detail": str(e)})
+        if p == "/admin/alert_config/":
+            if panai_alert is None:
+                return self._send(503, {"detail": "告警引擎未就绪"})
+            try:
+                return self._send(200, panai_alert.set_settings(self._body()))
             except Exception as e:
                 return self._send(400, {"detail": str(e)})
         if p == "/deploy/kiwivm/":
@@ -631,6 +717,26 @@ def main():
         raise SystemExit("config 缺 admin_key")
     if not any(n.get("encryption") for n in all_nodes()):
         raise SystemExit("config 缺节点 encryption(nodes[].encryption 或 node.encryption)")
+    if panai_admin is not None:
+        try:
+            panai_admin.init(CFG)
+            panai_admin.sync_all()           # 开机建表 + 重灌黑名单(自愈)
+            print("admin/firewall layer ready")
+        except Exception as e:
+            print("admin init failed:", e)
+    if panai_alert is not None:
+        try:
+            panai_alert.init(CFG)
+            print("alert engine ready")
+        except Exception as e:
+            print("alert init failed:", e)
+    if panai_conn is not None:
+        try:
+            panai_conn.init(CFG)
+            panai_conn.start_collector()
+            print("connection-intelligence collector started")
+        except Exception as e:
+            print("conn collector init failed:", e)
     srv = ThreadingHTTPServer((CFG["listen_host"], CFG["listen_port"]), H)
     print(f"Arch-GPT-VPN panel API on {CFG['listen_host']}:{CFG['listen_port']}")
     srv.serve_forever()

@@ -1,0 +1,324 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Arch-GPT-VPN · 连接画像</title>
+<style>
+  :root{--bg:#0e1014;--card:#171a21;--card2:#1d212b;--line:#272c38;--fg:#e7eaf0;--mut:#8b93a7;--amber:#f5c542;--green:#36d399;--red:#f0567a;--blue:#5aa9ff}
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"PingFang SC","Microsoft Yahei",sans-serif}
+  header{position:sticky;top:0;z-index:5;display:flex;align-items:center;gap:14px;padding:12px 20px;background:#11141ad9;backdrop-filter:blur(8px);border-bottom:1px solid var(--line)}
+  .logo{display:flex;align-items:center;gap:9px;font-weight:700}
+  .logo .dot{width:22px;height:22px;border-radius:7px;background:linear-gradient(135deg,var(--amber),#e0962a);display:grid;place-items:center;color:#1a1205;font-size:13px}
+  .sub{color:var(--mut);font-size:12px}
+  .spacer{flex:1}
+  button,.btn{background:var(--card2);color:var(--fg);border:1px solid var(--line);border-radius:8px;padding:7px 13px;cursor:pointer;font-size:13px}
+  button:hover{border-color:var(--amber)}
+  .wrap{max-width:1180px;margin:0 auto;padding:20px}
+  .bar{display:flex;gap:10px;flex-wrap:wrap;margin-bottom:16px;align-items:center}
+  .stat{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:9px 14px;min-width:96px}
+  .stat b{display:block;font-size:20px;color:var(--amber)}
+  .stat span{color:var(--mut);font-size:12px}
+  .user{background:var(--card);border:1px solid var(--line);border-radius:14px;margin-bottom:16px;overflow:hidden}
+  .uhead{display:flex;align-items:center;gap:12px;padding:14px 18px;cursor:pointer;flex-wrap:wrap}
+  .uhead:hover{background:#1a1e27}
+  .odot{width:9px;height:9px;border-radius:50%;flex:none;box-shadow:0 0 0 3px #36d39922}
+  .on{background:var(--green)} .off{background:#4a5163;box-shadow:none}
+  .uname{font-weight:600;font-size:15px}
+  .chip{font-size:11px;padding:2px 8px;border-radius:999px;border:1px solid var(--line);color:var(--mut)}
+  .chip.role{color:var(--blue);border-color:#2b4a6a} .chip.amber{color:var(--amber);border-color:#5a4a18}
+  .chip.green{color:var(--green);border-color:#1d5a44} .chip.shared{color:#f0a35a;border-color:#5a3f18}
+  .uuid{font-family:ui-monospace,Menlo,monospace;font-size:11px;color:#69718a}
+  .mini{display:flex;gap:14px;color:var(--mut);font-size:12px;margin-left:auto}
+  .mini b{color:var(--fg)}
+  .body{display:none;border-top:1px solid var(--line);padding:6px 18px 16px}
+  .user.open .body{display:block}
+  .user.open .caret{transform:rotate(90deg)}
+  .caret{color:var(--mut);transition:.15s;flex:none}
+  h4{margin:16px 0 8px;font-size:13px;color:var(--mut);font-weight:600;letter-spacing:.3px;text-transform:uppercase;display:flex;align-items:center;gap:8px}
+  h4 .n{color:var(--amber)}
+  table{width:100%;border-collapse:collapse;font-size:13px}
+  th,td{text-align:left;padding:8px 10px;border-bottom:1px solid #20242f;white-space:nowrap}
+  th{color:var(--mut);font-weight:500;font-size:12px}
+  td.ip{font-family:ui-monospace,Menlo,monospace;color:#cfd6e6}
+  tr:hover td{background:#191d26}
+  .flag{margin-right:5px}
+  .live{color:var(--green);font-size:11px;border:1px solid #1d5a44;border-radius:999px;padding:1px 7px;margin-left:6px}
+  .dev{display:flex;align-items:center;gap:12px;padding:11px 13px;background:var(--card2);border:1px solid var(--line);border-radius:10px;margin-bottom:8px;flex-wrap:wrap}
+  .dev .ic{width:34px;height:34px;border-radius:9px;background:#0e1117;display:grid;place-items:center;font-size:17px;flex:none;border:1px solid var(--line)}
+  .dev .col{display:flex;flex-direction:column}
+  .dev .col small{color:var(--mut);font-size:11px}
+  .muted{color:var(--mut)}
+  .na{background:#1a1410;border:1px solid #3a2e18;border-radius:12px;padding:14px 16px;margin-top:18px}
+  .na h4{color:var(--amber);margin-top:0}
+  .na ul{margin:6px 0 0;padding-left:18px;color:#c9b487}
+  .na li{margin:4px 0}
+  .login{max-width:420px;margin:90px auto;background:var(--card);border:1px solid var(--line);border-radius:14px;padding:26px}
+  .login h2{margin:0 0 6px} .login p{color:var(--mut);margin:0 0 18px;font-size:13px}
+  .login input{width:100%;padding:11px 13px;background:#0e1117;border:1px solid var(--line);border-radius:9px;color:var(--fg);font-size:14px;margin-bottom:12px}
+  .err{color:var(--red);font-size:13px;margin-top:10px;display:none}
+  .empty{color:var(--mut);padding:10px 0;font-size:13px}
+  .toggle{display:flex;align-items:center;gap:6px;color:var(--mut);font-size:12px;cursor:pointer}
+  .mini-btn{font-size:11px;padding:2px 9px;border-radius:6px;border:1px solid var(--line);background:var(--card2);color:var(--fg);cursor:pointer}
+  .mini-btn.blk{color:var(--red);border-color:#5a2030} .mini-btn.unblk{color:var(--green);border-color:#1d5a44}
+  .mini-btn:hover{filter:brightness(1.25)}
+  tr.blocked td{background:#2a1318} tr.blocked td.ip{color:var(--red);text-decoration:line-through}
+  .acts{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:12px 0 2px}
+  .ubtn{font-size:12px;padding:6px 12px;border-radius:7px;border:1px solid var(--line);background:var(--card2);color:var(--fg);cursor:pointer}
+  .ubtn:hover{border-color:var(--amber)} .ubtn.danger{color:var(--red);border-color:#5a2030}
+  .blockpanel{background:#1a1216;border:1px solid #4a2630;border-radius:12px;padding:12px 16px;margin-bottom:16px}
+  .blockpanel h4{color:var(--red);margin:0 0 8px;text-transform:none}
+  .bchip{display:inline-flex;align-items:center;gap:7px;background:#2a1318;border:1px solid #5a2030;border-radius:999px;padding:3px 6px 3px 11px;margin:3px;font-size:12px}
+  .bchip .ip{color:#ffb3c0;font-family:ui-monospace,Menlo,monospace}
+  .disabled-chip{color:var(--red);border-color:#5a2030}
+  .modal{position:fixed;inset:0;background:#000a;z-index:100000;display:grid;place-items:center}
+  .modal-card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:22px 24px;min-width:400px;max-width:92vw}
+  .modal-card h3{margin:0 0 6px} .modal-card .hint{color:var(--mut);font-size:12px;margin:0 0 14px}
+  .frow{display:flex;justify-content:space-between;align-items:center;gap:14px;margin:9px 0;font-size:13px}
+  .frow input[type=number]{width:130px;padding:6px 9px;background:#0e1117;border:1px solid var(--line);border-radius:7px;color:var(--fg)}
+  .ftypes{margin:12px 0 4px;display:flex;flex-wrap:wrap;gap:12px;color:var(--mut);font-size:13px} .ftypes label{display:flex;gap:5px;align-items:center;cursor:pointer}
+  .modal-btns{display:flex;gap:10px;justify-content:flex-end;margin-top:16px}
+</style>
+</head>
+<body>
+<header>
+  <div class="logo"><span class="dot">🛡️</span> Arch-GPT-VPN <span class="sub">连接画像 · Connection Intelligence</span></div>
+  <div class="spacer"></div>
+  <label class="toggle"><input type="checkbox" id="auto" checked> 自动刷新 20s</label>
+  <span class="sub" id="updated"></span>
+  <button id="reportbtn" title="每IP/每账号流量报表(内核累计)">📊 流量报表</button>
+  <button id="settingsbtn" title="调整告警阈值/冷却/触发类型/高危@人">⚙ 告警设置</button>
+  <button id="alerttest" title="发送一条测试告警到已配置渠道">🔔 告警自检</button>
+  <button id="refresh">刷新</button>
+  <button id="logout" title="清除本机保存的管理密钥">退出</button>
+</header>
+<div id="app" class="wrap"></div>
+<div id="settings" class="modal" style="display:none">
+  <div class="modal-card">
+    <h3>告警设置</h3>
+    <p class="hint">改这里即时生效(写 alert-settings.json,覆盖 config.json)。凭证仍在 config.json。</p>
+    <div class="frow"><label style="display:flex;gap:6px;align-items:center"><input type="checkbox" id="s_enabled"> 启用告警引擎</label>
+      <label style="display:flex;gap:6px;align-items:center"><input type="checkbox" id="s_atall"> 高危@所有人</label></div>
+    <div class="frow"><span>在线 IP 阈值(超出报警)</span><input type="number" id="s_thr" min="1"></div>
+    <div class="frow"><span>冷却(分钟,同类不重复)</span><input type="number" id="s_cool" min="1"></div>
+    <div class="frow"><span>不可能旅行·时速阈值(km/h)</span><input type="number" id="s_speed" min="100"></div>
+    <div class="frow"><span>不可能旅行·最小距离(km)</span><input type="number" id="s_minkm" min="0"></div>
+    <div class="ftypes">触发类型:
+      <label><input type="checkbox" id="t_multi_country">🌍 多国IP</label>
+      <label><input type="checkbox" id="t_over_limit">🔢 超阈值</label>
+      <label><input type="checkbox" id="t_new_ip">🆕 新IP</label>
+      <label><input type="checkbox" id="t_impossible_travel">✈️ 不可能旅行</label>
+      <label><input type="checkbox" id="t_auto_block">🚫 自动封</label>
+    </div>
+    <div class="modal-btns"><button class="ubtn" onclick="saveSettings()">保存</button><button class="ubtn" onclick="document.getElementById('settings').style.display='none'">取消</button></div>
+  </div>
+</div>
+<div id="report" class="modal" style="display:none"><div class="modal-card" id="report-body" style="min-width:640px;max-height:88vh;overflow:auto"></div></div>
+
+<script>
+const API="/api/v2/admin/connections/";
+const KEYNAME="agvpn_admin_key";
+let TIMER=null;
+
+function getKey(){
+  let h=location.hash.replace(/^#/,'').trim();
+  if(h){ localStorage.setItem(KEYNAME,h); history.replaceState(null,'',location.pathname); return h; }
+  let k=localStorage.getItem(KEYNAME); if(k) return k;
+  // 复用面板已登录的 Hiddify apiKey(同浏览器无需再输)
+  try{ for(let i=0;i<localStorage.length;i++){ let v=localStorage.getItem(localStorage.key(i)); if(!v) continue;
+    try{ let o=JSON.parse(v); if(o&&typeof o==='object'&&o.apiKey){ return o.apiKey; } }catch(e){} } }catch(e){}
+  return '';
+}
+function fmtTime(ts){
+  if(!ts) return '—';
+  const d=Date.now()/1000-ts;
+  if(d<0) return '刚刚';
+  if(d<60) return Math.floor(d)+'秒前';
+  if(d<3600) return Math.floor(d/60)+'分钟前';
+  if(d<86400) return Math.floor(d/3600)+'小时前';
+  if(d<86400*30) return Math.floor(d/86400)+'天前';
+  const dt=new Date(ts*1000); return dt.toLocaleDateString('zh-CN');
+}
+function fmtFull(ts){ if(!ts) return '—'; return new Date(ts*1000).toLocaleString('zh-CN',{hour12:false}); }
+function flag(cc){ if(!cc||cc.length!=2) return '🏳️'; return String.fromCodePoint(...[...cc.toUpperCase()].map(c=>0x1F1E6+c.charCodeAt(0)-65)); }
+function geoStr(g){ if(!g||!g.country) return '<span class="muted">归属地未知</span>'; return flag(g.cc)+'<span class="flag"></span>'+[g.country,g.region,g.city].filter(Boolean).join(' · '); }
+function esc(s){ return (s==null?'':String(s)).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
+function srcLabel(src){ src=src||[]; const x=src.includes('xray'),s=src.includes('sub');
+  if(x&&s) return '<span class="chip green">代理+订阅</span>';
+  if(x) return '<span class="chip green">代理连接</span>';
+  if(s) return '<span class="chip amber">订阅抓取</span>';
+  return '<span class="chip">—</span>'; }
+function clientCell(c){ if(!c||!c.app) return '<span class="muted">—</span>';
+  const ic=APPICON[c.app]||'📱'; const v=c.version?(' v'+esc(c.version)):'';
+  const os=c.os?(' · '+esc(c.os)):'';
+  return ic+' '+esc(c.app)+v+'<span class="muted">'+os+'</span>'; }
+function fmtBytes(n){ if(n==null||n<0) return '—'; if(n===0) return '0'; const u=['B','K','M','G','T']; let i=0,v=n; while(v>=1024&&i<u.length-1){v/=1024;i++;} return v.toFixed(v<10&&i>0?1:0)+u[i]; }
+function trafCell(t){ if(!t) return '<span class="muted">—</span>'; return '<span title="↑上行 / ↓下行(本机内核计量)">↑'+fmtBytes(t.up)+' ↓'+fmtBytes(t.down)+'</span>'; }
+function blockBtn(o){ const b=o.blocked; return '<button class="mini-btn '+(b?'unblk':'blk')+'" onclick="blockIP(\''+esc(o.ip)+'\','+(b?1:0)+')">'+(b?'解封':'拉黑')+'</button>'; }
+const AUTH=()=>({'Hiddify-API-Key':getKey(),'Content-Type':'application/json'});
+async function post(path,body){ const r=await fetch('/api/v2'+path,{method:'POST',headers:AUTH(),body:body?JSON.stringify(body):undefined}); if(!r.ok) throw new Error('HTTP '+r.status+' '+(await r.text()).slice(0,120)); return r.json(); }
+async function patchUser(uuid,body){ const r=await fetch('/api/v2/admin/user/'+uuid+'/',{method:'PATCH',headers:AUTH(),body:JSON.stringify(body)}); if(!r.ok) throw new Error('HTTP '+r.status); return r.json(); }
+async function blockIP(ip,blocked){ try{ await post(blocked?'/admin/unblock_ip/':'/admin/block_ip/',{ip}); load(); }catch(e){ alert('操作失败: '+e.message);} }
+async function kick(uuid){ if(!confirm('断开该账号当前所有连接?(uuid 不变,客户端可自动重连)'))return; try{ await post('/admin/kick/'+uuid+'/'); load(); }catch(e){ alert('踢下线失败: '+e.message);} }
+async function toggleEnable(uuid,en){ if(!confirm(en?'禁用该账号? 三节点立即移除该 uuid,所有设备断网。':'重新启用该账号?'))return; try{ await patchUser(uuid,{enable:!en}); load(); }catch(e){ alert('失败: '+e.message);} }
+async function setMaxIps(uuid,cur){ const v=prompt('该账号最大并发 IP 数(0=不限制;超出的新 IP 将自动拉黑):',cur||0); if(v===null)return; try{ await patchUser(uuid,{max_ips:parseInt(v)||0}); load(); }catch(e){ alert('失败: '+e.message);} }
+async function alertTest(){ try{ const r=await post('/admin/alert_test/'); alert('告警自检完成\n已推送渠道: '+((r.sent_channels||[]).join(', ')||'无 — 未配置凭证(见 config.json alerts)')+'\n飞书已配置: '+r.feishu_configured+'\n企业微信已配置: '+r.wecom_configured); }catch(e){ alert('自检失败: '+e.message);} }
+const TKEYS=['multi_country','over_limit','new_ip','impossible_travel','auto_block'];
+async function openSettings(){ try{ const r=await fetch('/api/v2/admin/alert_config/',{headers:AUTH()}); const s=await r.json();
+  document.getElementById('s_enabled').checked=s.enabled!==false;
+  document.getElementById('s_atall').checked=!!s.high_at_all;
+  document.getElementById('s_thr').value=s.ip_threshold||3;
+  document.getElementById('s_cool').value=Math.round((s.cooldown_sec||21600)/60);
+  document.getElementById('s_speed').value=s.impossible_speed_kmh||1000;
+  document.getElementById('s_minkm').value=s.impossible_min_km||300;
+  const t=s.types||{}; TKEYS.forEach(k=>{document.getElementById('t_'+k).checked=t[k]!==false;});
+  document.getElementById('settings').style.display='grid';
+}catch(e){ alert('读取设置失败: '+e.message);} }
+async function saveSettings(){ const body={ enabled:document.getElementById('s_enabled').checked,
+  high_at_all:document.getElementById('s_atall').checked,
+  ip_threshold:parseInt(document.getElementById('s_thr').value)||3,
+  cooldown_sec:(parseInt(document.getElementById('s_cool').value)||360)*60,
+  impossible_speed_kmh:parseInt(document.getElementById('s_speed').value)||1000,
+  impossible_min_km:parseInt(document.getElementById('s_minkm').value)||300, types:{} };
+  TKEYS.forEach(k=>{body.types[k]=document.getElementById('t_'+k).checked;});
+  try{ await post('/admin/alert_config/',body); document.getElementById('settings').style.display='none'; alert('已保存,即时生效'); }catch(e){ alert('保存失败: '+e.message);} }
+async function openReport(){ try{ const r=await fetch('/api/v2/admin/traffic_report/?days=14',{headers:AUTH()}); const d=await r.json();
+  const g=d.grand||{}; let h='<h3>📊 流量报表 <span class="muted" style="font-size:12px;font-weight:400">内核累计·抗重置</span></h3>';
+  h+='<p class="hint">总计 ↑'+fmtBytes(g.up)+' ↓'+fmtBytes(g.down)+' · '+(g.ips||0)+' 个IP · 最近 '+((d.daily||[]).length)+' 天</p>';
+  if(d.daily&&d.daily.length){ const mx=Math.max(1,...d.daily.map(x=>x.up+x.down));
+    h+='<div style="margin:6px 0 14px"><b style="font-size:12px;color:var(--mut)">每日总流量</b><div style="display:flex;gap:3px;align-items:flex-end;height:64px;margin-top:6px">'+
+       d.daily.map(x=>'<div title="'+x.date+': ↑'+fmtBytes(x.up)+' ↓'+fmtBytes(x.down)+'" style="flex:1;min-width:4px;background:linear-gradient(to top,#e0962a,#f5c542);height:'+Math.max(2,Math.round((x.up+x.down)/mx*100))+'%;border-radius:2px 2px 0 0"></div>').join('')+
+       '</div><div style="display:flex;justify-content:space-between;color:var(--mut);font-size:10px;margin-top:3px"><span>'+d.daily[0].date+'</span><span>'+d.daily[d.daily.length-1].date+'</span></div></div>'; }
+  h+='<h4 style="margin:10px 0 6px">按账号</h4><table><thead><tr><th>账号</th><th>↑上行</th><th>↓下行</th><th>IP数</th></tr></thead><tbody>'+
+     (d.per_user||[]).map(u=>'<tr><td>'+esc(u.name)+'</td><td>'+fmtBytes(u.up)+'</td><td>'+fmtBytes(u.down)+'</td><td>'+u.ips+'</td></tr>').join('')+'</tbody></table>';
+  h+='<h4 style="margin:12px 0 6px">流量最高 IP</h4><table><thead><tr><th>IP</th><th>归属地</th><th>↑</th><th>↓</th><th>账号</th></tr></thead><tbody>'+
+     (d.top_ips||[]).slice(0,20).map(t=>'<tr><td class="ip">'+esc(t.ip)+'</td><td>'+geoStr(t.geo)+'</td><td>'+fmtBytes(t.up)+'</td><td>'+fmtBytes(t.down)+'</td><td class="muted">'+esc((t.users||[]).join(', '))+'</td></tr>').join('')+'</tbody></table>';
+  h+='<div class="modal-btns"><button class="ubtn" onclick="document.getElementById(\'report\').style.display=\'none\'">关闭</button></div>';
+  document.getElementById('report-body').innerHTML=h; document.getElementById('report').style.display='grid';
+}catch(e){ alert('报表加载失败: '+e.message);} }
+const APPICON={'V2RayTun':'🚀','v2rayNG':'🅽','v2rayN':'🆅','Hiddify':'🟣','sing-box':'📦','Shadowrocket':'🚀','Clash Verge':'⚡','Clash.Meta':'⚡','ClashX':'⚡','Clash':'⚡','mihomo':'🐱','FlClash':'⚡','Stash':'🌀','Surge':'🌊','Quantumult X':'🅀','Loon':'🌙','Streisand':'🎗️','Karing':'🔑','NekoBox':'🐈','Nekoray':'🐈','浏览器':'🌐','扫描器/爬虫':'🤖'};
+
+function clientLine(c){
+  const ic=APPICON[c.app]||(c.kind==='client'?'📱':c.kind==='browser'?'🌐':c.kind==='scanner'?'🤖':'❔');
+  const ver=c.version?(' v'+esc(c.version)):'';
+  const os=c.os?(' · '+esc(c.os)+(c.os_version?(' '+esc(c.os_version)):'')):'';
+  const kindbadge=c.kind==='client'?'':' <span class="chip">'+(c.kind==='browser'?'浏览器':c.kind==='scanner'?'扫描/爬虫':c.kind==='tool'?'命令行':'其他')+'</span>';
+  const ip=(c.ips&&c.ips.length)?c.ips[c.ips.length-1]:'—';
+  return `<div class="dev"><div class="ic">${ic}</div>
+    <div class="col"><span><b>${esc(c.app)}</b>${ver}${os}${kindbadge}${c.shared?' <span class="chip shared">共享订阅</span>':''}</span>
+      <small>末次抓订阅 ${fmtTime(c.last)} · 自 <span class="ip">${esc(ip)}</span> · 共 ${c.count} 次</small></div>
+    <div class="col" style="margin-left:auto;text-align:right"><small class="muted" title="${esc(c.ua)}">UA: ${esc((c.ua||'').slice(0,46))}</small></div></div>`;
+}
+
+function userCard(u){
+  const cur=u.current.map(c=>`<tr class="${c.blocked?'blocked':''}"><td class="ip">${esc(c.ip)}<span class="live">在线</span></td>
+     <td>${geoStr(c.geo)}</td><td class="muted">${esc((c.geo&&c.geo.isp)||'—')}</td>
+     <td>${clientCell(c.client)}</td>
+     <td>${trafCell(c.traffic)}</td>
+     <td>${esc(c.node||'—')}</td><td class="muted">${fmtTime(c.last)}</td>
+     <td>${blockBtn(c)}</td></tr>`).join('')
+     ||`<tr><td colspan="8" class="empty">当前无活跃连接</td></tr>`;
+  const hist=u.history.map(h=>`<tr class="${h.blocked?'blocked':''}"><td class="ip">${esc(h.ip)}${h.online?'<span class="live">在线</span>':''}</td>
+     <td>${geoStr(h.geo)}</td><td class="muted">${esc((h.geo&&(h.geo.isp||h.geo.as))||'—')}</td>
+     <td>${clientCell(h.client)}</td>
+     <td>${trafCell(h.traffic)}</td>
+     <td>${srcLabel(h.src)}</td>
+     <td class="muted">${fmtFull(h.first)}</td><td class="muted">${fmtFull(h.last)}</td>
+     <td>${h.count||0}</td><td class="muted">${esc((h.nodes||[]).join(', ')||'—')}</td>
+     <td>${blockBtn(h)}</td></tr>`).join('')
+     ||`<tr><td colspan="11" class="empty">暂无历史记录</td></tr>`;
+  const devs=u.clients.length?u.clients.map(clientLine).join(''):'<div class="empty">暂无客户端抓订阅记录</div>';
+  return `<div class="user">
+    <div class="uhead" onclick="this.parentNode.classList.toggle('open')">
+      <span class="caret">▶</span>
+      <span class="odot ${u.online?'on':'off'}"></span>
+      <span class="uname">${esc(u.name)}</span>
+      ${u.role?`<span class="chip role">${esc(u.role)}</span>`:''}
+      ${u.online?'<span class="chip green">在线 '+u.online_count+' IP</span>':'<span class="chip">离线</span>'}
+      ${u.enable===false?'<span class="chip disabled-chip">已禁用</span>':''}
+      ${u.max_ips>0?`<span class="chip amber">限 ${u.max_ips} IP</span>`:''}
+      <span class="uuid">${esc(u.uuid)}</span>
+      <span class="mini"><span>IP 总数 <b>${u.ip_total}</b></span><span>设备 <b>${u.device_count}</b></span></span>
+    </div>
+    <div class="body">
+      <div class="acts" onclick="event.stopPropagation()">
+        <span class="muted">管理:</span>
+        <button class="ubtn" onclick="kick('${u.uuid}')">⏏ 踢下线</button>
+        <button class="ubtn ${u.enable===false?'':'danger'}" onclick="toggleEnable('${u.uuid}',${u.enable!==false})">${u.enable===false?'✅ 启用账号':'🚫 禁用账号'}</button>
+        <button class="ubtn" onclick="setMaxIps('${u.uuid}',${u.max_ips||0})">🔢 最大IP数: ${u.max_ips>0?u.max_ips:'不限'}</button>
+      </div>
+      <h4>实时在线连接 <span class="n">${u.current.length}</span></h4>
+      <table><thead><tr><th>客户端 IP</th><th>归属地</th><th>ISP</th><th>客户端/系统</th><th>流量 ↑↓</th><th>接入节点</th><th>末次活动</th><th>操作</th></tr></thead><tbody>${cur}</tbody></table>
+      <h4>历史连接 IP <span class="n">${u.history.length}</span> <span class="muted" style="text-transform:none;font-weight:400">（曾经连接过的每一个 IP）</span></h4>
+      <table><thead><tr><th>IP</th><th>归属地</th><th>ISP / ASN</th><th>客户端/系统</th><th>流量 ↑↓</th><th>来源</th><th>首次出现</th><th>末次出现</th><th>观测次数</th><th>节点</th><th>操作</th></tr></thead><tbody>${hist}</tbody></table>
+      <h4>客户端软件 / 设备 <span class="n">${u.device_count}</span></h4>
+      ${devs}
+    </div></div>`;
+}
+
+function render(data){
+  const totU=data.users.length, onU=data.users.filter(u=>u.online).length;
+  const totIP=data.users.reduce((a,u)=>a+u.ip_total,0), onIP=data.users.reduce((a,u)=>a+u.online_count,0);
+  const na=data.unavailable||{};
+  const al=data.alerts||[];
+  const alertpanel = al.length ? `<div class="blockpanel" style="background:#1a1812;border-color:#5a4a18"><h4 style="color:var(--amber)">🔔 最近告警（${al.length}）</h4>${
+    al.slice(0,20).map(e=>{const sc=e.severity==='high'?'disabled-chip':e.severity==='medium'?'amber':'';return `<div style="padding:5px 0;border-bottom:1px solid #2a2412;font-size:13px"><span class="chip ${sc}">${esc(e.label||e.type)}</span> ${esc(e.msg||'')} <span class="muted">· ${fmtTime(e.ts)}${(e.channels&&e.channels.length)?' · 已推 '+e.channels.join('/'):' · 未推送'}</span></div>`;}).join('')
+  }</div>` : '';
+  const blk=Object.entries(data.blocks||{});
+  const blockpanel = blk.length ? `<div class="blockpanel"><h4>🚫 已拉黑 IP（${blk.length}）· 全节点防火墙 drop</h4>${
+    blk.sort((a,b)=>(b[1].ts||0)-(a[1].ts||0)).map(([ip,b])=>`<span class="bchip"><span class="ip">${esc(ip)}</span>${b.auto?'<span class="chip amber">自动</span>':''}<span class="muted" style="max-width:260px;overflow:hidden;text-overflow:ellipsis">${esc(b.reason||'')}</span><button class="mini-btn unblk" onclick="blockIP('${esc(ip)}',1)">解封</button></span>`).join('')
+  }</div>` : '';
+  document.getElementById('app').innerHTML=`
+    <div class="bar">
+      <div class="stat"><b>${totU}</b><span>用户</span></div>
+      <div class="stat"><b>${onU}</b><span>在线用户</span></div>
+      <div class="stat"><b>${onIP}</b><span>在线 IP</span></div>
+      <div class="stat"><b>${totIP}</b><span>历史 IP 总数</span></div>
+      <div class="stat"><b style="color:${blk.length?'var(--red)':'var(--amber)'}">${blk.length}</b><span>已拉黑 IP</span></div>
+    </div>
+    ${alertpanel}
+    ${blockpanel}
+    ${data.users.map(userCard).join('')}
+    <div class="na"><h4>⚠️ 关于 MAC 地址 / 设备型号 / 系统精确版本（诚实说明）</h4>
+      <ul>
+        <li><b>MAC 地址</b>：${esc(na.mac||'')}</li>
+        <li><b>设备型号</b>：${esc(na.device_model||'')}</li>
+        <li><b>系统精确版本</b>：${esc(na.os_version||'')}</li>
+      </ul>
+      <p class="muted" style="margin:10px 0 0">${esc(na.note||'')}</p>
+    </div>`;
+  document.getElementById('updated').textContent='更新于 '+new Date((data.generated||Date.now()/1000)*1000).toLocaleTimeString('zh-CN',{hour12:false});
+}
+
+function loginView(msg){
+  document.getElementById('app').innerHTML=`<div class="login">
+    <h2>管理密钥</h2><p>请输入面板管理密钥（即登录链接里的 UUID 段）。仅保存在本机浏览器。</p>
+    <input id="k" type="password" placeholder="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx" autofocus>
+    <button class="btn" style="width:100%;padding:11px" onclick="saveKey()">进入</button>
+    <div class="err" id="err" style="${msg?'display:block':''}">${esc(msg||'')}</div></div>`;
+  const inp=document.getElementById('k'); if(inp) inp.addEventListener('keydown',e=>{if(e.key==='Enter')saveKey();});
+}
+function saveKey(){ const v=document.getElementById('k').value.trim(); if(v){localStorage.setItem(KEYNAME,v);load();} }
+
+async function load(){
+  const key=getKey();
+  if(!key){ loginView(''); return; }
+  try{
+    const r=await fetch(API,{headers:{'Hiddify-API-Key':key}});
+    if(r.status===401){ localStorage.removeItem(KEYNAME); loginView('密钥无效或无权限，请重试'); return; }
+    if(!r.ok){ throw new Error('HTTP '+r.status); }
+    render(await r.json());
+  }catch(e){ document.getElementById('app').innerHTML='<div class="login"><h2>加载失败</h2><p>'+esc(e.message)+'</p><button class="btn" onclick="load()">重试</button></div>'; }
+}
+function setAuto(){ if(TIMER){clearInterval(TIMER);TIMER=null;} if(document.getElementById('auto').checked) TIMER=setInterval(load,20000); }
+document.getElementById('reportbtn').onclick=openReport;
+document.getElementById('settingsbtn').onclick=openSettings;
+document.getElementById('alerttest').onclick=alertTest;
+document.getElementById('refresh').onclick=load;
+document.getElementById('logout').onclick=()=>{localStorage.removeItem(KEYNAME);loginView('');};
+document.getElementById('auto').onchange=setAuto;
+load(); setAuto();
+</script>
+</body>
+</html>

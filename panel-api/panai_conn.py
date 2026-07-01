@@ -1,0 +1,745 @@
+#!/usr/bin/env python3
+# Arch-GPT-VPN 连接画像采集器 —— 给面板补「每用户·每 IP·设备/客户端」精准视图。
+# 数据来源(全部真实、无伪造):
+#   1) 实时在线 IP + 末次时间  ← xray api statsonlineiplist(每节点)
+#   2) 历史连接 IP            ← xray access.log(数据面,每条连接的 from <ip>)+ 各节点
+#   3) 客户端软件/系统家族     ← nginx 订阅访问日志的 User-Agent(subid→uuid 由订阅文件解码得出)
+#   4) IP 归属地/ISP/ASN      ← ip-api(stdlib urllib,永久缓存,best-effort)
+# 物理不可得(诚实标注,绝不编造): MAC(二层地址,永不到达远端 VPS)、设备型号、系统精确版本。
+#
+# 零第三方依赖。被 panai-panel-api.py 以 init(CFG) + start_collector() 挂载;新增端点
+# GET /admin/connections/ 返回合并后的每用户连接画像。
+import base64
+import glob
+import gzip
+import json
+import os
+import re
+import subprocess
+import threading
+import time
+import urllib.request
+from datetime import datetime
+from pathlib import Path
+
+CFG = {}
+_LOCK = threading.RLock()
+_STARTED = False
+
+# ---- 持久化存储(与 roster 同目录,默认 /etc/panai-panel) ----
+def _store_dir():
+    return Path(CFG.get("roster", "/etc/panai-panel/roster.json")).parent
+
+
+def _p(name):
+    return _store_dir() / name
+
+
+def _load(name, default):
+    try:
+        return json.loads(_p(name).read_text(encoding="utf-8"))
+    except Exception:
+        return default
+
+
+def _save(name, obj):
+    try:
+        d = _store_dir()
+        d.mkdir(parents=True, exist_ok=True)
+        tmp = d / (name + ".tmp")
+        tmp.write_text(json.dumps(obj, ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp, d / name)
+    except Exception:
+        pass
+
+
+def init(cfg):
+    global CFG
+    CFG = cfg
+    CFG.setdefault("inbound_tag", "vless-in")
+    CFG.setdefault("xray_bin", "/usr/local/bin/xray")
+    CFG.setdefault("xray_api", "127.0.0.1:10085")
+    CFG.setdefault("xray_config", "/usr/local/etc/xray/config.json")
+    CFG.setdefault("xray_access_log", "/var/log/xray/access.log")
+    CFG.setdefault("nginx_access_log", "/var/log/nginx/access.log")
+    CFG.setdefault("node_ssh_key", "/root/.ssh/id_ed25519")
+    CFG.setdefault("sub_dir", "/var/www/sub")
+
+
+# ---- 节点 ----
+def _nodes():
+    ns = CFG.get("nodes")
+    if ns:
+        return ns
+    n = dict(CFG.get("node", {}))
+    n.setdefault("local", True)
+    return [n]
+
+
+def _node_code(n):
+    return n.get("code") or n.get("label") or n.get("address") or "node"
+
+
+# ---- 当前 xray 上的 uuid -> name/role(只展示在册用户) ----
+def _server_users():
+    out = {}
+    try:
+        c = json.loads(Path(CFG["xray_config"]).read_text(encoding="utf-8"))
+        tag = CFG["inbound_tag"]
+        ib = next((i for i in c["inbounds"] if i.get("tag") == tag), c["inbounds"][0])
+        ids = [cl.get("id") for cl in ib["settings"].get("clients", [])]
+    except Exception:
+        ids = []
+    roster = _load_roster()
+    for uid in ids:
+        meta = roster.get(uid, {})
+        out[uid] = {
+            "name": meta.get("name") or "（共享订阅·老用户合用）",
+            "role": meta.get("role", ""),
+            "comment": meta.get("comment", ""),
+            "subid": meta.get("subid"),
+        }
+    return out
+
+
+def _load_roster():
+    try:
+        return json.loads(Path(CFG["roster"]).read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+
+
+# ---- subid -> {uuid...}(解码订阅文件,权威映射;含历史/合并订阅) ----
+def _subid_map():
+    m = {}
+    try:
+        d = Path(CFG.get("sub_dir", "/var/www/sub"))
+        for f in d.iterdir():
+            if not f.is_file():
+                continue
+            try:
+                raw = f.read_text(encoding="utf-8").strip()
+                dec = base64.b64decode(raw + "=" * (-len(raw) % 4)).decode("utf-8", "ignore")
+                ids = set(re.findall(r"vless://([0-9a-fA-F-]{36})@", dec))
+                if ids:
+                    m[f.name] = ids
+            except Exception:
+                pass
+    except Exception:
+        pass
+    return m
+
+
+# ---- 增量读日志(本地按字节偏移;远端 ssh tail -c +N) ----
+def _read_incremental(node, path, off_key, offsets):
+    """返回 (新文本, 新偏移)。文件被截断/轮转时从 0 重读。"""
+    off = int(offsets.get(off_key, 0))
+    if node.get("local"):
+        try:
+            sz = os.path.getsize(path)
+        except Exception:
+            return "", off
+        if off > sz:
+            off = 0
+        if off == sz:
+            return "", off
+        try:
+            with open(path, "rb") as fh:
+                fh.seek(off)
+                data = fh.read()
+            return data.decode("utf-8", "ignore"), off + len(data)
+        except Exception:
+            return "", off
+    # 远端:一次 ssh 取 size + 自 off 起的字节
+    key = CFG.get("node_ssh_key", "/root/.ssh/id_ed25519")
+    cmd = (f'sz=$(stat -c%s {path} 2>/dev/null || echo 0); echo "$sz"; '
+           f'st={off}; [ "$st" -gt "$sz" ] && st=0; '
+           f'tail -c +$((st+1)) {path} 2>/dev/null')
+    try:
+        r = subprocess.run(
+            ["ssh", "-i", key, "-o", "StrictHostKeyChecking=no", "-o", "ConnectTimeout=8",
+             "-o", "BatchMode=yes", f"root@{node['address']}", cmd],
+            capture_output=True, timeout=25)
+        out = r.stdout.decode("utf-8", "ignore")
+        nl = out.find("\n")
+        if nl < 0:
+            return "", off
+        try:
+            sz = int(out[:nl].strip() or "0")
+        except Exception:
+            sz = 0
+        data = out[nl + 1:]
+        base = 0 if off > sz else off
+        return data, base + len(data.encode("utf-8", "ignore"))
+    except Exception:
+        return "", off
+
+
+# ---- 解析 xray access.log:from <ip>:<port> ... email: <uuid> ----
+_RE_XRAY = re.compile(
+    r"^(?P<ts>\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2})"
+    r".*?\bfrom (?P<ip>\[[0-9a-fA-F:]+\]|\d{1,3}(?:\.\d{1,3}){3}):\d+"
+    r".*?\bemail:\s*(?P<email>\S+)")
+
+
+def _xray_ts(s):
+    try:
+        return int(datetime.strptime(s, "%Y/%m/%d %H:%M:%S").timestamp())
+    except Exception:
+        return int(time.time())
+
+
+def _ingest_xray(text, code, hist):
+    for line in text.splitlines():
+        m = _RE_XRAY.search(line)
+        if not m:
+            continue
+        ip = m.group("ip").strip("[]")
+        if not _is_public(ip):
+            continue
+        email = m.group("email")
+        ts = _xray_ts(m.group("ts"))
+        u = hist.setdefault(email, {"ips": {}, "clients": {}})
+        rec = u["ips"].setdefault(ip, {"first": ts, "last": ts, "count": 0, "nodes": [], "src": []})
+        rec["first"] = min(rec["first"], ts)
+        rec["last"] = max(rec["last"], ts)
+        rec["count"] += 1
+        if code not in rec["nodes"]:
+            rec["nodes"].append(code)
+        if "xray" not in rec.setdefault("src", []):
+            rec["src"].append("xray")
+
+
+# ---- 解析 nginx combined 日志中的订阅抓取(含 UA)----
+_RE_NGINX = re.compile(
+    r'^(?P<ip>\S+) \S+ \S+ \[(?P<t>[^\]]+)\] '
+    r'"(?:GET|HEAD) /(?P<sub>[0-9a-zA-Z_]+)(?:\?[^ ]*)? HTTP[^"]*" '
+    r'(?P<st>\d{3}) \d+ "[^"]*" "(?P<ua>[^"]*)"')
+
+
+def _nginx_ts(s):
+    try:
+        return int(datetime.strptime(s, "%d/%b/%Y:%H:%M:%S %z").timestamp())
+    except Exception:
+        return int(time.time())
+
+
+def _ingest_nginx(text, submap, hist, code=""):
+    for line in text.splitlines():
+        m = _RE_NGINX.search(line)
+        if not m:
+            continue
+        sub = m.group("sub")
+        uuids = submap.get(sub)
+        if not uuids:
+            continue
+        ua = m.group("ua")
+        ip = m.group("ip")
+        if not _is_public(ip):
+            continue
+        ts = _nginx_ts(m.group("t"))
+        info = parse_ua(ua)
+        shared = len(uuids) > 1
+        for uid in uuids:
+            u = hist.setdefault(uid, {"ips": {}, "clients": {}})
+            c = u["clients"].setdefault(ua, {
+                "ua": ua, "app": info["app"], "os": info["os"],
+                "version": info["version"], "kind": info["kind"],
+                "first": ts, "last": ts, "count": 0, "ips": [], "shared": shared,
+            })
+            c["first"] = min(c["first"], ts)
+            c["last"] = max(c["last"], ts)
+            c["count"] += 1
+            c["shared"] = shared
+            if ip not in c["ips"]:
+                c["ips"].append(ip)
+                c["ips"] = c["ips"][-12:]
+            # 订阅抓取也是该用户从此 IP 发起的真实连接 → 计入历史 IP(标注来源=sub)
+            rec = u["ips"].setdefault(ip, {"first": ts, "last": ts, "count": 0, "nodes": [], "src": []})
+            rec["first"] = min(rec["first"], ts)
+            rec["last"] = max(rec["last"], ts)
+            rec["count"] += 1
+            if code and code not in rec["nodes"]:
+                rec["nodes"].append(code)
+            if "sub" not in rec.setdefault("src", []):
+                rec["src"].append("sub")
+
+
+# ---- User-Agent 解析:已知翻墙客户端 → app/os/version/kind ----
+# kind: client(真实代理客户端) / browser / scanner / other
+_OS_TOK = {"windows": "Windows", "win": "Windows", "ios": "iOS", "iphone": "iOS",
+           "ipados": "iPadOS", "android": "Android", "macos": "macOS", "mac": "macOS",
+           "osx": "macOS", "linux": "Linux", "harmony": "HarmonyOS", "tvos": "tvOS"}
+_SINGBOX = {"SFA": "Android", "SFI": "iOS", "SFM": "macOS", "SFT": "tvOS", "SFW": "Windows"}
+# (正则, app, 默认os)  —— 命中即 client
+_CLIENTS = [
+    (r"v2raytun/(\w+)", "V2RayTun", None),
+    (r"v2rayNG/?([\d.]+)?", "v2rayNG", "Android"),
+    (r"v2rayN/?([\d.]+)?", "v2rayN", "Windows"),
+    (r"HiddifyNext/?([\d.]+)?", "Hiddify", None),
+    (r"[Hh]iddify/?([\d.]+)?", "Hiddify", None),
+    (r"Shadowrocket/?([\d.]+)?", "Shadowrocket", "iOS"),
+    (r"(SFA|SFI|SFM|SFT|SFW)/?([\d.]+)?", "sing-box", None),
+    (r"sing-box/?([\d.]+)?", "sing-box", None),
+    (r"ClashMetaForAndroid/?([\d.]+)?", "Clash.Meta", "Android"),
+    (r"clash-verge(?:-rev)?/?([\d.]+)?", "Clash Verge", None),
+    (r"ClashX/?([\d.]+)?", "ClashX", "macOS"),
+    (r"FlClash/?([\d.]+)?", "FlClash", None),
+    (r"[Mm]ihomo/?([\d.]+)?", "mihomo", None),
+    (r"Clash[.\w]*/?([\d.]+)?", "Clash", None),
+    (r"Stash/?([\d.]+)?", "Stash", "iOS"),
+    (r"Surge[\w/]*?([\d.]+)?", "Surge", None),
+    (r"Quantumult ?X?/?([\d.]+)?", "Quantumult X", "iOS"),
+    (r"Loon/?([\d.]+)?", "Loon", "iOS"),
+    (r"Streisand/?([\d.]+)?", "Streisand", "iOS"),
+    (r"Karing/?([\d.]+)?", "Karing", None),
+    (r"[Nn]eko[Bb]ox/?([\d.]+)?", "NekoBox", "Android"),
+    (r"[Nn]ekoray/?([\d.]+)?", "Nekoray", None),
+    (r"v2box/?([\d.]+)?", "v2Box", None),
+    (r"OneClick/?([\d.]+)?", "OneClick", None),
+    (r"i2Ray/?([\d.]+)?", "i2Ray", "iOS"),
+    (r"Kitsunebi/?([\d.]+)?", "Kitsunebi", None),
+    (r"BifrostV/?([\d.]+)?", "BifrostV", "Android"),
+    (r"Pharos/?([\d.]+)?", "Pharos", None),
+    (r"throne/?([\d.]+)?", "Throne", None),
+]
+_SCANNER = re.compile(r"censys|zgrab|internet-measurement|paloalto|masscan|shodan|"
+                      r"netsystems|stretchoid|leakix|aboutsecurity|expanse", re.I)
+
+
+def _os_from_text(ua):
+    m = re.search(r"Android[ /]?(\d+(?:\.\d+)*)", ua)
+    if m:
+        return "Android", m.group(1)
+    m = re.search(r"(?:iPhone|iPad)[^;]*?OS (\d+[_\d]*)", ua)
+    if m:
+        return "iOS", m.group(1).replace("_", ".")
+    m = re.search(r"Mac OS X (\d+[_\.\d]*)", ua)
+    if m:
+        return "macOS", m.group(1).replace("_", ".")
+    if re.search(r"Windows NT", ua):
+        v = {"10.0": "10/11", "6.1": "7", "6.3": "8.1"}.get(
+            (re.search(r"Windows NT ([\d.]+)", ua) or [None, ""])[1], "")
+        return "Windows", v
+    if "Macintosh" in ua:
+        return "macOS", ""
+    if "Linux" in ua:
+        return "Linux", ""
+    return None, None
+
+
+def parse_ua(ua):
+    ua = (ua or "").strip()
+    if not ua or ua == "-":
+        return {"app": "未知", "os": None, "version": None, "kind": "other"}
+    for pat, app, defos in _CLIENTS:
+        m = re.search(pat, ua)
+        if not m:
+            continue
+        os_name, ver = defos, None
+        groups = [g for g in m.groups() if g]
+        if app == "V2RayTun" and groups:
+            os_name = _OS_TOK.get(groups[0].lower(), groups[0])
+        elif app == "sing-box" and groups:
+            if groups[0] in _SINGBOX:
+                os_name = _SINGBOX[groups[0]]
+                ver = groups[1] if len(groups) > 1 else None
+            else:
+                ver = groups[0]
+        else:
+            for g in groups:
+                if re.match(r"^[\d.]+$", g):
+                    ver = g
+                    break
+        # UA 里若另带系统串,用它补全 os/版本
+        ot, ov = _os_from_text(ua)
+        if ot and (os_name is None):
+            os_name = ot
+        if ov and not ver and app in ("V2RayTun",):
+            pass
+        return {"app": app, "os": os_name, "version": ver, "kind": "client",
+                "os_version": (ov or None)}
+    if _SCANNER.search(ua):
+        return {"app": "扫描器/爬虫", "os": None, "version": None, "kind": "scanner"}
+    if re.match(r"^(curl|Wget|python|Go-http|Java|okhttp|httpx|libcurl|PostmanRuntime)", ua, re.I):
+        return {"app": ua.split("/")[0], "os": None, "version": None, "kind": "tool"}
+    if ua.startswith("Mozilla"):
+        ot, ov = _os_from_text(ua)
+        return {"app": "浏览器", "os": ot, "version": None, "kind": "browser", "os_version": ov}
+    return {"app": ua[:40], "os": None, "version": None, "kind": "other"}
+
+
+# ---- GeoIP(ip-api,stdlib,永久缓存,best-effort)----
+def _is_public(ip):
+    if ":" in ip:
+        return not (ip.startswith("fe80") or ip.startswith("fc") or ip.startswith("fd") or ip == "::1")
+    try:
+        a, b, *_ = (int(x) for x in ip.split("."))
+    except Exception:
+        return False
+    if a in (10, 127, 0):
+        return False
+    if a == 192 and b == 168:
+        return False
+    if a == 172 and 16 <= b <= 31:
+        return False
+    if a == 169 and b == 254:
+        return False
+    if a == 100 and 64 <= b <= 127:
+        return False
+    return True
+
+
+def _geo_enrich(ips, geo):
+    # 未缓存 或 旧缓存缺 lat(不可能旅行判断需要经纬度)→ 补/回填
+    todo = [ip for ip in ips if _is_public(ip) and (ip not in geo or "lat" not in (geo.get(ip) or {}))]
+    if not todo:
+        return
+    for i in range(0, len(todo), 90):
+        batch = todo[i:i + 90]
+        body = json.dumps([{"query": ip, "fields": "status,country,countryCode,regionName,city,isp,as,lat,lon,query"}
+                           for ip in batch]).encode()
+        try:
+            req = urllib.request.Request("http://ip-api.com/batch", data=body,
+                                         headers={"Content-Type": "application/json"})
+            with urllib.request.urlopen(req, timeout=8) as r:
+                arr = json.loads(r.read().decode("utf-8", "ignore"))
+            for item in arr:
+                q = item.get("query")
+                if not q:
+                    continue
+                if item.get("status") == "success":
+                    geo[q] = {"country": item.get("country"), "cc": item.get("countryCode"),
+                              "region": item.get("regionName"), "city": item.get("city"),
+                              "isp": item.get("isp"), "as": item.get("as"),
+                              "lat": item.get("lat"), "lon": item.get("lon")}
+                else:
+                    geo[q] = {"country": None, "lat": None}  # 标记已尝试,避免每轮重查
+        except Exception:
+            break  # 限流/网络问题:下轮再补
+
+
+# ---- 采集一轮 ----
+def collect_once():
+    with _LOCK:
+        hist = _load("conn-history.json", {})
+        offs = _load("conn-offsets.json", {})
+        geo = _load("geo-cache.json", {})
+    submap = _subid_map()
+    for n in _nodes():
+        code = _node_code(n)
+        xt, xo = _read_incremental(n, CFG["xray_access_log"], f"{code}:xray", offs)
+        if xt:
+            _ingest_xray(xt, code, hist)
+        offs[f"{code}:xray"] = xo
+        nt, no = _read_incremental(n, CFG["nginx_access_log"], f"{code}:nginx", offs)
+        if nt:
+            _ingest_nginx(nt, submap, hist, code)
+        offs[f"{code}:nginx"] = no
+    # geo 补全(所有已知 IP)
+    allips = set()
+    for u in hist.values():
+        allips.update(u.get("ips", {}).keys())
+        for c in u.get("clients", {}).values():
+            allips.update(c.get("ips", []))
+    _geo_enrich(sorted(allips), geo)
+    with _LOCK:
+        _save("conn-history.json", hist)
+        _save("conn-offsets.json", offs)
+        _save("geo-cache.json", geo)
+    # 管理层:每账号最大IP自动封 + 防火墙建表/同步黑名单/读每IP流量(三节点)+ 异常告警
+    try:
+        import panai_admin as _A
+        online = online_ip_map()
+        roster = _load_roster()
+        auto_blocked = _A.enforce_max_ips(online, hist, roster)
+        _A.sync_all()
+        try:
+            import panai_alert as _AL
+            _AL.tick(online, hist, geo, roster, auto_blocked)
+        except Exception:
+            pass
+    except Exception:
+        pass
+    return hist, geo
+
+
+# ---- 实时在线 IP(statsonlineiplist,每节点)----
+def _xray_api(node, args):
+    key = CFG.get("node_ssh_key", "/root/.ssh/id_ed25519")
+    xbin, api = CFG["xray_bin"], CFG["xray_api"]
+    try:
+        if node.get("local"):
+            r = subprocess.run([xbin, "api", *args, "-s", api],
+                               capture_output=True, text=True, timeout=12)
+        else:
+            r = subprocess.run(
+                ["ssh", "-i", key, "-o", "StrictHostKeyChecking=no", "-o", "ConnectTimeout=8",
+                 "-o", "BatchMode=yes", f"root@{node['address']}",
+                 f"{xbin} api {' '.join(args)} -s {api}"],
+                capture_output=True, text=True, timeout=18)
+        return r.stdout or ""
+    except Exception:
+        return ""
+
+
+_ONLINE = {"ts": 0.0, "data": {}}
+
+
+def online_ip_map():
+    now = time.time()
+    if now - _ONLINE["ts"] < 15 and _ONLINE["data"]:
+        return _ONLINE["data"]
+    m = {}
+    for n in _nodes():
+        code = _node_code(n)
+        try:
+            data = json.loads(_xray_api(n, ["statsgetallonlineusers"]) or "{}")
+        except Exception:
+            data = {}
+        for s in data.get("users", []) or []:
+            parts = str(s).split(">>>")
+            email = parts[1] if len(parts) >= 2 else str(s)
+            try:
+                od = json.loads(_xray_api(n, ["statsonlineiplist", "-email", email]) or "{}")
+                ips = od.get("ips", {}) or {}
+            except Exception:
+                ips = {}
+            slot = m.setdefault(email, {"nodes": [], "ips": {}})
+            if code not in slot["nodes"]:
+                slot["nodes"].append(code)
+            for ip, ts in ips.items():
+                prev = slot["ips"].get(ip)
+                slot["ips"][ip] = {"node": code, "last": max(int(ts or 0), (prev or {}).get("last", 0))}
+    _ONLINE["ts"] = now
+    _ONLINE["data"] = m
+    return m
+
+
+# ---- 给现有「用户管理」表的 备注 列用的一行 IP 摘要 ----
+def _fmt_bytes(n):
+    if not n or n < 0:
+        return "0"
+    u = ["B", "K", "M", "G", "T"]
+    i = 0
+    v = float(n)
+    while v >= 1024 and i < len(u) - 1:
+        v /= 1024
+        i += 1
+    return (f"{v:.1f}" if v < 10 and i > 0 else f"{v:.0f}") + u[i]
+
+
+def ip_summary(uuid, max_show=2):
+    try:
+        hist = _load("conn-history.json", {})
+        geo = _load("geo-cache.json", {})
+        traf = _load("ip-traffic.json", {})
+        on = online_ip_map().get(uuid, {})
+    except Exception:
+        return ""
+
+    def loc(ip):
+        g = geo.get(ip) or {}
+        return g.get("city") or g.get("country") or ""
+
+    parts = []
+    cur = list(on.get("ips", {}).keys())
+    if cur:
+        shown = [ip + ("·" + loc(ip) if loc(ip) else "") for ip in cur[:max_show]]
+        more = f" 等{len(cur)}个" if len(cur) > max_show else ""
+        parts.append("🟢在线 " + ", ".join(shown) + more)
+    allips = (hist.get(uuid, {}) or {}).get("ips", {})
+    if allips:
+        parts.append(f"历史IP {len(allips)}个")
+    # 该账号总流量(其所有 IP 的内核计量之和)
+    up = down = 0
+    for ip in set(allips.keys()) | set(cur):
+        t = traf.get(ip) or {}
+        up += int(t.get("up", 0))
+        down += int(t.get("down", 0))
+    if up or down:
+        parts.append(f"流量 ↑{_fmt_bytes(up)}↓{_fmt_bytes(down)}")
+    return " ｜ ".join(parts)
+
+
+# ---- 合并视图:GET /admin/connections/ ----
+def connections_view():
+    hist = _load("conn-history.json", {})
+    geo = _load("geo-cache.json", {})
+    blocks = _load("ip-blocklist.json", {})
+    traf = _load("ip-traffic.json", {})
+    alerts = _load("alert-log.json", [])[:20]
+    roster = _load_roster()
+    online = online_ip_map()
+    users = _server_users()
+
+    def enrich(ip):
+        return {"traffic": traf.get(ip), "blocked": ip in blocks, "block": blocks.get(ip)}
+
+    out = []
+    for uid, su in users.items():
+        h = hist.get(uid, {"ips": {}, "clients": {}})
+        on = online.get(uid, {"nodes": [], "ips": {}})
+        # IP→客户端/系统 映射(同一 IP 配最近一次抓订阅的客户端)
+        ip2client = {}
+        for c in sorted(h.get("clients", {}).values(), key=lambda c: c.get("last") or 0):
+            if c.get("kind") != "client":
+                continue
+            for ip in c.get("ips", []):
+                ip2client[ip] = {"app": c.get("app"), "os": c.get("os"),
+                                 "version": c.get("version")}
+        cur = []
+        for ip, info in on.get("ips", {}).items():
+            cur.append({"ip": ip, "node": info.get("node"), "last": info.get("last"),
+                        "geo": geo.get(ip), "client": ip2client.get(ip), **enrich(ip)})
+        cur.sort(key=lambda x: x.get("last") or 0, reverse=True)
+        hips = []
+        for ip, rec in h.get("ips", {}).items():
+            hips.append({"ip": ip, "first": rec.get("first"), "last": rec.get("last"),
+                         "count": rec.get("count", 0), "nodes": rec.get("nodes", []),
+                         "src": rec.get("src", []), "geo": geo.get(ip),
+                         "client": ip2client.get(ip),
+                         "online": ip in on.get("ips", {}), **enrich(ip)})
+        hips.sort(key=lambda x: x.get("last") or 0, reverse=True)
+        clients = sorted(h.get("clients", {}).values(),
+                         key=lambda c: c.get("last") or 0, reverse=True)
+        real_clients = [c for c in clients if c.get("kind") == "client"]
+        ipset = set(h.get("ips", {}).keys()) | set(on.get("ips", {}).keys())
+        rmeta = roster.get(uid, {})
+        out.append({
+            "uuid": uid, "name": su["name"], "role": su["role"], "comment": su["comment"],
+            "online": bool(on.get("ips")) or bool(on.get("nodes")),
+            "online_count": len(on.get("ips", {})),
+            "online_nodes": on.get("nodes", []),
+            "enable": rmeta.get("enable", True),
+            "max_ips": int(rmeta.get("max_ips") or 0),
+            "current": cur,
+            "history": hips,
+            "clients": clients,
+            "ip_total": len(ipset),
+            "device_count": len({(c.get("app"), c.get("os")) for c in real_clients}),
+        })
+    out.sort(key=lambda u: (not u["online"], -u["ip_total"]))
+    return {
+        "generated": int(time.time()),
+        "users": out,
+        "blocks": blocks,
+        "alerts": alerts,
+        "unavailable": {
+            "mac": "VPN 服务端无法获取客户端 MAC：MAC 是二层(链路层)地址，过任一路由即被改写，永不随公网流量到达远端 VPS。",
+            "device_model": "VLESS/Reality 协议不传输设备型号；仅当客户端 UA 显式携带时才有(多数不带)。",
+            "os_version": "协议不传输系统精确版本；仅能从订阅 User-Agent 推断系统【家族】(Windows/iOS/Android…)，版本号多数客户端不提供。",
+            "note": "以上为物理/协议限制，非配置缺失。已尽采真实可得项:实时在线 IP、历史连接 IP、归属地/ISP、客户端软件、系统家族。",
+        },
+    }
+
+
+# ---- 流量报表:长期累计 + 按日 + 按用户/按IP(GET /admin/traffic_report/)----
+def traffic_report(days=14):
+    total = _load("ip-traffic-total.json", {})
+    daily = _load("ip-traffic-daily.json", {})
+    geo = _load("geo-cache.json", {})
+    hist = _load("conn-history.json", {})
+    users = _server_users()
+    ip2u = {}
+    for uid, h in hist.items():
+        for ip in (h.get("ips", {}) or {}):
+            ip2u.setdefault(ip, set()).add(uid)
+    per_user = {uid: {"uuid": uid, "name": su["name"], "up": 0, "down": 0, "ips": 0}
+                for uid, su in users.items()}
+    top_ips = []
+    for ip, t in total.items():
+        owners = [users[u]["name"] for u in ip2u.get(ip, ()) if u in users]
+        top_ips.append({"ip": ip, "up": t.get("up", 0), "down": t.get("down", 0),
+                        "geo": geo.get(ip), "first": t.get("first"), "last": t.get("last"),
+                        "users": owners})
+        for u in ip2u.get(ip, ()):
+            if u in per_user:
+                per_user[u]["up"] += t.get("up", 0)
+                per_user[u]["down"] += t.get("down", 0)
+                per_user[u]["ips"] += 1
+    top_ips.sort(key=lambda x: -(x["up"] + x["down"]))
+    dates = sorted(daily.keys())[-int(days):]
+    series = [{"date": d,
+               "up": sum(v.get("up", 0) for v in daily[d].values()),
+               "down": sum(v.get("down", 0) for v in daily[d].values())} for d in dates]
+    return {"generated": int(time.time()),
+            "per_user": sorted(per_user.values(), key=lambda x: -(x["up"] + x["down"])),
+            "top_ips": top_ips[:60], "daily": series,
+            "grand": {"up": sum(t.get("up", 0) for t in total.values()),
+                      "down": sum(t.get("down", 0) for t in total.values()),
+                      "ips": len(total)}}
+
+
+# ---- 一次性历史回填(已轮转的 nginx 日志 .1 / .gz)----
+def _read_rotated_nginx(node):
+    path = CFG["nginx_access_log"]
+    if node.get("local"):
+        texts = []
+        p1 = path + ".1"
+        try:
+            if os.path.exists(p1):
+                texts.append(open(p1, encoding="utf-8", errors="ignore").read())
+        except Exception:
+            pass
+        for gz in sorted(glob.glob(path + ".*.gz")):
+            try:
+                texts.append(gzip.open(gz, "rt", encoding="utf-8", errors="ignore").read())
+            except Exception:
+                pass
+        return "\n".join(texts)
+    key = CFG.get("node_ssh_key", "/root/.ssh/id_ed25519")
+    cmd = f"cat {path}.1 2>/dev/null; zcat {path}.*.gz 2>/dev/null"
+    try:
+        r = subprocess.run(
+            ["ssh", "-i", key, "-o", "StrictHostKeyChecking=no", "-o", "ConnectTimeout=8",
+             "-o", "BatchMode=yes", f"root@{node['address']}", cmd],
+            capture_output=True, timeout=30)
+        return r.stdout.decode("utf-8", "ignore")
+    except Exception:
+        return ""
+
+
+def backfill_once():
+    marker = _p("conn-backfill.done")
+    if marker.exists():
+        return
+    with _LOCK:
+        hist = _load("conn-history.json", {})
+    submap = _subid_map()
+    for n in _nodes():
+        try:
+            txt = _read_rotated_nginx(n)
+            if txt:
+                _ingest_nginx(txt, submap, hist, _node_code(n))
+        except Exception:
+            pass
+    with _LOCK:
+        _save("conn-history.json", hist)
+    try:
+        marker.write_text(str(int(time.time())))
+    except Exception:
+        pass
+
+
+# ---- 后台采集线程 ----
+def _loop():
+    try:
+        backfill_once()
+    except Exception:
+        pass
+    while True:
+        try:
+            collect_once()
+        except Exception:
+            pass
+        time.sleep(int(CFG.get("conn_collect_interval", 25)))
+
+
+def start_collector():
+    global _STARTED
+    if _STARTED:
+        return
+    _STARTED = True
+    t = threading.Thread(target=_loop, daemon=True)
+    t.start()
