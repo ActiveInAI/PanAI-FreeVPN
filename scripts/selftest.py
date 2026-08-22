@@ -490,9 +490,12 @@ def main():
                   "open('/etc/panai-panel/roster.json'));"
                   "print(sum(1 for v in r.values() if v.get('quota_disabled')),"
                   "sum(1 for v in r.values() if v.get('enable') is False))\"", timeout=60)
-        a = (r.stdout or "").split()
-        chk("K", "无账号处于配额停用状态", a[:1] == ["0"], f"quota_disabled={a[0] if a else '?'}")
-        chk("K", "无账号被停用", len(a) > 1 and a[1] == "0", f"enable=False 共 {a[1] if len(a)>1 else '?'} 个")
+        # 变量别叫 a —— 那是 argparse 的命名空间,覆盖掉它会让后面的 a.quick 崩。
+        cnt = (r.stdout or "").split()
+        chk("K", "无账号处于配额停用状态", cnt[:1] == ["0"],
+            f"quota_disabled={cnt[0] if cnt else '?'}")
+        chk("K", "无账号被停用", len(cnt) > 1 and cnt[1] == "0",
+            f"enable=False 共 {cnt[1] if len(cnt) > 1 else '?'} 个")
 
     if run("J"):
         print("\nJ 守护与定时器")
