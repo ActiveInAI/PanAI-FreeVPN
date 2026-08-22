@@ -19,6 +19,9 @@
 import json
 import time
 import urllib.request
+import importlib.util as _iu
+_s = _iu.spec_from_file_location('adm', '/opt/panai-panel/panai_admin.py')
+_adm = _iu.module_from_spec(_s); _s.loader.exec_module(_adm)
 from pathlib import Path
 
 ROSTER = "/etc/panai-panel/roster.json"
@@ -44,10 +47,18 @@ def api_post(path, body, key):
         return r.status
 
 
-def plan(roster, now):
-    """回 (该停用的, 该预警的)。只看显式 expire_at,不推断、不代人做主。"""
+def plan(roster, now, never=()):
+    """回 (该限速的, 该预警的)。只看显式 expire_at,不推断、不代人做主。
+
+    不限量组只预警、不限速。用户口径是"限速只对限量号",到期也不例外 ——
+    这些账号里有董事长、总经理、CTO,给他们降速的代价远大于让一条到期
+    提醒多响几天。预警照发,处置留给人。
+    """
+    import re as _re
+    never = set(never or ())
     expired, warn = [], []
     for uuid, m in roster.items():
+        grp = _re.sub(r"-\d+$", "", m.get("name") or "")
         exp = m.get("expire_at")
         if not exp:
             continue
@@ -57,7 +68,10 @@ def plan(roster, now):
             continue
         left = exp - now
         if left <= 0:
-            if m.get("enable", True):
+            if grp in never:
+                # 不限量组:到期只当预警,不落处置
+                warn.append((uuid, m, exp, 0))
+            elif m.get("enable", True):
                 expired.append((uuid, m, exp))
         else:
             days = left // 86400
@@ -71,7 +85,7 @@ def main():
     roster = load(ROSTER, {})
     key = cfg.get("admin_key")
     now = int(time.time())
-    expired, warn = plan(roster, now)
+    expired, warn = plan(roster, now, cfg.get("never_auto_disable_groups") or [])
 
     state = load(STATE, {})
     sent = set(state.get("warned") or [])
@@ -79,10 +93,11 @@ def main():
     done = []
     for uuid, m, exp in expired:
         try:
-            api_post(f"/admin/user/{uuid}/",
-                     {"enable": False,
-                      "comment": (m.get("comment") or "") + f" [到期停用 {time.strftime('%Y-%m-%d', time.localtime(exp))}]"},
-                     key)
+            # 到期改为限速而不是停用:停用等于人被彻底挡在外面,而到期更接近
+            # "该续期了"的提醒。限速留了一条能干活的路,也留出处理时间。
+            _adm.set_account_throttle(
+                uuid, True,
+                f"账号已于 {time.strftime('%Y-%m-%d', time.localtime(exp))} 到期")
             done.append(m.get("name"))
         except Exception as e:
             print(f"停用 {m.get('name')} 失败:{type(e).__name__}: {e}")
@@ -100,7 +115,7 @@ def main():
         encoding="utf-8")
 
     if done:
-        print(f"已到期停用 {len(done)} 个:{'、'.join(done)}")
+        print(f"已到期限速 {len(done)} 个:{'、'.join(done)}")
     if fresh:
         for name, days, when in fresh:
             print(f"即将到期:{name} 还剩 {days} 天({when})")

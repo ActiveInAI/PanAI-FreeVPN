@@ -100,8 +100,21 @@ for code, current in current_by_node.items():
         delta = value - old if value >= old else value
         delta_by_user[uid] = delta_by_user.get(uid, 0) + delta
 
+# 免记录分组:任何流量都不入账(用户 2026-08-22 定)。这些组不受配额约束,
+# 跳过只少了账目、不影响处置。已有账目一并清除,否则规则只对未来生效。
+_NO_REC = cfg.get("no_traffic_record_groups")
+if _NO_REC is None:
+    _NO_REC = ["CTO专用", "全栈专用", "架构专用", "AI专用", "管理专用"]
+SKIP = {u for u, m in roster.items()
+        if any((m.get("name") or "").startswith(g) for g in (_NO_REC or []))}
+for _u in list(monthly):
+    if _u in SKIP:
+        monthly.pop(_u, None)
+
 if not migrating:
     for uid, delta in delta_by_user.items():
+        if uid in SKIP:
+            continue
         monthly[uid] = round(monthly.get(uid, 0) + delta / 1e9, 3)
 
 snapshot_nodes = dict(previous_by_node)
@@ -145,6 +158,10 @@ if is_month_start:
     monthly = {}
 
 for uid, meta in roster.items():
+    if uid in SKIP:
+        meta["current_usage_GB"] = 0      # 不记录 = 名册上也不留用量数字
+        meta.pop("quota_throttled", None)
+        continue
     used = round(monthly.get(uid, 0), 2)
     meta["current_usage_GB"] = used
     limit = meta.get("usage_limit_GB", 0)

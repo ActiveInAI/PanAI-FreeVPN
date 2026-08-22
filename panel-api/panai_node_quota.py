@@ -107,13 +107,43 @@ def node_stats(cfg, node):
     return agg
 
 
-def collect(cfg):
-    """采集并累加当期用量;跨月自动归零。返回 store。"""
+NO_REC_DEFAULT = ["CTO专用", "全栈专用", "架构专用", "AI专用", "管理专用"]
+
+
+def no_record_uuids(cfg, roster):
+    """免记录分组的 uuid 集合(用户 2026-08-22 定:这些账号的任何流量都不记录)。
+
+    这些组本来也不受配额约束,所以跳过它们不影响任何处置 —— 少的只是账目。
+    """
+    groups = cfg.get("no_traffic_record_groups")
+    if groups is None:
+        groups = NO_REC_DEFAULT
+    if not groups:
+        return set()
+    return {u for u, m in roster.items()
+            if any((m.get("name") or "").startswith(g) for g in groups)}
+
+
+def collect(cfg, skip=()):
+    """采集并累加当期用量;跨月自动归零。返回 store。
+
+    skip 里的账号既不入账,已有记录也一并清除 —— 只"以后不记"而留着旧账,
+    等于这条规则只对未来生效,那不是"不要记录"。
+    """
     period = time.strftime("%Y-%m")
     store = load_json(STORE, {})
     if store.get("period") != period:
         log(f"  进入新计费期 {period},每节点用量归零")
         store = {"period": period, "nodes": {}}
+    skip = set(skip or ())
+    purged = 0
+    for code in list((store.get("nodes") or {})):
+        for uuid in list(store["nodes"][code]):
+            if uuid in skip:
+                store["nodes"][code].pop(uuid, None)
+                purged += 1
+    if purged:
+        log(f"  清除免记录账号的历史节点账目 {purged} 条")
     for node in cfg.get("nodes") or []:
         code = node.get("code")
         cur = node_stats(cfg, node)
@@ -121,6 +151,8 @@ def collect(cfg):
             continue                       # 读不到就不动账,避免把"读取失败"当成"没用量"
         book = store["nodes"].setdefault(code, {})
         for uuid, total in cur.items():
+            if uuid in skip:
+                continue
             rec = book.setdefault(uuid, {"used": 0, "last": 0})
             if total < rec["last"]:        # 计数器回退 = 该节点 xray 重启过
                 rec["used"] += total
@@ -238,7 +270,7 @@ def apply(changes, key):
 def main():
     cfg = load_json(CFG_PATH, {})
     roster = load_json("/etc/panai-panel/roster.json", {})
-    store = collect(cfg)
+    store = collect(cfg, no_record_uuids(cfg, roster))
     try:
         cur = {u: (d.get("nodes") or []) for u, d in (_adm().load_account_throttle() or {}).items()}
     except Exception:

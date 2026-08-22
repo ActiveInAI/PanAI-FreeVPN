@@ -499,6 +499,50 @@ def main():
                 "、".join(l.strip() for l in out.splitlines() if "停用(" in l)[:120]
                 or "本轮无停用动作")
 
+        # 限速只落在限量号上。不限量组(董事长/总经理/CTO/全栈/架构/管理/AI/服务器)
+        # 一律不限速 —— 这是用户明确的口径,而限速有三条来路(每节点配额、
+        # 到期、入网违规),任何一条把不限量号卷进来都算破了规矩。
+        # 判据看的是**结果**(限速名单里有没有它们),不是逐条读三处代码。
+        #
+        # 免记录分组:CTO/全栈/架构/AI/管理专用的任何流量都不记录。
+        # 五个持久库逐个查残留 —— 只拦住"以后不记"而留着旧账,不叫不记录。
+        r = panel("python3 - <<'PY'\n"
+                  "import json\n"
+                  "D='/etc/panai-panel/'\n"
+                  "c=json.load(open(D+'config.json')); r=json.load(open(D+'roster.json'))\n"
+                  "import re\n"
+                  "grp=lambda n: re.sub(r'-\\d+$','',n or '')\n"
+                  "never=set(c.get('never_auto_disable_groups') or [])\n"
+                  "unl={u for u,m in r.items() if grp(m.get('name')) in never}\n"
+                  "gs=c.get('no_traffic_record_groups') or []\n"
+                  "skip={u for u,m in r.items() "
+                  "if any((m.get('name') or '').startswith(g) for g in gs)}\n"
+                  "def L(f,d=None):\n"
+                  "    try: return json.load(open(D+f))\n"
+                  "    except Exception: return d if d is not None else {}\n"
+                  "thr=L('account-throttle.json')\n"
+                  "res=sum(1 for u in L('conn-history.json') if u in skip)\n"
+                  "res+=sum(1 for u in L('sub-binding.json') if u in skip)\n"
+                  "res+=sum(1 for u in L('monthly-usage.json') if u in skip)\n"
+                  "res+=sum(1 for e in (L('sub-audit.json').get('events') or []) "
+                  "if (e or {}).get('uuid') in skip)\n"
+                  "res+=sum(1 for cc in (L('node-user-traffic.json').get('nodes') or {}).values() "
+                  "for u in cc if u in skip)\n"
+                  "res+=sum(1 for u in skip if (r[u].get('current_usage_GB') or 0)>0)\n"
+                  "print(json.dumps({'unl_thr':sum(1 for u in thr if u in unl),"
+                  "'norec_groups':len(gs),'norec_accts':len(skip),'residue':res}))\n"
+                  "PY", timeout=120)
+        try:
+            g = json.loads((r.stdout or "{}").strip().splitlines()[-1])
+        except Exception:
+            g = {}
+        chk("K", "限速名单不含不限量号", g.get("unl_thr") == 0,
+            f"不限量号被限速 {g.get('unl_thr', '?')} 个")
+        chk("K", "免记录分组已配置", int(g.get("norec_groups") or 0) >= 5,
+            f"{g.get('norec_groups', '?')} 组 · {g.get('norec_accts', '?')} 个账号")
+        chk("K", "免记录账号在五个库中零残留", g.get("residue") == 0,
+            f"仍有 {g.get('residue', '?')} 条记录")
+
         # 旧处置遗留:改判据之前被停用的账号,新逻辑不会去恢复它们。
         r = panel("python3 -c \"import json;r=json.load("
                   "open('/etc/panai-panel/roster.json'));"

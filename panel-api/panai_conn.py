@@ -91,6 +91,51 @@ def init(cfg):
     CFG.setdefault("sub_dir", "/var/www/sub")
 
 
+
+# ---- 免记录分组 ----------------------------------------------------------
+# 用户 2026-08-22 定:CTO / 全栈 / 架构 / AI / 管理专用的任何流量都不记录。
+# 拦在**落盘前**而不是每个采集点各拦一次 —— 采集点有 xray 日志、nginx 日志、
+# 在线快照好几处,漏一处就等于没做。内存里仍会短暂出现(在线视图要用),
+# 但不会留下任何持久痕迹。
+_NO_REC_DEFAULT = ["CTO专用", "全栈专用", "架构专用", "AI专用", "管理专用"]
+
+
+def _no_record_uuids():
+    groups = CFG.get("no_traffic_record_groups")
+    if groups is None:
+        groups = _NO_REC_DEFAULT
+    if not groups:
+        return set()
+    roster = _load_roster()
+    out = set()
+    for uid, m in roster.items():
+        name = m.get("name") or ""
+        if any(name.startswith(g) for g in groups):
+            out.add(uid)
+    return out
+
+
+def _purge_no_record(hist, audit, binding):
+    """从三份持久库里剔除免记录账号。已经记下的历史一并清掉。"""
+    skip = _no_record_uuids()
+    if not skip:
+        return 0
+    n = 0
+    for uid in list(hist or {}):
+        if uid in skip:
+            hist.pop(uid, None)
+            n += 1
+    for uid in list(binding or {}):
+        if uid in skip:
+            binding.pop(uid, None)
+            n += 1
+    ev = (audit or {}).get("events")
+    if isinstance(ev, list):
+        before = len(ev)
+        audit["events"] = [e for e in ev if (e or {}).get("uuid") not in skip]
+        n += before - len(audit["events"])
+    return n
+
 # ---- 节点 ----
 def _nodes():
     ns = CFG.get("nodes")
@@ -604,6 +649,7 @@ def collect_once():
             allips.update(c.get("ips", []))
     _geo_enrich(sorted(allips), geo)
     with _LOCK:
+        _purge_no_record(hist, audit, binding)
         _save("conn-history.json", hist)
         _save("conn-offsets.json", offs)
         _save("geo-cache.json", geo)
@@ -1045,6 +1091,7 @@ def backfill_once():
         except Exception:
             pass
     with _LOCK:
+        _purge_no_record(hist, {}, {})
         _save("conn-history.json", hist)
     try:
         marker.write_text(str(int(time.time())))
