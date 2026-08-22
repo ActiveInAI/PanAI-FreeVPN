@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# PanAI-FreeVPN — 本机自行拉取续期后的证书
+# Copyright (C) 2026 PanAI
+#
+# 装在拉取型节点: /usr/local/bin/panai-cert-pull (chmod 750)
+# 配套 panai-cert-pull.service / .timer 每日执行。
+#
+# 用在证书机没有本机登录权限的节点上:顺着已有的 SSH 方向做,
+# 不为了图方便去动本机的 authorized_keys。
+set -euo pipefail
+
+SRC_HOST="${PANAI_CERT_HOST:-10.0.0.1}"
+DOMAIN="${PANAI_SUB_DOMAIN:-sub.example.com}"
+DST="${PANAI_CERT_DIR:-/etc/panai-cert}"
+
+TMP=$(mktemp -d)
+trap 'rm -rf "$TMP"' EXIT      # 私钥不留残迹,失败路径也要清
+
+scp -q -o BatchMode=yes -o ConnectTimeout=10 \
+    "root@$SRC_HOST:/etc/letsencrypt/live/$DOMAIN/fullchain.pem" "$TMP/"
+scp -q -o BatchMode=yes -o ConnectTimeout=10 \
+    "root@$SRC_HOST:/etc/letsencrypt/live/$DOMAIN/privkey.pem" "$TMP/"
+chmod 600 "$TMP/privkey.pem"
+
+# 拉到的东西先验一遍再覆盖:传输截断、对端刚好在换文件、证书机自己出问题,
+# 都会拉到一份不能用的证书。覆盖之后再发现就晚了。
+openssl x509 -noout -checkend 0 -in "$TMP/fullchain.pem" >/dev/null || {
+  echo "拉到的证书已过期或不可解析,不覆盖本地"; exit 1; }
+
+NEW=$(openssl x509 -noout -fingerprint -sha256 -in "$TMP/fullchain.pem")
+OLD=$(openssl x509 -noout -fingerprint -sha256 -in "$DST/fullchain.pem" 2>/dev/null || echo none)
+
+# 只有指纹真的变了才重载:每天无条件 reload 会把一次静默故障
+# (比如拉到空文件)变成每天都在发生的事故。
+[ "$NEW" = "$OLD" ] && exit 0
+
+install -d -m 755 "$DST"
+install -m 644 "$TMP/fullchain.pem" "$DST/fullchain.pem"
+install -m 600 "$TMP/privkey.pem"   "$DST/privkey.pem"
+nginx -t >/dev/null 2>&1 && systemctl reload nginx
+echo "证书已更新并重载 nginx"

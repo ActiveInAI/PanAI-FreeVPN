@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# PanAI-FreeVPN — 续期后把新证书推给能直连的节点
+# Copyright (C) 2026 PanAI
+#
+# 装在证书机: /etc/letsencrypt/renewal-hooks/deploy/panai-distribute.sh (chmod 700)
+# certbot 在证书**实际更新后**调用 deploy 钩子,并传入 $RENEWED_LINEAGE。
+#
+# 为什么需要它:四台服务同一张证书,但只有证书机续期。没有这个钩子,
+# 续期成功也只有证书机换上新证书,其余节点会一直用到过期。
+#
+# 只列能从证书机 SSH 过去的节点。登录不过去的节点用 panai-cert-pull 自己拉 ——
+# 为了图方便去加一把钥匙是扩权,换个方向不是。
+set -euo pipefail
+
+PEERS="${PANAI_CERT_PEERS:-10.0.0.2 10.0.0.3}"   # 空格分隔;部署时按实际节点填
+DST="${PANAI_CERT_DIR:-/etc/panai-cert}"
+DOMAIN="${PANAI_SUB_DOMAIN:-sub.example.com}"
+SRC="${RENEWED_LINEAGE:-/etc/letsencrypt/live/$DOMAIN}"
+
+for p in $PEERS; do
+  ssh -o BatchMode=yes -o ConnectTimeout=10 "root@$p" "install -d -m 755 $DST"
+
+  # scp 直达目标路径:私钥不落任何中转文件
+  scp -q -o BatchMode=yes "$SRC/fullchain.pem" "root@$p:$DST/fullchain.pem"
+  scp -q -o BatchMode=yes "$SRC/privkey.pem"   "root@$p:$DST/privkey.pem"
+
+  # 配置校验不过就不重载 —— 宁可让对端继续用旧证书,也不要把它的 nginx 弄停
+  ssh -o BatchMode=yes "root@$p" \
+      "chmod 600 $DST/privkey.pem; chmod 644 $DST/fullchain.pem; \
+       nginx -t >/dev/null 2>&1 && systemctl reload nginx"
+  echo "已分发并重载: $p"
+done

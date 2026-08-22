@@ -1,0 +1,28 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# PanAI-FreeVPN — 非证书机节点的 ACME 挑战入口
+# Copyright (C) 2026 PanAI
+#
+# 装在**除证书机外**的每台 nginx 节点: /etc/nginx/conf.d/panai-acme.conf
+# 把 PANAI_CERT_HOST 换成证书机地址。
+#
+# 为什么是反代而不是把挑战文件同步过来:
+# Let's Encrypt 从轮询解析里随机挑一个 IP 验证,而 certbot 写完挑战文件到
+# LE 来取之间只有几秒 —— 跨洲同步赶不上这个窗口。反代没有窗口。
+
+server {
+    listen 80;
+    listen [::]:80;
+    server_name _;
+
+    location /.well-known/acme-challenge/ {
+        proxy_pass http://PANAI_CERT_HOST;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        # 超时压短:挑战取不到就该快速失败,LE 会重试;
+        # 挂在这里只会让验证整体超时。
+        proxy_connect_timeout 5s;
+        proxy_read_timeout 10s;
+    }
+
+    location / { return 404; }
+}

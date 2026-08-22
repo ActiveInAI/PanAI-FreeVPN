@@ -1,0 +1,28 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# PanAI-FreeVPN — :80 被 Caddy 占用的节点上的 ACME 挑战放行
+# Copyright (C) 2026 PanAI
+#
+# 追加到该节点的 Caddyfile,把占位符换成实际值,然后:
+#   docker exec <容器> caddy validate --config /etc/caddy/Caddyfile
+#   docker exec <容器> caddy reload   --config /etc/caddy/Caddyfile
+#
+# 用在 :80 已被别的服务占着、nginx 抢不到端口的节点上。作用与
+# panai-acme-proxy.conf.example 完全相同,只是换个服务实现。
+#
+# 注意 reload 之后要**验证运行配置里确实出现了这个站点**:
+#   wget -qO- http://127.0.0.1:2019/config/ | grep PANAI_SUB_DOMAIN
+# 实践中遇到过 reload 退出码 0 但配置没生效的情况,只看退出码会误判为已完成。
+#
+# 另一个坑:Caddy 按 Host 匹配站点,不像 nginx 的 server_name _ 通配。
+# 从办公机 curl 验证时若经过 HTTP 代理,代理会用绝对 URI 重发请求,
+# Caddy 收到的 Host 变成 IP、不匹配任何站点而返回空 200 ——
+# 看起来像这条路由没生效。必须从节点内部用 --resolve 验证。
+
+http://PANAI_SUB_DOMAIN {
+    handle /.well-known/acme-challenge/* {
+        reverse_proxy PANAI_CERT_HOST:80
+    }
+    handle {
+        respond 404
+    }
+}

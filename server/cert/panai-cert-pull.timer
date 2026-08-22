@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# PanAI-FreeVPN — 每日拉取 TLS 证书
+# Copyright (C) 2026 PanAI
+[Unit]
+Description=每日拉取 PanAI TLS 证书
+
+[Timer]
+OnCalendar=daily
+# 打散执行时刻:多台同时拉会在证书机上撞成一堆并发 SSH
+RandomizedDelaySec=3h
+# 关机期间错过的照样补跑 —— 节点重启很常见,漏一天就可能带着过期证书跑一整天
+Persistent=true
+
+[Install]
+WantedBy=timers.target
