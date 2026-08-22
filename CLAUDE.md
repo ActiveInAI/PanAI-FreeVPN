@@ -57,6 +57,11 @@ No such file,详见 docs/RUNBOOK.md。
 - 无限量组永不自动封号;限速只落在限量号上
 - XTLS Vision 暂不推(现役四台均无 flow)
 - 对外品牌 = Arch-GPT VPN(前端可见处);内核 = PanAI-FreeVPN(不可见处)
+- spark01 是备用维护通道(用户 2026-08-23 定,防 spark02 损坏断网不可维护):
+  用户级安装(~/.local/bin、~/.config,**无 root、无 TUN、不接管路由**)——
+  它是 k8s 控制面,root 级/路由级改动的爆炸半径不值得为一个备用通道去冒。
+  spark01 = 服务器专用-001,spark02(本机)= 服务器专用-002。
+  部署脚本:scripts/deploy-spark01-backup.py
 
 ## gstack (recommended)
 
