@@ -135,7 +135,7 @@ def _save_blocklist(b):
 
 
 # ---------- 单节点:建表 + 同步黑名单 + 读流量(尽量 1 次 ssh) ----------
-def firewall_pass(node, ips4, ips6):
+def firewall_pass(node, ips4, ips6, thr4=(), thr6=()):
     parts = [_SETUP]
     parts.append(f"nft flush set {NFT} block4 2>/dev/null")
     parts.append(f"nft flush set {NFT} block6 2>/dev/null")
@@ -143,6 +143,15 @@ def firewall_pass(node, ips4, ips6):
         parts.append(f"nft add element {NFT} block4 {{ {', '.join(ips4)} }} 2>/dev/null")
     if ips6:
         parts.append(f"nft add element {NFT} block6 {{ {', '.join(ips6)} }} 2>/dev/null")
+    # 限速名单同样 flush+重建:节点重启或规则被清之后,下一轮自动恢复。
+    # 逐次下发的话,丢了就永久丢了,而限速静默失效比没有限速更糟。
+    parts.append(f"nft flush set {NFT} throttle4 2>/dev/null")
+    parts.append(f"nft flush set {NFT} throttle6 2>/dev/null")
+    if thr4:
+        parts.append(f"nft add element {NFT} throttle4 {{ {', '.join(thr4)} }} 2>/dev/null")
+    if thr6:
+        parts.append(f"nft add element {NFT} throttle6 {{ {', '.join(thr6)} }} 2>/dev/null")
+
     parts.append(f"nft -j list table {NFT} 2>/dev/null")
     rc, out = _run(node, "\n".join(parts))
     return _parse_traffic(out)
@@ -175,13 +184,72 @@ def _parse_traffic(out):
 
 
 # ---------- 即时:把黑名单同步到所有节点(手动封/解封后调用) ----------
+def load_throttle():
+    return _load("ip-throttle.json", {})
+
+
+def _save_throttle(t):
+    _save("ip-throttle.json", t)
+
+
+def set_throttle(ip, on, reason="", nodes=None):
+    """把 IP 加入/移出限速名单。nodes 为适用的节点码列表,None/空 = 全部节点。
+
+    按节点区分是必要的:每节点配额用满时只该在那一台上限速,换个节点继续满速 ——
+    全局限速会把"每节点配额"变成"用满一台就到处都慢",与设计相反。
+    """
+    with _LOCK:
+        t = load_throttle()
+        if on:
+            cur = t.get(ip)
+            want = sorted(nodes or [])
+            if cur and sorted(cur.get("nodes") or []) == want:
+                return False
+            t[ip] = {"since": (cur or {}).get("since") or int(time.time()),
+                     "reason": reason, "nodes": want}
+        else:
+            if ip not in t:
+                return False
+            t.pop(ip, None)
+        _save_throttle(t)
+    return True
+
+
+# ---------- 账号级限速(配额/到期):账号的 IP 会变,每轮按当前在线 IP 重算 ----------
+def load_account_throttle():
+    return _load("account-throttle.json", {})
+
+
+def set_account_throttle(uuid, on, reason="", nodes=None):
+    with _LOCK:
+        a = load_account_throttle()
+        if on:
+            cur = a.get(uuid)
+            want = sorted(nodes or [])
+            if cur and sorted(cur.get("nodes") or []) == want:
+                return False
+            a[uuid] = {"since": (cur or {}).get("since") or int(time.time()),
+                       "reason": reason, "nodes": want}
+        else:
+            if uuid not in a:
+                return False
+            a.pop(uuid, None)
+        _save("account-throttle.json", a)
+    return True
+
+
 def sync_all(immediate=True):
     blocks = load_blocklist()
     v4, v6 = _split(blocks.keys())
+    thr = load_throttle()
     traf = {}
     per_node = {}
     for n in _nodes():
-        t = firewall_pass(n, v4, v6)
+        code = n.get("code") or n.get("address") or ""
+        mine = [ip for ip, d in thr.items()
+                if not (d.get("nodes") or []) or code in (d.get("nodes") or [])]
+        t4, t6 = _split(mine)
+        t = firewall_pass(n, v4, v6, t4, t6)
         per_node[n.get("code") or n.get("address") or "node"] = t
         for ip, b in t.items():
             r = traf.setdefault(ip, {"up": 0, "down": 0})

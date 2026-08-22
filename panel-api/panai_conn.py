@@ -14,13 +14,16 @@
 import base64
 import glob
 import gzip
+import concurrent.futures
 import json
+import shlex
 import os
 import re
 import subprocess
 import threading
 import time
 import urllib.request
+import urllib.error   # 显式导入:靠 request 间接带出 error 能跑但不可靠
 from datetime import datetime
 from pathlib import Path
 
@@ -316,6 +319,10 @@ def _ingest_nginx(text, submap, hist, code="", audit=None, binding=None, geo=Non
         for uid in uuids:
             ev = {"ts": ts, "sub": sub, "uuid": uid, "ip": ip, "cc": cc,
                   "ua": ua, "app": info["app"], "os": info["os"],
+                  # 版本号解析出来了就要存下来 —— 排查设备是否被他人使用时,
+                  # 客户端版本往往比系统版本更有区分度。
+                  "app_version": info.get("version"),
+                  "os_version": info.get("os_version"),
                   "kind": info["kind"], "node": code, "status": status, "fmt": fmt}
             if status != 200:
                 # 白名单拦截(404)等:记为拦截事件,不计入该用户的客户端画像
@@ -330,7 +337,8 @@ def _ingest_nginx(text, submap, hist, code="", audit=None, binding=None, geo=Non
             u = hist.setdefault(uid, {"ips": {}, "clients": {}})
             c = u["clients"].setdefault(ua, {
                 "ua": ua, "app": info["app"], "os": info["os"],
-                "version": info["version"], "kind": info["kind"],
+                "version": info["version"], "os_version": info.get("os_version"),
+                "kind": info["kind"],
                 "first": ts, "last": ts, "count": 0, "ips": [], "shared": shared,
             })
             c["first"] = min(c["first"], ts)
@@ -417,7 +425,8 @@ def _os_from_text(ua):
 def parse_ua(ua):
     ua = (ua or "").strip()
     if not ua or ua == "-":
-        return {"app": "未知", "os": None, "version": None, "kind": "other"}
+        return {"app": "未知", "os": None, "version": None,
+                "kind": "other", "os_version": None}
     for pat, app, defos in _CLIENTS:
         m = re.search(pat, ua)
         if not m:
@@ -615,8 +624,38 @@ def collect_once():
             try:
                 vio = _AL.network_violations(online, geo, roster)
                 if vio:
-                    _AL.dispatch(_AL.network_events(vio))
+                    _AL.dispatch(_AL.network_events(vio, roster, online))
+                    # 本轮仍在违规的限速对象;不在其中的说明已换回合规网络,
+                    # 要解除 —— 否则会变成"惩罚不结束"。
+                    live_thr = {v["ip"] for v in vio if v.get("throttle")}
+                    # 账号级限速(配额/到期)的 IP 会变,每轮按当前在线 IP 重算:
+                    # 换了网络就换了 IP,名单不跟着走等于限速自动失效。
+                    try:
+                        for uid, d in (_A.load_account_throttle() or {}).items():
+                            for ip in list((online.get(uid) or {}).get("ips") or {}):
+                                live_thr.add(ip)
+                                _A.set_throttle(ip, True, d.get("reason") or "账号限速",
+                                                d.get("nodes"))
+                    except Exception:
+                        pass
+                    try:
+                        for ip in list(_A.load_throttle()):
+                            if ip not in live_thr:
+                                _A.set_throttle(ip, False)
+                    except Exception:
+                        pass
                     for v in vio:
+                        # 二次代理:封号。断开对它无效 —— 同一条链路下一秒就能连回来。
+                        if v.get("disable"):
+                            _disable_account(v, roster)
+                            continue
+                        if v.get("throttle"):
+                            try:
+                                _A.set_throttle(v["ip"], True,
+                                                f"{v.get('kind')} · {v.get('name')}")
+                            except Exception:
+                                pass
+                            continue
                         if v.get("kick"):
                             try:
                                 _A.kick(v["uuid"])
@@ -629,6 +668,36 @@ def collect_once():
     except Exception:
         pass
     return hist, geo
+
+
+
+def _disable_account(v, roster):
+    """二次代理:停用账号。停用会把 uuid 从四台节点的准入里一并移除,
+    因此"禁止连接任何节点"是停用的自然结果,不需要另外逐节点处理。
+
+    已停用的直接跳过 —— 否则每轮巡检都会打一次接口,并把 comment 越写越长。
+    """
+    uuid = v.get("uuid")
+    meta = (roster or {}).get(uuid) or {}
+    if not uuid or not meta.get("enable", True):
+        return
+    stamp = time.strftime("%Y-%m-%d %H:%M")
+    note = (meta.get("comment") or "")
+    note = (note + f" [二次代理封号 {stamp} 来源{v.get('ip')}]").strip()
+    body = json.dumps({"enable": False, "auto": True,
+                       "comment": note[:300]}).encode()
+    try:
+        req = urllib.request.Request(
+            f"http://127.0.0.1:9009/admin/user/{uuid}/", data=body, method="PATCH",
+            headers={"Content-Type": "application/json",
+                     "Hiddify-API-Key": CFG.get("admin_key", "")})
+        urllib.request.urlopen(req, timeout=180).read()
+    except urllib.error.HTTPError as e:
+        # 400 = 被"无限量号永不自动封号"守卫挡下,属预期,不是故障
+        if e.code != 400:
+            pass
+    except Exception:
+        pass
 
 
 # ---- 实时在线 IP(statsonlineiplist,每节点)----
@@ -650,37 +719,114 @@ def _xray_api(node, args):
         return ""
 
 
+# TTL 必须显著大于一次计算耗时,否则缓存等于不存在:229 个用户的遍历跑到一半
+# 缓存就过期,同一次请求内反复重算全舰队 SSH —— 这是 /admin/user/ 曾经
+# 400 秒不返回的直接原因。一次批量计算约 3~5 秒,90 秒留足余量。
+_ONLINE_TTL = 90
 _ONLINE = {"ts": 0.0, "data": {}}
+_ONLINE_LOCK = threading.Lock()
+
+
+def _online_ips_one_node(n):
+    """一条 SSH 拿全本节点所有在线用户的 IP。
+
+    原实现是每个在线用户单独开一条 SSH。建连本身就要一秒多,而真正的数据量
+    微不足道 —— 四节点一轮 18 条 SSH 实测 21 秒,其中绝大部分花在握手上。
+
+    手法与面板 API 的 online_map() 一致:先要在线名单,再把每个人的查询拼成
+    一个远端脚本一次跑完,用 @@@email 分隔各段输出。
+    """
+    out = {}
+    try:
+        data = json.loads(_xray_api(n, ["statsgetallonlineusers"]) or "{}")
+    except Exception:
+        return out
+    emails = []
+    for s in data.get("users", []) or []:
+        parts = str(s).split(">>>")
+        emails.append(parts[1] if len(parts) >= 2 else str(s))
+    if not emails:
+        return out
+
+    xbin, api = CFG["xray_bin"], CFG["xray_api"]
+    key = CFG.get("node_ssh_key", "/root/.ssh/id_ed25519")
+    script = "; ".join(
+        f'echo "@@@{e}"; {xbin} api statsonlineiplist -email {shlex.quote(e)} '
+        f'-s {api} 2>/dev/null'
+        for e in emails)
+    try:
+        if n.get("local"):
+            r = subprocess.run(["bash", "-c", script], capture_output=True,
+                               text=True, timeout=40)
+        else:
+            r = subprocess.run(
+                ["ssh", "-i", key, "-o", "StrictHostKeyChecking=no",
+                 "-o", "ConnectTimeout=8", "-o", "BatchMode=yes",
+                 f"root@{n['address']}", script],
+                capture_output=True, text=True, timeout=60)
+        raw = r.stdout or ""
+    except Exception:
+        return out
+
+    # 按 @@@ 切段。JSON 是多行的,所以要累积到下一个 @@@ 才解析。
+    cur, buf = None, []
+
+    def flush():
+        if cur is None:
+            return
+        try:
+            out[cur] = json.loads("".join(buf) or "{}").get("ips", {}) or {}
+        except Exception:
+            out[cur] = {}
+
+    for line in raw.splitlines():
+        if line.startswith("@@@"):
+            flush()
+            cur, buf = line[3:].strip(), []
+        elif cur is not None:
+            buf.append(line)
+    flush()
+    return out
 
 
 def online_ip_map():
     now = time.time()
-    if now - _ONLINE["ts"] < 15 and _ONLINE["data"]:
+    if now - _ONLINE["ts"] < _ONLINE_TTL and _ONLINE["data"]:
         return _ONLINE["data"]
-    m = {}
-    for n in _nodes():
-        code = _node_code(n)
-        try:
-            data = json.loads(_xray_api(n, ["statsgetallonlineusers"]) or "{}")
-        except Exception:
-            data = {}
-        for s in data.get("users", []) or []:
-            parts = str(s).split(">>>")
-            email = parts[1] if len(parts) >= 2 else str(s)
-            try:
-                od = json.loads(_xray_api(n, ["statsonlineiplist", "-email", email]) or "{}")
-                ips = od.get("ips", {}) or {}
-            except Exception:
-                ips = {}
-            slot = m.setdefault(email, {"nodes": [], "ips": {}})
-            if code not in slot["nodes"]:
-                slot["nodes"].append(code)
-            for ip, ts in ips.items():
-                prev = slot["ips"].get(ip)
-                slot["ips"][ip] = {"node": code, "last": max(int(ts or 0), (prev or {}).get("last", 0))}
-    _ONLINE["ts"] = now
-    _ONLINE["data"] = m
-    return m
+    # 并发未命中时只算一次:没有这把锁,N 个并发请求会各扫一遍舰队,
+    # 越忙越慢,是个正反馈。拿到锁后再查一次缓存 —— 等锁期间别人可能已经算好了。
+    with _ONLINE_LOCK:
+        if now - _ONLINE["ts"] < _ONLINE_TTL and _ONLINE["data"]:
+            return _ONLINE["data"]
+        m = {}
+        nodes = list(_nodes())
+        # 节点之间没有依赖,串行纯属浪费:实测四条串行 11 秒,其中 NZL 5.2 秒、
+        # AMS 3.8 秒都是跨洲握手。并行后总耗时等于最慢的那一台。
+        # 用线程不用进程:等的是网络,不是 CPU。
+        results = []
+        if nodes:
+            with concurrent.futures.ThreadPoolExecutor(max_workers=len(nodes)) as ex:
+                futs = {ex.submit(_online_ips_one_node, n): n for n in nodes}
+                for f in concurrent.futures.as_completed(futs):
+                    n = futs[f]
+                    try:
+                        results.append((_node_code(n), f.result()))
+                    except Exception:
+                        # 某台不通不该让整张表都拿不到 —— 在线信息是尽力而为的,
+                        # 少一台的数据远好过一条都没有。
+                        results.append((_node_code(n), {}))
+        for code, per_node in results:
+            for email, ips in (per_node or {}).items():
+                slot = m.setdefault(email, {"nodes": [], "ips": {}})
+                if code not in slot["nodes"]:
+                    slot["nodes"].append(code)
+                for ip, ts in (ips or {}).items():
+                    prev = slot["ips"].get(ip)
+                    slot["ips"][ip] = {"node": code,
+                                       "last": max(int(ts or 0), (prev or {}).get("last", 0))}
+        _ONLINE["ts"] = time.time()
+        _ONLINE["data"] = m
+        return m
 
 
 # ---- 给现有「用户管理」表的 备注 列用的一行 IP 摘要 ----

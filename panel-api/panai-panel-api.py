@@ -15,6 +15,7 @@
 #   PATCH  /admin/user/<uuid>/     -> 改用户(名/备注/启停/限额/天数)
 #   DELETE /admin/user/<uuid>/     -> 删用户
 #   GET    /admin/server_status/   -> CPU/内存/连接
+#   POST   /admin/bulk_register/   -> 批量登记持有人与设备(只改这两个字段)
 #   GET    /admin/kernel/          -> 四台 Xray 内核事实(配置面+内核计量)
 import json
 import concurrent.futures
@@ -575,6 +576,20 @@ def update_user(uid, body):
         meta = {"name": uid[:8], "created": now_ts(), "enable": True}
     previous = dict(meta)
     role_changed = "role" in body and body["role"] in (CFG.get("roles") or {}) and body["role"] != meta.get("role")
+    # 中心守卫:无限量号永不被**自动**停用。
+    # 封号路径已有三条(配额用尽 / 账号到期 / 二次代理),将来还会有第四条 ——
+    # 规则写在每条路径里必然漂移,写在这里则一条都绕不过去。
+    # 只挡自动化(body 里带 auto=true),不挡人工:管理员手动停用高管账号是人的
+    # 决定,程序不该否决;自动化没有上下文,误判就是直接断人。
+    if body.get("auto") and body.get("enable") is False:
+        never = CFG.get("never_auto_disable_groups") or []
+        nm = (meta.get("name") or "")
+        grp = re.sub(r"-\d+$", "", nm)
+        if grp in never:
+            raise ValueError(
+                f"「{nm}」属于 {grp},该组永不自动封号;"
+                f"如确需停用请在面板上手动操作")
+
     for k in ("name", "comment", "usage_limit_GB", "package_days", "enable", "role", "max_ips",
               "expire_at",
               "owner", "device", "kind"):
@@ -732,83 +747,25 @@ def _run_xray_api(node, args):
 
 
 def online_map():
-    """{uuid: {"nodes":[code...], "ips":[ip...]}}。查每节点 xray 在线用户(含每用户 IP 数)。缓存 20s。"""
-    now = time.time()
-    if now - _ONLINE_CACHE["ts"] < 20 and _ONLINE_CACHE["data"]:
-        return _ONLINE_CACHE["data"]
-    def one_node(n):
-        """单节点:两次调用拿全 —— 一次要在线名单,一次批量要所有人的 IP。
+    """{uuid: {"nodes":[code...], "ips":{ip: {...}}}}。委托给 panai_conn,不再自己实现。
 
-        原实现是每个在线用户单独开一次 SSH,建连本身就要一秒多,
-        实测 13 次调用花掉 15.2 秒,而真正的数据量微不足道。
-        """
-        out = []
-        try:
-            data = json.loads(_run_xray_api(n, ["statsgetallonlineusers"]) or "{}")
-        except Exception:
-            return out
-        emails = []
-        for s in data.get("users", []):
-            parts = str(s).split(">>>")
-            emails.append(parts[1] if len(parts) >= 2 else str(s))
-        if not emails:
-            return out
-        ips_by_email = {}
-        try:
-            xbin = CFG.get("xray_bin", "/usr/local/bin/xray")
-            api = CFG.get("xray_api", "127.0.0.1:10085")
-            key = CFG.get("node_ssh_key", "/root/.ssh/id_ed25519")
-            script = "; ".join(
-                f'echo "@@@{e}"; {xbin} api statsonline -email {shlex.quote(e)} -s {api} 2>/dev/null'
-                for e in emails)
-            if n.get("local"):
-                r = subprocess.run(["bash", "-c", script], capture_output=True,
-                                   text=True, timeout=40)
-            else:
-                r = subprocess.run(
-                    ["ssh", "-i", key, "-o", "StrictHostKeyChecking=no",
-                     "-o", "ConnectTimeout=8", "-o", "BatchMode=yes",
-                     f"root@{n['address']}", script],
-                    capture_output=True, text=True, timeout=60)
-            cur = None
-            buf = []
-            for line in (r.stdout or "").splitlines():
-                if line.startswith("@@@"):
-                    if cur is not None:
-                        ips_by_email[cur] = "\n".join(buf)
-                    cur, buf = line[3:], []
-                else:
-                    buf.append(line)
-            if cur is not None:
-                ips_by_email[cur] = "\n".join(buf)
-        except Exception:
-            pass
-        for email in emails:
-            ips = []
-            try:
-                od = json.loads(ips_by_email.get(email) or "{}")
-                ips = _extract_ips(od.get("ips", od))
-            except Exception:
-                pass
-            out.append((email, n.get("code"), ips))
-        return out
+    这里原本有一份独立实现,和 panai_conn.online_ip_map() 做同一件事、各扫一遍
+    四节点,一次 /admin/user/ 因此要付两趟跨洲 SSH。更麻烦的是两份会分头劣化:
+    "每个在线用户单独开一条 SSH" 这个错误当初在两处各写了一遍,只修了这一处,
+    另一处带着 15 秒自我作废的缓存又活了几个月,直到 /admin/user/ 超时 400 秒。
 
-    m = {}
-    with concurrent.futures.ThreadPoolExecutor(max_workers=8) as ex:
-        for rows in ex.map(one_node, all_nodes()):
-            for email, code, ips in rows:
-                e = m.setdefault(email, {"nodes": [], "ips": []})
-                if code and code not in e["nodes"]:
-                    e["nodes"].append(code)
-                e["ips"].extend(ips)
-    _ONLINE_CACHE["ts"] = now
-    _ONLINE_CACHE["data"] = m
-    return m
+    调用方只用到 nodes 与 ips 两个字段,两种形状在这两个用法上等价
+    (ips 是字典时 len(set(...)) 取的是键,计数一致),所以直接委托即可。
 
-
-# ---------------- 节点剩余流量(KiwiVM)+ 低流量告警 ----------------
-_TRAFFIC_CACHE = {"ts": 0.0, "data": []}
-
+    panai_conn 缺席时返回空表 —— 该模块缺席时 /admin/connections/ 本来就返回 503,
+    这是一个已有的、一致的降级状态,不需要为它再养一份影子实现。
+    """
+    if panai_conn is None:
+        return {}
+    try:
+        return panai_conn.online_ip_map()
+    except Exception:
+        return {}
 
 def _vnstat_traffic(node):
     """无厂商 API 的节点:SSH 读 vnstat 当期用量(GB,rx+tx 合计)+ 基线补偿。"""
@@ -945,6 +902,39 @@ def admin_records():
                         "can_add_admin": bool(item.get("can_add_admin", True)),
                         "comment": item.get("comment") or "Arch-GPT-VPN"})
     return records
+
+
+
+def bulk_register(rows):
+    """批量登记持有人与设备。
+
+    rows: [{"name"|"uuid": ..., "owner": ..., "device": ...}, ...]
+    只写 owner / device 两个字段。名册里找不到的行原样回报,不静默丢弃 ——
+    粘进来的表格里错一个编号是常事,悄悄跳过会让人以为全部成功。
+    """
+    roster = load_roster()
+    by_name = {(m.get("name") or ""): u for u, m in roster.items()}
+    done, missing = [], []
+    for r in rows or []:
+        key = (r.get("uuid") or "").strip()
+        name = (r.get("name") or "").strip()
+        uid = key if key in roster else by_name.get(name)
+        if not uid:
+            missing.append(name or key or "(空行)")
+            continue
+        m = roster[uid]
+        changed = False
+        for f in ("owner", "device"):
+            v = (r.get(f) or "").strip()
+            if v and m.get(f) != v:
+                m[f] = v
+                changed = True
+        if changed:
+            done.append(m.get("name"))
+    if done:
+        save_roster(roster)
+    return {"updated": done, "not_found": missing,
+            "total": len(rows or []), "changed": len(done)}
 
 
 class H(BaseHTTPRequestHandler):
@@ -1105,6 +1095,13 @@ class H(BaseHTTPRequestHandler):
                 return self._send(503, {"detail": "告警引擎未就绪"})
             try:
                 return self._send(200, panai_alert.test_alert())
+            except Exception as e:
+                return self._send(400, {"detail": str(e)})
+        if p == "/admin/bulk_register/":
+            try:
+                body = self._body()
+                rows = body.get("rows") if isinstance(body, dict) else body
+                return self._send(200, bulk_register(rows))
             except Exception as e:
                 return self._send(400, {"detail": str(e)})
         if p == "/admin/alert_config/":

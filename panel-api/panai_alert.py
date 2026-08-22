@@ -6,6 +6,7 @@
 # 渠道配置在 /etc/panai-panel/config.json 的 "alerts" 块;缺凭证则只落库+面板红条,不报错。
 # 诚实:个人微信无官方推送 API,这里"微信"=企业微信群机器人 webhook(官方可行)。
 import json
+import re
 import math
 import os
 import time
@@ -88,6 +89,12 @@ def _acfg():
                 a[k] = base
             else:
                 a[k] = v
+    # 面板可调的三个键若两层都没有,用兜底值补齐 —— 让"没配置"有确定行为,
+    # 而不是让下游各自猜 None 意味着什么。
+    for w in ("network_watch", "offsite_watch"):
+        if isinstance(a.get(w), dict):
+            for k, v in WATCH_DEFAULTS.items():
+                a[w].setdefault(k, v)
     return a
 
 
@@ -129,6 +136,10 @@ def _watch_view(w):
 # 面板可改的只有这三项:抓到之后怎么处置、连续几次才处置、这条监控开不开。
 # patterns(管哪些组)与 require(判据是什么)不在其中 —— 那是策略本身,
 # 改它意味着改变"谁受约束",不该混在运营开关里。
+# 覆盖层缺失时的兜底。取 alert 而不是 kick:配置丢失时应当退到
+# "不影响任何人"的状态,而不是"开始断人" —— 安全默认的方向是少做,不是多做。
+WATCH_DEFAULTS = {"action": "alert", "strikes": 3, "enabled": True}
+
 WATCH_WRITABLE = ("action", "strikes", "enabled")
 
 
@@ -276,16 +287,24 @@ def network_violations(online, geo, roster):
             if ip in _own_node_ips():          # 来源是我方节点 = 二次代理
                 live.add(k)
                 strikes[k] = int(strikes.get(k, 0)) + 1
+                # 二次代理直接封号,不计次数、不看面板的处置开关:
+                # 断开对它没用 —— 下一秒它照样从同一条链路连回来。
                 out.append({"uuid": uuid, "name": name, "ip": ip, "geo": g,
                             "level": "violation", "chain": True, "strikes": strikes[k],
-                            "kick": watch.get("action") == "kick" and strikes[k] >= strikes_need})
+                            "disable": True, "kick": True})
                 continue
             if require and not _net_ok(g, require):
                 live.add(k)
                 strikes[k] = int(strikes.get(k, 0)) + 1
+                kind = _violation_kind(g, require)
+                # 外网登录与异地登录限速,不断线:人还在,只是位置或线路不合规,
+                # 断了他就完全没法工作;限速既压住滥用,也留一条能干活的路。
                 out.append({"uuid": uuid, "name": name, "ip": ip, "geo": g,
-                            "level": "violation", "strikes": strikes[k],
-                            "kick": watch.get("action") == "kick" and strikes[k] >= strikes_need})
+                            "level": "violation", "strikes": strikes[k], "kind": kind,
+                            "throttle": kind in ("外网登录", "异地登录"),
+                            "kick": (kind == "非电信网络"
+                                     and watch.get("action") == "kick"
+                                     and strikes[k] >= strikes_need)})
                 continue
             strikes.pop(k, None)
             if warn_if and not _net_ok(g, warn_if):
@@ -298,7 +317,92 @@ def network_violations(online, geo, roster):
     return out
 
 
-def network_events(violations):
+
+# 三大运营商:判断这个 IP 是不是消费级网络。不在其中的多为机房、云主机、
+# VPN 出口 —— 那意味着账号跑在服务器上,而不是在人手里。
+_BIG3 = ("chinanet", "china telecom", "chinatelecom", "unicom", "chinaunicom",
+         "china169", "cncgroup", "china mobile", "chinamobile", "cmnet",
+         "china tietong", "chinatietong")
+
+
+def _violation_kind(g, require):
+    """按严重性归类,一条只归最先命中的那一类。"""
+    blob = ((g.get("isp") or "") + " " + (g.get("as") or "")).lower()
+    cc = (g.get("cc") or "").upper()
+    if blob and not any(k in blob for k in _BIG3):
+        return "外网登录"
+    if require.get("cc") and cc and cc != require["cc"].upper():
+        return "出境登录"
+    if require.get("region") and (g.get("region") or "") != require["region"]:
+        return "异地登录"
+    return "非电信网络"
+
+
+
+def _device_context(uuid, roster, online=None):
+    """把该账号能查到的设备与登记信息拼成一行。
+
+    客户端与系统取自订阅拉取时的 User-Agent —— VLESS 连接本身不携带任何
+    设备标识,所以这是唯一能知道"对方用什么"的途径。它反映的是最近一次
+    取订阅的设备,不保证就是此刻在连的那台,措辞上要如实说明。
+    """
+    bits = []
+    meta = (roster or {}).get(uuid) or {}
+    owner = (meta.get("owner") or "").strip()
+    dev = (meta.get("device") or "").strip()
+    if owner and owner != re.sub(r"-\d+$", "", meta.get("name") or ""):
+        bits.append(f"登记持有人 {owner}")
+    if dev:
+        bits.append(f"登记设备 {dev}")
+    else:
+        bits.append("名册未登记设备")
+
+    try:
+        ev = (_load("sub-audit.json", {}).get("events") or [])
+        mine = [e for e in ev if e.get("uuid") == uuid]
+        if mine:
+            last = mine[-1]
+            when = time.strftime("%m-%d %H:%M", time.localtime(last.get("ts") or 0))
+            app = last.get("app") or last.get("ua") or "未知客户端"
+            av = last.get("app_version")
+            osn = last.get("os") or "系统未知"
+            ov = last.get("os_version")
+            bits.append(
+                f"最近取订阅 {app}{'/' + av if av else ''}"
+                f" · {osn}{' ' + ov if ov else '(该客户端不上报系统版本)'}({when})")
+            apps = sorted({e.get("app") for e in mine if e.get("app")})
+            oss = sorted({e.get("os") for e in mine if e.get("os")})
+            if len(apps) > 1 or len(oss) > 1:
+                bits.append(f"该号历史用过 {'/'.join(apps)} · {'/'.join(oss)}")
+    except Exception:
+        pass
+
+    if online:
+        ips = list((online.get(uuid) or {}).get("ips") or {})
+        if len(ips) > 1:
+            bits.append(f"同时在线 {len(ips)} 个 IP:{'、'.join(ips[:4])}")
+    return "；".join(bits)
+
+
+def _net_name(g):
+    """具体是什么网络。不再只说"非电信" —— 收告警的人需要知道是联通、移动,
+    还是某家云厂商的机房。"""
+    isp = (g.get("isp") or "").strip()
+    asn = (g.get("as") or "").strip()
+    blob = (isp + " " + asn).lower()
+    for key, cn in (("chinanet", "中国电信"), ("chinatelecom", "中国电信"),
+                    ("china telecom", "中国电信"),
+                    ("unicom", "中国联通"), ("china169", "中国联通"),
+                    ("cncgroup", "中国联通"),
+                    ("cmnet", "中国移动"), ("chinamobile", "中国移动"),
+                    ("china mobile", "中国移动"),
+                    ("tietong", "中国铁通")):
+        if key in blob:
+            return f"{cn}({asn.split()[0] if asn else '?'})"
+    return f"{isp or '未知运营商'}({asn.split()[0] if asn else '?'})"
+
+
+def network_events(violations, roster=None, online=None):
     """把入网检查结果转成告警事件(自带 @ 与私发名单),交给 dispatch 投递。"""
     watch = _acfg().get("network_watch") or {}
     at = list(watch.get("at") or [])
@@ -306,12 +410,18 @@ def network_events(violations):
     evs = []
     for v in violations:
         g = v["geo"] or {}
-        where = "、".join(x for x in (g.get("cc"), g.get("city"), g.get("isp")) if x) or "未知归属"
+        where = "、".join(x for x in (g.get("country") or g.get("cc"),
+                                     g.get("region"), g.get("city")) if x) or "未知归属"
+        net = _net_name(g)
+        ctx = _device_context(v.get("uuid"), roster, online)
         if v.get("chain"):
-            msg = (f"账号「{v['name']}」检测到二次代理:来源 {v['ip']} 是我方节点地址,"
-                   f"说明该设备先连了一层节点再接入;这会架空入网限制、断开审计链并使流量"
-                   f"重复计费。第 {v['strikes']} 次"
-                   f"{',已断开该账号连接' if v['kick'] else ''}")
+            msg = (f"账号「{v['name']}」二次代理\n"
+                   f"　来源:{v['ip']} —— 这是我方节点地址,说明该设备先连了一层节点再接入\n"
+                   f"　设备:{ctx}\n"
+                   f"　影响:入网限制被架空(判据看到的是节点出口而非人在哪)、"
+                   f"审计链断裂、同一份流量在两个节点各计一次\n"
+                   f"　处置:"
+                   f"{'已立即封号,账号停用且四台节点准入一并移除,需人工恢复' if v.get('disable') else '未处置'}")
             e = _ev("network_violation", v["uuid"], v["name"], msg, [v["ip"]],
                     f"chain:{v['ip']}")
             e["at"] = at
@@ -319,12 +429,25 @@ def network_events(violations):
             evs.append(e)
             continue
         if v.get("level") == "warn":
-            msg = (f"账号「{v['name']}」在非常用地点登录:{v['ip']}({where});"
-                   f"网络合规,仅提示,不断线")
+            msg = (f"账号「{v['name']}」在非常用地点登录\n"
+                   f"　网络:{net}(合规)\n"
+                   f"　地址:{v['ip']} · {where}\n"
+                   f"　设备:{ctx}\n"
+                   f"　处置:仅提示,不断线")
             key = f"netwarn:{v['ip']}"
         else:
-            msg = (f"账号「{v['name']}」从非授权网络登录:{v['ip']}({where});"
-                   f"第 {v['strikes']} 次{',已断开该账号连接' if v['kick'] else ''}")
+            kind = v.get("kind") or "非授权网络"
+            if v.get("throttle"):
+                act = ",已限速至 100 KB/s(不断线)"
+            elif v.get("kick"):
+                act = ",已断开该账号连接"
+            else:
+                act = ",仅告警未处置"
+            msg = (f"账号「{v['name']}」{kind}\n"
+                   f"　网络:{net}\n"
+                   f"　地址:{v['ip']} · {where}\n"
+                   f"　设备:{ctx}\n"
+                   f"　处置:第 {v['strikes']} 次{act}")
             key = f"net:{v['ip']}"
         e = _ev("network_violation", v["uuid"], v["name"], msg, [v["ip"]], key)
         e["at"] = at
