@@ -119,5 +119,19 @@ if bad:
     again = check_all()
     print("    回滚后:" + ("已恢复 ✓" if not again else "仍不通,需人工处理 ✗"))
     sys.exit(1)
+# 托盘以普通用户身份运行,而 config.json 是 600 root:root —— 它从来读不到,
+# 只能一直显示上次缓存的名字,连"身份被外部改动"告警都永远不会触发。
+# 不放宽配置权限(uuid 就是凭据),改为额外落一份**只含账号名与指纹、不含凭据**
+# 的状态文件,644 可读。
+import hashlib
+ident = Path("/etc/xray-client/identity.json")
+ident.write_text(json.dumps({
+    "name": TO,
+    "uuid_fp": hashlib.sha256(new_uuid.encode()).hexdigest()[:12],
+    "at": int(time.time()),
+}, ensure_ascii=False) + "\n", encoding="utf-8")
+os.chmod(ident, 0o644)
+print(f"    已写 {ident}(644,只含账号名与指纹)")
+
 print(f"    ✓ 四条出口全部正常,本机身份已是 {TO}")
 print(f"    回滚:cp {BAK} {CFG} && systemctl restart xray-client")

@@ -162,6 +162,7 @@ class ArchITokenVPNTray:
         self.active_node = None
         self.node_source = "unknown"
         self.identity_name = None
+        self.identity_list = {}
         self.last_uuid = None
         self.identity_alert = False
         self.node_reachable = {}        # code -> bool(节点 443 是否可达),由 update_status 本地探测填充
@@ -397,6 +398,13 @@ class ArchITokenVPNTray:
         self.last_uuid = uid_now
         if not self.identity_name:
             self.identity_name = self.resolve_identity()
+        if not self.identity_list:
+            self.identity_list = self.list_identities() or {}
+        # 读不到 uuid(config.json 是 root-only)时退到 identity.json;
+        # 两者都拿不到就如实显示"读不到",不拿旧缓存冒充当前值。
+        if not uid_now:
+            fname, _fp = self.local_identity_file()
+            self.identity_name = fname or "读不到(权限)"
 
         # 更新图标状态
         # 托盘上直接写出节点码,不必展开菜单就能看见走的是哪个节点;
@@ -489,6 +497,69 @@ class ArchITokenVPNTray:
                     fails = 0
             time.sleep(75)
     
+    # ---- 出网身份切换 ----------------------------------------------------
+    # 节点热切换走运行时 API,不重启、不断连;身份切换做不到 ——
+    # uuid 写在出站配置里,只能改配置再重启 Xray,现有连接会全断。
+    # 所以这里**明确告知并要求确认**,而不是做成一个看起来同样轻巧的菜单项。
+    IDENTITY_CANDIDATES = ("管理专用-", "服务器专用-", "AI专用-", "CTO专用-",
+                           "全栈专用-", "架构专用-")
+
+    def list_identities(self):
+        """从面板名册取可选身份(只取无限量组:它们不限速、不限网络)。"""
+        try:
+            r = subprocess.run(
+                ["ssh", "-i", str(Path.home() / ".ssh/id_ed25519"),
+                 "-o", "IdentitiesOnly=yes", "-o", "BatchMode=yes",
+                 "-o", "ConnectTimeout=6",
+                 "-o", f"UserKnownHostsFile={Path.home()}/.ssh/known_hosts",
+                 "root@93.179.112.188",
+                 "python3 -c \"import json;r=json.load("
+                 "open('/etc/panai-panel/roster.json'));"
+                 "print(json.dumps({m['name']:u for u,m in r.items() if m.get('name')},"
+                 "ensure_ascii=False))\""],
+                capture_output=True, text=True, timeout=20)
+            allm = json.loads((r.stdout or "{}").strip())
+        except Exception:
+            return {}
+        return {n: u for n, u in allm.items()
+                if n.startswith(self.IDENTITY_CANDIDATES)}
+
+    def switch_identity(self, _w, name, uuid):
+        """确认后调 switch-local-identity.py。脚本自己会备份、校验、实测、失败回滚。"""
+        cur, _fp = self.local_identity_file()
+        dlg = Gtk.MessageDialog(
+            modal=True, message_type=Gtk.MessageType.WARNING,
+            buttons=Gtk.ButtonsType.OK_CANCEL,
+            text=f"把本机出网身份切换到 {name}?")
+        dlg.format_secondary_text(
+            f"当前:{cur or '未知'}\n\n"
+            "身份写在出站配置里,切换必须重启 Xray —— **当前所有连接会断开**,\n"
+            "包括正在进行的下载与会话。节点切换不断连,身份切换做不到。\n\n"
+            "脚本会先备份并校验配置,重启后逐条实测四个出口;\n"
+            "任一条不通会自动回滚到当前身份。")
+        ok = dlg.run() == Gtk.ResponseType.OK
+        dlg.destroy()
+        if not ok:
+            return
+        self.notify(f"正在切换到 {name}…(会短暂断连)")
+
+        def work():
+            script = Path.home() / "dev/PanAI-FreeVPN/scripts/switch-local-identity.py"
+            env = dict(os.environ, PANAI_TO=name, PANAI_TARGET_UUID=uuid,
+                       PANAI_FROM=(cur or ""),
+                       SUDO_ASKPASS=str(Path.home() / ".local/bin/sudo-askpass"))
+            r = subprocess.run(["sudo", "-A", "-E", "python3", str(script)],
+                               capture_output=True, text=True, timeout=420, env=env)
+            if r.returncode == 0:
+                self.identity_name = name
+                self.notify(f"✓ 已切换到 {name}(四个出口已实测)")
+            else:
+                tail = ((r.stdout or "") + (r.stderr or "")).strip().splitlines()
+                self.notify("✗ 切换失败,已回滚:" + (tail[-1][:80] if tail else "未知原因"))
+            GLib.idle_add(self.rebuild_menu)
+
+        threading.Thread(target=work, daemon=True).start()
+
     def build_menu(self):
         self.menu = Gtk.Menu()
         self.rebuild_menu()
@@ -715,6 +786,16 @@ class ArchITokenVPNTray:
         
         # 操作菜单
         # 顶层只放高频的两项,其余按"要做什么"收进三个子菜单。
+        # 只读后台线程填好的缓存 —— 菜单渲染跑在 GTK 主线程上,
+        # 在这里发起 SSH 会把界面卡住(本文件上方对身份解析已经这么处理过)。
+        ids = self.identity_list or {}
+        cur_name = self.identity_name
+        self.append_submenu(
+            f"🪪 出网身份：{cur_name or '读不到'}",
+            [(f"{'● ' if n == cur_name else '○ '}{n}",
+              (None if n == cur_name else self.switch_identity), n, u)
+             for n, u in sorted(ids.items())]
+            or [("（取不到名册,检查到面板的 SSH）", None)])
         self.append_submenu("🔧 诊断与修复", [
             ("一键排查修复（离线，自动修复常见故障）", self.diagnose_repair),
             ("详细连接测试（逐节点实测出口）", self.test_connection),
@@ -1005,8 +1086,26 @@ class ArchITokenVPNTray:
             self.notify("Xray 服务已重启")
         threading.Thread(target=self.update_status, daemon=True).start()
     
+    def local_identity_file(self):
+        """从 /etc/xray-client/identity.json 读当前身份(账号名 + uuid 指纹)。
+
+        为什么需要这个文件:托盘以普通用户身份运行,而 config.json 是 600 root:root ——
+        local_uuid() 打开它会 PermissionError,被 except 吞掉后返回 None,
+        于是托盘一直显示**上次缓存的名字**,连"身份被外部改动"告警都永远不会触发。
+        一个读不到真相却照常显示旧值的界面,比显示"读不到"危险得多。
+
+        文件由 scripts/switch-local-identity.py 写,644 可读,
+        只含账号名与 uuid 的 sha256 前 12 位 —— 不含任何凭据。
+        """
+        try:
+            d = json.loads(Path("/etc/xray-client/identity.json")
+                           .read_text(encoding="utf-8"))
+            return d.get("name") or None, d.get("uuid_fp") or None
+        except Exception:
+            return None, None
+
     def local_uuid(self):
-        """本机当前用哪个 uuid 出网。"""
+        """本机当前用哪个 uuid 出网。读不到返回 None(权限或文件缺失)。"""
         try:
             with open("/etc/xray-client/config.json", "r", encoding="utf-8") as f:
                 cfg = json.load(f)
