@@ -471,6 +471,29 @@ def main():
             n = (rr2.stdout or "0").strip()
             chk("K", f"{code} 限速规则就位", n == "4", f"{n}/4 条")
 
+        # 超额的处置必须是限速,不能是停用。
+        # 这条不是查代码写没写对,而是让它**照着当前真实用量跑一遍**,看它打算
+        # 做什么 —— 曾经有一版配额脚本一直停用账号,谁都没发现,直到它把一个
+        # 同事挡在门外。DRY 模式不落地,是安全的。
+        r = panel("cd /opt/panai-panel && DRY=1 python3 monthly_quota.py 2>&1 | tail -25",
+                  timeout=300)
+        out = r.stdout or ""
+        ran = "按uuid计费" in out
+        chk("K", "配额守护可运行(DRY)", ran, "" if ran else out.strip()[-120:])
+        if ran:
+            chk("K", "超额处置为限速而非停用", "停用(" not in out,
+                "、".join(l.strip() for l in out.splitlines() if "停用(" in l)[:120]
+                or "本轮无停用动作")
+
+        # 旧处置遗留:改判据之前被停用的账号,新逻辑不会去恢复它们。
+        r = panel("python3 -c \"import json;r=json.load("
+                  "open('/etc/panai-panel/roster.json'));"
+                  "print(sum(1 for v in r.values() if v.get('quota_disabled')),"
+                  "sum(1 for v in r.values() if v.get('enable') is False))\"", timeout=60)
+        a = (r.stdout or "").split()
+        chk("K", "无账号处于配额停用状态", a[:1] == ["0"], f"quota_disabled={a[0] if a else '?'}")
+        chk("K", "无账号被停用", len(a) > 1 and a[1] == "0", f"enable=False 共 {a[1] if len(a)>1 else '?'} 个")
+
     if run("J"):
         print("\nJ 守护与定时器")
         for unit, where in (("panai-freevpn-failover.timer", "local"),
