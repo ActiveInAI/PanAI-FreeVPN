@@ -554,7 +554,16 @@ def add_user(body):
     if (body.get("device") or "").strip():
         meta["device"] = body["device"].strip()
     meta["kind"] = body.get("kind") if body.get("kind") in ("device", "shared") else "device"
-    meta["max_ips"] = int(body["max_ips"]) if body.get("max_ips") else (2 if meta["kind"] == "device" else 0)
+    # 裸 int() 抛出的是 "invalid literal for int() with base 10: \'abc\'" ——
+    # 操作者看不出是哪个字段错了。校验必须在下发到节点之前完成:
+    # 先建号再失败会留下一个节点上有、名册里没有的幽灵账号。
+    if body.get("max_ips") not in (None, ""):
+        try:
+            meta["max_ips"] = max(0, int(body["max_ips"]))
+        except (TypeError, ValueError):
+            raise ValueError(f"max_ips 必须是非负整数,收到 {body['max_ips']!r}")
+    else:
+        meta["max_ips"] = 2 if meta["kind"] == "device" else 0
     ok, expected = _sync_user_to_nodes(uid, "add", meta)
     if ok != expected:
         _sync_user_to_nodes(uid, "del")

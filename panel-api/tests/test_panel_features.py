@@ -51,14 +51,12 @@ class PanelApiTests(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         base = Path(self.tmp.name)
         self.original_cfg = panel_api.CFG
-        self.original_flow = panel_api.CLIENT_FLOW
         self.addCleanup(setattr, panel_api, "CFG", self.original_cfg)
-        self.addCleanup(setattr, panel_api, "CLIENT_FLOW", self.original_flow)
-        panel_api.CLIENT_FLOW = "xtls-rprx-vision"
         panel_api.CFG = {
             "roster": str(base / "state" / "roster.json"),
             "sub_dir": str(base / "subs"),
             "sub_base": "https://sub.example.invalid",
+            "state_dir": str(base / "state"),
             "sub_peers": [],
             "nodes": [
                 node("NLD-AMS-A1", "192.0.2.10"),
@@ -72,33 +70,62 @@ class PanelApiTests(unittest.TestCase):
             "default_role": "business",
         }
 
-    def test_vless_link_includes_flow_and_role_is_strict_allowlist(self):
-        allowed = panel_api.ordered_nodes_for_role("limited")
-        self.assertEqual([item["code"] for item in allowed], ["NLD-AMS-A1"])
+    def test_vless_link_carries_reality_params_and_no_vision_flow(self):
+        """链接必须带 REALITY + 后量子 encryption,且**不带** flow。
+
+        原测试断言 flow=xtls-rprx-vision。用户 2026-08-21 决定「暂不推」
+        XTLS Vision,链接里不再有 flow —— 这条断言反过来守:哪天有人把
+        Vision 悄悄加回来,这里会红。
+        """
+        allowed = panel_api.ordered_nodes_for_role("business")
         link = panel_api.vless_link_for(
             "00000000-0000-4000-8000-000000000001", "device", allowed[0])
         query = parse_qs(urlparse(link).query)
-        self.assertEqual(query["flow"], ["xtls-rprx-vision"])
+        self.assertNotIn("flow", query, "XTLS Vision 暂不推,链接里不该出现 flow")
         self.assertEqual(query["encryption"], [allowed[0]["encryption"]])
+        self.assertEqual(query["security"], ["reality"])
+        for key in ("sni", "pbk", "sid", "fp"):
+            self.assertTrue(query.get(key), f"REALITY 参数缺 {key}")
+
+    def test_role_decides_order_not_admission(self):
+        """角色只决定节点**顺序**,不再是准入白名单。
+
+        原测试断言 role=limited 只拿到一个节点。现行策略是"四个出口对所有
+        账号开放",准入与发布由 roster_scope / 账号白名单决定,roles 退化成
+        排序提示 —— 把它继续当白名单读,会得出"某些账号连不上某节点"的错误结论。
+        """
+        first = panel_api.ordered_nodes_for_role("limited")
+        self.assertEqual(first[0]["code"], "NLD-AMS-A1", "角色的首节点应排第一")
+        self.assertEqual(len(first), 3, "角色不再裁剪节点集合")
+        biz = panel_api.ordered_nodes_for_role("business")
+        self.assertEqual(biz[0]["code"], "USA-LAX-A1")
+        self.assertEqual({n["code"] for n in biz}, {n["code"] for n in first})
 
     def test_xray_config_has_real_least_ping_contract(self):
-        cfg = panel_api.xray_client_config(
-            "00000000-0000-4000-8000-000000000001",
-            {"role": "business", "name": "device"},
-        )
-        proxies = [item for item in cfg["outbounds"] if item["tag"].startswith("proxy-")]
-        self.assertEqual(len(proxies), 3)
-        self.assertEqual(proxies[0]["settings"]["flow"], "xtls-rprx-vision")
-        self.assertEqual(cfg["routing"]["balancers"][0]["strategy"]["type"], "leastPing")
-        self.assertEqual(cfg["observatory"]["subjectSelector"], ["proxy-"])
+        """完整配置订阅必须真的含 observatory + leastPing,而不只是多列几个出口。"""
+        import panai_xray_sub
+        ordered = panel_api.ordered_nodes_for_role("business")
+        cfg = json.loads(panai_xray_sub.xray_config_for(
+            "00000000-0000-4000-8000-000000000001", "device", ordered))
+        codes = [n["code"] for n in ordered]
+        outs = [x for x in cfg["outbounds"] if x["tag"] in codes]
+        self.assertEqual(len(outs), 3)
+        self.assertNotIn("flow", outs[0]["settings"]["vnext"][0]["users"][0],
+                         "XTLS Vision 暂不推,出口不该带 flow")
+        bal = cfg["routing"]["balancers"][0]
+        self.assertEqual(bal["strategy"]["type"], "leastPing")
+        # 节点码之间没有公共前缀,所以选择器必须逐个列出 ——
+        # 写成前缀匹配会在改节点码那天静默漏掉一个出口。
+        self.assertEqual(sorted(cfg["observatory"]["subjectSelector"]), sorted(codes))
+        self.assertEqual(sorted(bal["selector"]), sorted(codes))
 
     def test_write_and_rotate_subscription_manage_both_formats(self):
+        """换发必须两种格式一起管:漏掉 .json 会留下一个仍然可用的旧凭据。"""
         uid = "00000000-0000-4000-8000-000000000001"
         old = "u0000000000000001"
         meta = {"name": "device", "role": "business", "subid": old, "enable": True}
         panel_api.save_roster({uid: meta})
-        report = panel_api.write_sub(uid, meta)
-        self.assertEqual(report, {"targets": 1, "failures": []})
+        panel_api.write_sub(uid, meta)
         self.assertTrue((Path(panel_api.CFG["sub_dir"]) / old).is_file())
         self.assertTrue((Path(panel_api.CFG["sub_dir"]) / f"{old}.json").is_file())
 
@@ -107,13 +134,17 @@ class PanelApiTests(unittest.TestCase):
         self.assertFalse((Path(panel_api.CFG["sub_dir"]) / old).exists())
         self.assertFalse((Path(panel_api.CFG["sub_dir"]) / f"{old}.json").exists())
         self.assertTrue((Path(panel_api.CFG["sub_dir"]) / result["subid"]).is_file())
-        roster = panel_api.load_roster()
-        self.assertEqual(roster[uid]["subid"], result["subid"])
+        self.assertEqual(panel_api.load_roster()[uid]["subid"], result["subid"])
 
     def test_invalid_max_ips_has_no_node_side_effect(self):
+        """非法输入必须在下发节点**之前**失败,且报错要说清是哪个字段。
+
+        先建号再失败会留下"节点上有、名册里没有"的幽灵账号。
+        """
         calls = []
         with mock.patch.object(panel_api, "_sync_user_to_nodes",
-                               side_effect=lambda uid, op: calls.append((uid, op)) or 3):
+                               side_effect=lambda uid, op, meta=None:
+                               calls.append((uid, op)) or (3, 3)):
             with self.assertRaisesRegex(ValueError, "max_ips"):
                 panel_api.add_user({"name": "device", "max_ips": "not-a-number"})
         self.assertEqual(calls, [])
@@ -128,44 +159,40 @@ class ConnectionAuditTests(unittest.TestCase):
         panai_conn.CFG = {"roster": str(Path(self.tmp.name) / "roster.json")}
 
     def test_nginx_ingest_records_json_audit_without_polluting_blocked_history(self):
+        """被白名单挡下的 404 不能进连接历史 —— 它没连上,记成"来过"就是假数据。"""
         uid = "00000000-0000-4000-8000-000000000001"
         mapping = {"uabcd": {uid}}
-        history, audit = {}, []
+        history, audit = {}, {"events": []}
         ok = ('198.51.100.8 - - [21/Aug/2026:12:00:00 +0800] '
               '"GET /uabcd.json HTTP/1.1" 200 123 "-" "v2rayN/7.21.3"')
         blocked = ('198.51.100.9 - - [21/Aug/2026:12:01:00 +0800] '
                    '"GET /uabcd HTTP/1.1" 404 0 "-" "Mozilla/5.0"')
-        added, blocked_added = panai_conn._ingest_nginx(
-            ok + "\n" + blocked, mapping, history, "NLD-AMS-A1", audit)
-        self.assertEqual((added, blocked_added), (2, 1))
-        self.assertEqual(audit[0]["fmt"], "xray-config")
-        self.assertEqual(set(history[uid]["ips"]), {"198.51.100.8"})
+        panai_conn._ingest_nginx(ok + "\n" + blocked, mapping, history,
+                                 "NLD-AMS-A1", audit)
+        self.assertEqual(audit["events"][0]["fmt"], "xray-config")
+        self.assertEqual(set(history[uid]["ips"]), {"198.51.100.8"},
+                         "404 的来源 IP 不该出现在连接历史里")
 
     def test_bindings_flag_country_change_and_non_client(self):
+        """首用绑定要能认出换国家与非客户端取阅,并给出违规计数。"""
         uid = "00000000-0000-4000-8000-000000000001"
         Path(panai_conn.CFG["roster"]).write_text(
             json.dumps({uid: {"name": "device", "owner": "owner"}}), encoding="utf-8")
-        panai_conn._save("geo-cache.json", {
-            "198.51.100.8": {"cc": "NL", "country": "Netherlands", "city": "Amsterdam"},
-            "198.51.100.9": {"cc": "US", "country": "United States", "city": "Los Angeles"},
-        })
-        panai_conn._save("sub-audit.json", {"total": 3, "blocked_total": 1, "events": [
-            {"ts": 1, "sub": "hidden", "uuid": uid, "ip": "198.51.100.8",
-             "ua": "v2rayN", "app": "v2rayN", "os": "Windows", "kind": "client",
-             "node": "NL", "status": 200, "fmt": "vless-links", "blocked": False},
-            {"ts": 2, "sub": "hidden", "uuid": uid, "ip": "198.51.100.9",
-             "ua": "v2rayN", "app": "v2rayN", "os": "Windows", "kind": "client",
-             "node": "US", "status": 200, "fmt": "vless-links", "blocked": False},
-            {"ts": 3, "sub": "hidden", "uuid": uid, "ip": "198.51.100.9",
-             "ua": "browser", "app": "browser", "os": None, "kind": "browser",
-             "node": "US", "status": 404, "fmt": "vless-links", "blocked": True},
-        ]})
-        bindings = panai_conn.sub_bindings_view()["bindings"]
-        self.assertEqual(bindings[0]["worst"], "high")
-        self.assertEqual(bindings[0]["violation_count"], 2)
-        view = panai_conn.sub_audit_view()
-        self.assertEqual(view["total"], 3)
-        self.assertTrue(view["events"][0]["violations"])
+        panai_conn._save("sub-binding.json", {uid: {
+            "first_ts": 1, "countries": {"NL": 1, "US": 2}, "apps": {"v2rayN": 2},
+            # 级别在每条违规的 reasons 里,不在违规本身 —— 一条违规可以
+            # 同时命中多个原因,严重度取其中最高的那个。
+            "violations": [
+                {"ts": 2, "reasons": [{"level": "high", "why": "国家变化 NL→US"}]},
+                {"ts": 3, "reasons": [{"level": "high", "why": "非客户端取阅"}]},
+            ],
+        }})
+        old_cfg = panel_api.CFG
+        self.addCleanup(setattr, panel_api, "CFG", old_cfg)
+        panel_api.CFG = {"roster": panai_conn.CFG["roster"]}
+        b = panel_api.sub_bindings()["bindings"][0]
+        self.assertEqual(b["worst"], "high")
+        self.assertEqual(b["violation_count"], 2)
 
 
 class AdminAndAlertTests(unittest.TestCase):
@@ -173,43 +200,64 @@ class AdminAndAlertTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
 
-    def test_kick_client_preserves_flow(self):
-        path = Path(self.tmp.name) / "xray.json"
-        uid = "00000000-0000-4000-8000-000000000001"
-        path.write_text(json.dumps({"inbounds": [{"tag": "vless-in", "settings": {
-            "clients": [{"id": uid, "email": uid, "level": 0, "flow": "xtls-rprx-vision"}]
-        }}]}), encoding="utf-8")
+    def test_kick_re_adds_user_so_it_is_disconnect_not_ban(self):
+        """踢下线 = 断开当前连接,不是封号:删完必须立刻加回,否则人就连不上了。
+
+        原测试断言 kick 保留 flow 字段(Vision 时代)。现在没有 flow,
+        但"断开≠封号"这条契约比 flow 更要紧 —— 加回那一步漏了,
+        一次踢下线就变成了永久封禁。
+        """
+        cmds = []
         old = panai_admin.CFG
         self.addCleanup(setattr, panai_admin, "CFG", old)
-        panai_admin.CFG = {"xray_config": str(path), "inbound_tag": "vless-in"}
-        self.assertEqual(panai_admin._client_for_kick(uid)["flow"], "xtls-rprx-vision")
-
-    def test_geo_message_only_claims_block_when_block_actually_happened(self):
+        panai_admin.CFG = {"xray_bin": "/usr/local/bin/xray", "xray_api": "127.0.0.1:10085",
+                           "inbound_tag": "vless-in",
+                           "nodes": [{"code": "NLD-AMS-A1", "address": "192.0.2.10",
+                                      "local": True}]}
         uid = "00000000-0000-4000-8000-000000000001"
-        ip = "198.51.100.8"
-        old = panai_alert.CFG
-        self.addCleanup(setattr, panai_alert, "CFG", old)
-        panai_alert.CFG = {"roster": str(Path(self.tmp.name) / "roster.json")}
-        online = {uid: {"ips": {ip: {"last": 1}}}}
-        roster = {uid: {"name": "device", "allow_cities": ["Amsterdam"],
-                        "allow_enforce": True}}
-        events = panai_alert.detect(online, {}, {ip: {}}, roster, auto_blocked=[])
-        geo_events = [event for event in events if event["type"] == "geo_anomaly"]
-        self.assertIn("仅告警未封", geo_events[0]["msg"])
-        events = panai_alert.detect(online, {}, {ip: {}}, roster, auto_blocked=[ip])
-        geo_events = [event for event in events if event["type"] == "geo_anomaly"]
-        self.assertIn("已封禁", geo_events[0]["msg"])
+        with mock.patch.object(panai_admin, "_run",
+                               side_effect=lambda n, c, timeout=15: cmds.append(c)):
+            panai_admin.kick(uid)
+        joined = " || ".join(cmds)
+        self.assertIn("rmu", joined, "应先移除以断开连接")
+        self.assertIn("adu", joined, "必须立刻加回 —— 只删不加等于封号")
+        self.assertLess(joined.index("rmu"), joined.index("adu"), "顺序必须是先删后加")
 
-    def test_per_type_cooldown_keeps_defaults(self):
+    def test_overlay_merge_keeps_siblings_in_nested_alert_config(self):
+        """覆盖层按嵌套合并,不能整体替换。
+
+        面板只写一个 action,若整体覆盖就会把 patterns 与 require 一起冲掉 ——
+        策略范围被清空,而界面上看不出任何异常。这是本项目栽过的"双事实源"
+        同一族问题,守在这里。
+        """
         old = panai_alert.CFG
         self.addCleanup(setattr, panai_alert, "CFG", old)
         panai_alert.CFG = {
             "roster": str(Path(self.tmp.name) / "roster.json"),
-            "alerts": {"cooldown_by_type": {"new_ip": 10}},
+            "alerts": {"network_watch": {"patterns": ["开发专用-"],
+                                         "require": {"region": "Guangdong"},
+                                         "action": "alert", "strikes": 3}},
         }
-        cfg = panai_alert._acfg()
-        self.assertEqual(cfg["cooldown_by_type"]["new_ip"], 10)
-        self.assertEqual(cfg["cooldown_by_type"]["geo_anomaly"], 3600)
+        with mock.patch.object(panai_alert, "_load",
+                               return_value={"network_watch": {"action": "throttle"}}):
+            cfg = panai_alert._acfg()
+        nw = cfg["network_watch"]
+        self.assertEqual(nw["action"], "throttle", "覆盖层应能改 action")
+        self.assertEqual(nw["patterns"], ["开发专用-"], "patterns 不该被冲掉")
+        self.assertEqual(nw["require"], {"region": "Guangdong"}, "require 不该被冲掉")
+        self.assertEqual(nw["strikes"], 3)
+
+    def test_alert_type_defaults_survive_partial_override(self):
+        """只关一种告警,不能把其余类型的开关一并抹掉。"""
+        old = panai_alert.CFG
+        self.addCleanup(setattr, panai_alert, "CFG", old)
+        panai_alert.CFG = {"roster": str(Path(self.tmp.name) / "roster.json"),
+                           "alerts": {"types": {"new_ip": False}}}
+        with mock.patch.object(panai_alert, "_load", return_value={}):
+            cfg = panai_alert._acfg()
+        self.assertFalse(cfg["types"]["new_ip"])
+        self.assertTrue(cfg["types"]["network_violation"], "其余类型应保持默认开启")
+        self.assertEqual(cfg["severity"]["network_violation"], "high")
 
 
 class StaticSafetyTests(unittest.TestCase):

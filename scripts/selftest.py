@@ -28,10 +28,12 @@
   M 性能预算        关键接口的耗时上限(冷启动 / 缓存命中)
   N 运维基线        日志轮转、日志体量、服务自愈、SSH 口令登录、NTP、磁盘水位
   O 备份可恢复性    真的解一次冷备包,验里面够不够重建面板(--quick 会跳过)
+  P 单元测试        本机跑 panel-api/tests —— 没人跑的测试会烂掉
 """
 import argparse
 import base64
 import json
+import pathlib
 import re
 import socket
 import subprocess
@@ -202,6 +204,20 @@ def main():
     only = {x.strip().upper() for x in a.only.split(",") if x.strip()}
     run = lambda L: (not only) or L in only
     t0 = time.time()
+    if run("P"):
+        print("\nP 单元测试")
+        # 这套测试曾经 9/10 失败长达数周,因为**没有任何东西会去跑它**。
+        # 一个跑不起来的测试套件在验收里看起来像覆盖率,比没有更糟。
+        # 接进自检之后,它要么是绿的,要么会当场把自己暴露出来。
+        r = subprocess.run(
+            [sys.executable, "-m", "pytest", "-q", "panel-api/tests"],
+            cwd=str(pathlib.Path(__file__).resolve().parent.parent),
+            capture_output=True, text=True, timeout=300)
+        line = [x for x in (r.stdout or "").strip().splitlines() if "passed" in x
+                or "failed" in x or "error" in x]
+        chk("P", "panel-api 单元测试", r.returncode == 0,
+            (line[-1] if line else (r.stdout or r.stderr or "")[-80:]).strip())
+
     print("=" * 78)
 
     pdata = {}
