@@ -767,6 +767,10 @@ def online_map():
     except Exception:
         return {}
 
+# ---------------- 节点剩余流量(KiwiVM)+ 低流量告警 ----------------
+_TRAFFIC_CACHE = {"ts": 0.0, "data": []}
+
+
 def _vnstat_traffic(node):
     """无厂商 API 的节点:SSH 读 vnstat 当期用量(GB,rx+tx 合计)+ 基线补偿。"""
     conf = node.get("vnstat") or {}
