@@ -614,7 +614,13 @@ def main():
         print("\nN 运维基线")
         for code, ip, key, _ in NODES:
             r = ssh(ip, key,
+                    # 只看规则文件在不在,规则写坏了、logrotate.timer 停了都照样绿。
+                    # 改成让 logrotate 自己预演一遍:它说得出"要轮转/不必轮转"
+                    # 才算规则真的可用;再加上 timer 是否在跑。
                     'echo "rot=$([ -f /etc/logrotate.d/panai-xray ] && echo y || echo n)"; '
+                    'echo "rotok=$(logrotate -d /etc/logrotate.d/panai-xray 2>&1 '
+                    '| grep -cE \'log (needs rotating|does not need rotating)\')"; '
+                    'echo "rottimer=$(systemctl is-active logrotate.timer 2>/dev/null)"; '
                     'echo "logmb=$(( $(stat -c%s /var/log/xray/access.log 2>/dev/null || echo 0) / 1000000 ))"; '
                     'echo "nginx_restart=$(systemctl show -p Restart --value nginx 2>/dev/null)"; '
                     'echo "pwauth=$(sshd -T 2>/dev/null | grep -c \'^passwordauthentication yes\')"; '
@@ -623,6 +629,10 @@ def main():
             d = dict(l.split("=", 1) for l in (r.stdout or "").strip().splitlines() if "=" in l)
             chk("N", f"{code} 日志轮转已配置", d.get("rot") == "y",
                 "" if d.get("rot") == "y" else "无 logrotate 规则,日志会无界增长")
+            chk("N", f"{code} 轮转规则可被 logrotate 解析", int(d.get("rotok") or 0) > 0,
+                "预演无输出:规则语法或路径有问题" if not int(d.get("rotok") or 0) else "")
+            chk("N", f"{code} logrotate.timer 在跑", d.get("rottimer") == "active",
+                d.get("rottimer") or "取不到")
             # 轮转配置存在还不够,要看它真的在起作用
             chk("N", f"{code} 日志体量受控 <500MB", int(d.get("logmb") or 0) < 500,
                 f"{d.get('logmb','?')} MB")
