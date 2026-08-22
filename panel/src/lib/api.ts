@@ -197,6 +197,8 @@ export function useBulkRegister() {
 // 由后端跑 deploy-remote.py：KiwiVM 重装 → SSH 推 deploy-reality-node.sh → 抓 vless://）。
 // 注意：真正的 SSH 出站只能在后端执行；本仓只提供前端 + 契约，后端 handler 需在 9009 侧实现。
 export interface DeployRequest {
+  /** kiwivm=搬瓦工(有厂商 API,面板可触发重装) / kuroit=仅网页控制台(重装须人工) */
+  provider?: 'kiwivm' | 'kuroit';
   node_code: string;
   label: string;
   country: string;
@@ -204,6 +206,10 @@ export interface DeployRequest {
   port: number;
   veid: string;
   api_key: string;
+  /** 以下三项仅 kuroit 用:它没有 API,IP 与重装后的 root 密码只能由操作者提供 */
+  ip?: string;
+  ssh_port?: number;
+  root_password?: string;
   register?: boolean;
 }
 

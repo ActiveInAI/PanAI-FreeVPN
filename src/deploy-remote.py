@@ -191,7 +191,7 @@ def main() -> int:
     ap.add_argument("--node-code", default="", help="如 USA-LAX-A1（部署必填；--probe 不需要）")
     ap.add_argument("--label", default="", help="如 美国 洛杉矶")
     ap.add_argument("--country", default="", help="ISO-3166 alpha-2，如 US")
-    ap.add_argument("--sni", default="www.microsoft.com", help="Reality 伪装域名(443 可达)")
+    ap.add_argument("--sni", default="www.apple.com", help="Reality 伪装域名(443 可达)")
     ap.add_argument("--port", type=int, default=443)
     ap.add_argument("--socks", type=int, default=None, help="可选：本机专用 socks 入站端口")
     ap.add_argument("--http", type=int, default=None, help="可选：本机专用 http 入站端口")

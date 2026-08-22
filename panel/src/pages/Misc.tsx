@@ -2,7 +2,7 @@ import { useState } from 'react';
 import {
   Box, Card, CardContent, Typography, Stack, Chip, Grid, Avatar, Button, Alert,
   TextField, FormControlLabel, Checkbox, Divider, CircularProgress, Link,
-  ToggleButton, ToggleButtonGroup,
+  ToggleButton, ToggleButtonGroup, MenuItem,
 } from '@mui/material';
 import RouterRoundedIcon from '@mui/icons-material/RouterRounded';
 import ShieldRoundedIcon from '@mui/icons-material/ShieldRounded';
@@ -67,8 +67,8 @@ function AutoDeployCard() {
   const [jobId, setJobId] = useState<string | null>(null);
   const status = useDeployStatus(jobId);
   const [f, setF] = useState({
-    node_code: '', label: '', country: '', sni: 'www.microsoft.com', port: '443',
-    veid: '', api_key: '',
+    node_code: '', label: '', country: '', sni: 'www.apple.com', port: '443',
+    veid: '', api_key: '', provider: 'kiwivm', ip: '', ssh_port: '22', root_password: '',
   });
   const [confirmed, setConfirmed] = useState(false);
   const [register, setRegister] = useState(true);
@@ -78,7 +78,13 @@ function AutoDeployCard() {
   const phase = status.data?.status; // queued | running | done | undefined
   const busy = start.isPending || (!!jobId && phase !== 'done');
   const codeOk = NODE_CODE_RE.test(f.node_code.toUpperCase());
-  const canSubmit = confirmed && codeOk && f.veid.trim() && f.api_key.trim() && !busy;
+  // Kuroit 没有 API,重装由操作者在网页控制台自己完成,面板只接管 SSH 部署那一半,
+  // 所以它要的是 IP 与重装后的 root 密码,而不是 VEID / API key。
+  const isKuroit = f.provider === 'kuroit';
+  const credsOk = isKuroit
+    ? !!f.ip.trim() && !!f.root_password.trim()
+    : !!f.veid.trim() && !!f.api_key.trim();
+  const canSubmit = confirmed && codeOk && credsOk && !busy;
 
   const onSubmit = () => {
     start.mutate(
@@ -86,10 +92,14 @@ function AutoDeployCard() {
         node_code: f.node_code.toUpperCase(),
         label: f.label,
         country: f.country,
-        sni: f.sni || 'www.microsoft.com',
+        sni: f.sni || 'www.apple.com',
         port: Number(f.port) || 443,
+        provider: f.provider as 'kiwivm' | 'kuroit',
         veid: f.veid.trim(),
         api_key: f.api_key.trim(),
+        ip: f.ip.trim(),
+        ssh_port: Number(f.ssh_port) || 22,
+        root_password: f.root_password,
         register,
       },
       { onSuccess: (job) => setJobId(job.job_id) },
@@ -99,17 +109,28 @@ function AutoDeployCard() {
   return (
     <Card sx={{ mb: 2 }}>
       <CardContent>
-        <Typography variant="h6" sx={{ mb: 0.5 }}>自动部署新节点（搬瓦工 API）</Typography>
+        <Typography variant="h6" sx={{ mb: 0.5 }}>自动部署新节点</Typography>
         <Typography variant="body2" color="text.secondary" sx={{ mb: 1.5 }}>
-          KiwiVM 不支持 API 开机，只接管「重装 → 部署」。买机器请走返佣链接，回填 VEID / API key 后一键部署。
+          {isKuroit
+            ? 'Kuroit 没有任何 API。请先在其网页控制台把系统重装为 Debian 12，记下重装后的 root 密码，再填入下方 —— 面板只接管 SSH 部署这一半。'
+            : 'KiwiVM 不支持 API 开机，只接管「重装 → 部署」。买机器请走返佣链接，回填 VEID / API key 后一键部署。'}
         </Typography>
 
-        <Button
-          variant="outlined" startIcon={<ShoppingCartRoundedIcon />}
-          href={BANDWAGON_AFFILIATE_URL} target="_blank" rel="noopener" sx={{ mb: 2 }}
-        >
-          ① 购买搬瓦工 VPS（返佣链接）
-        </Button>
+        <Stack direction="row" spacing={1} sx={{ mb: 2, alignItems: 'center' }}>
+          <TextField select size="small" label="供应商" sx={{ minWidth: 210 }}
+            value={f.provider} onChange={set('provider')}>
+            <MenuItem value="kiwivm">搬瓦工 KiwiVM · 有厂商 API</MenuItem>
+            <MenuItem value="kuroit">Kuroit · 仅网页控制台</MenuItem>
+          </TextField>
+          {!isKuroit && (
+            <Button
+              variant="outlined" startIcon={<ShoppingCartRoundedIcon />}
+              href={BANDWAGON_AFFILIATE_URL} target="_blank" rel="noopener"
+            >
+              ① 购买搬瓦工 VPS（返佣链接）
+            </Button>
+          )}
+        </Stack>
 
         <Grid container spacing={1.5}>
           <Grid size={{ xs: 12, sm: 4 }}>
@@ -133,18 +154,42 @@ function AutoDeployCard() {
           <Grid size={{ xs: 6, sm: 2 }}>
             <TextField fullWidth size="small" label="端口" value={f.port} onChange={set('port')} helperText=" " />
           </Grid>
-          <Grid size={{ xs: 6, sm: 3 }}>
-            <TextField fullWidth size="small" label="③ KiwiVM VEID"
-              value={f.veid} onChange={set('veid')} helperText=" " />
-          </Grid>
-          <Grid size={{ xs: 6, sm: 3 }}>
-            <TextField fullWidth size="small" type="password" label="③ KiwiVM API key"
-              value={f.api_key} onChange={set('api_key')} helperText=" " />
-          </Grid>
+          {isKuroit ? (
+            <>
+              <Grid size={{ xs: 6, sm: 3 }}>
+                <TextField fullWidth size="small" label="③ 服务器 IP" placeholder="203.0.113.10"
+                  value={f.ip} onChange={set('ip')} helperText=" " />
+              </Grid>
+              <Grid size={{ xs: 3, sm: 1 }}>
+                <TextField fullWidth size="small" label="SSH 端口"
+                  value={f.ssh_port} onChange={set('ssh_port')} helperText=" " />
+              </Grid>
+              <Grid size={{ xs: 3, sm: 2 }}>
+                <TextField fullWidth size="small" type="password" label="重装后 root 密码"
+                  value={f.root_password} onChange={set('root_password')} helperText=" " />
+              </Grid>
+            </>
+          ) : (
+            <>
+              <Grid size={{ xs: 6, sm: 3 }}>
+                <TextField fullWidth size="small" label="③ KiwiVM VEID"
+                  value={f.veid} onChange={set('veid')} helperText=" " />
+              </Grid>
+              <Grid size={{ xs: 6, sm: 3 }}>
+                <TextField fullWidth size="small" type="password" label="③ KiwiVM API key"
+                  value={f.api_key} onChange={set('api_key')} helperText=" " />
+              </Grid>
+            </>
+          )}
         </Grid>
 
-        <Alert severity="error" sx={{ mt: 1, mb: 1 }}>
-          <b>部署会重装该 VPS 系统，目标机器上的全部数据将被抹除！</b>请勿对承载生产流量的现有节点执行。
+        <Alert severity={isKuroit ? 'warning' : 'error'} sx={{ mt: 1, mb: 1 }}>
+          {isKuroit ? (
+            <><b>面板不会替你重装 Kuroit 机器</b>，重装请在其网页控制台自行完成。
+              这里只会 SSH 进去安装并覆盖 Xray 配置 —— 请勿对承载生产流量的现有节点执行。</>
+          ) : (
+            <><b>部署会重装该 VPS 系统，目标机器上的全部数据将被抹除！</b>请勿对承载生产流量的现有节点执行。</>
+          )}
         </Alert>
         <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1} sx={{ alignItems: { sm: 'center' } }}>
           <FormControlLabel

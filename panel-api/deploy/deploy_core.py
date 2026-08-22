@@ -61,13 +61,30 @@ def validate_req(req: dict) -> dict:
     code = str(req.get("node_code", "")).upper()
     if not NODE_CODE_RE.match(code):
         raise DeployError("节点代码格式应为 USA-LAX-A1")
+    provider = str(req.get("provider") or "kiwivm").strip().lower()
+    if provider not in ("kiwivm", "kuroit"):
+        raise DeployError(f"未知供应商 {provider!r}")
     veid = str(req.get("veid", "")).strip()
     api_key = str(req.get("api_key", "")).strip()
-    if not veid or not api_key:
-        raise DeployError("缺少 KiwiVM veid / api_key")
+    ip = str(req.get("ip", "")).strip()
+    ssh_port = str(req.get("ssh_port") or 22).strip()
+    root_password = str(req.get("root_password", "")).strip()
+    if provider == "kiwivm":
+        if not veid or not api_key:
+            raise DeployError("缺少 KiwiVM veid / api_key")
+    else:
+        # Kuroit 没有任何 API:重装必须操作者在网页控制台自己做完,
+        # 面板只接管"SSH 进去部署"那一半。缺 IP 或密码就没法继续,
+        # 与其部署到一半失败,不如在入队前就说清楚。
+        if not ip or not root_password:
+            raise DeployError(
+                "Kuroit 无 API:请先在其网页控制台把系统重装为 Debian 12,"
+                "再填入服务器 IP 与重装后的 root 密码")
     return {
-        "node_code": code, "veid": veid, "api_key": api_key,
-        "sni": str(req.get("sni") or "www.microsoft.com"),
+        "node_code": code, "provider": provider,
+        "veid": veid, "api_key": api_key,
+        "ip": ip, "ssh_port": ssh_port, "root_password": root_password,
+        "sni": str(req.get("sni") or "www.apple.com"),
         "port": str(req.get("port") or 443),
         "label": str(req.get("label") or ""),
         "country": str(req.get("country") or ""),
@@ -83,6 +100,7 @@ def deploy_kiwivm(req: dict, *, runner=None, timeout: int = 1800) -> dict:
     """
     v = validate_req(req)
     code, veid, api_key = v["node_code"], v["veid"], v["api_key"]
+    provider = v["provider"]
     sni, port, label, country, register = v["sni"], v["port"], v["label"], v["country"], v["register"]
 
     if not Path(DEPLOY_REMOTE_SCRIPT).is_file():
@@ -90,7 +108,7 @@ def deploy_kiwivm(req: dict, *, runner=None, timeout: int = 1800) -> dict:
 
     cmd = [
         DEPLOY_PYTHON, DEPLOY_REMOTE_SCRIPT,
-        "--provider", "kiwivm",
+        "--provider", provider,
         "--node-code", code,
         "--label", label,
         "--country", country,
@@ -100,8 +118,14 @@ def deploy_kiwivm(req: dict, *, runner=None, timeout: int = 1800) -> dict:
     if register:
         cmd.append("--register")
     env = dict(os.environ)
-    env["KIWIVM_VEID"] = veid
-    env["KIWIVM_API_KEY"] = api_key
+    # 凭据一律走环境变量,不进 argv —— ps 能看到命令行参数,看不到子进程环境。
+    if provider == "kiwivm":
+        env["KIWIVM_VEID"] = veid
+        env["KIWIVM_API_KEY"] = api_key
+    else:
+        env["KUROIT_IP"] = v["ip"]
+        env["KUROIT_SSH_PORT"] = v["ssh_port"]
+        env["KUROIT_ROOT_PASSWORD"] = v["root_password"]
 
     run = runner or _subprocess_runner
     try:
@@ -245,7 +269,7 @@ def _selftest() -> int:
 
     # —— 成功路径（桩 runner 模拟部署脚本输出含 vless://）——
     sample_out = ("[*] ...\nvless://uuid@1.2.3.4:443?type=tcp&security=reality&"
-                  "pbk=K&sid=S&sni=www.microsoft.com&fp=chrome#USA-LAX-A1\n部署完成。\n")
+                  "pbk=K&sid=S&sni=www.apple.com&fp=chrome#USA-LAX-A1\n部署完成。\n")
     seen = {}
 
     def ok_runner(cmd, env, timeout):

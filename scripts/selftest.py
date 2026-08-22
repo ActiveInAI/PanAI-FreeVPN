@@ -204,30 +204,6 @@ def main():
     only = {x.strip().upper() for x in a.only.split(",") if x.strip()}
     run = lambda L: (not only) or L in only
     t0 = time.time()
-    if run("P"):
-        print("\nP 单元测试")
-        # 这套测试曾经 9/10 失败长达数周,因为**没有任何东西会去跑它**。
-        # 一个跑不起来的测试套件在验收里看起来像覆盖率,比没有更糟。
-        # 接进自检之后,它要么是绿的,要么会当场把自己暴露出来。
-        r = subprocess.run(
-            [sys.executable, "-m", "pytest", "-q", "panel-api/tests"],
-            cwd=str(pathlib.Path(__file__).resolve().parent.parent),
-            capture_output=True, text=True, timeout=300)
-        line = [x for x in (r.stdout or "").strip().splitlines() if "passed" in x
-                or "failed" in x or "error" in x]
-        chk("P", "panel-api 单元测试", r.returncode == 0,
-            (line[-1] if line else (r.stdout or r.stderr or "")[-80:]).strip())
-
-        # 两份指南是叙述型文档,会脱节的只有几处事实(节点数、客户端内核下限)。
-        # 它们被 <span data-live="..."> 标记,gen-guides.py --check 比对生产实况。
-        # 顺带报告"未打标记的版本号" —— 新写进去的硬编码值会在这里露头。
-        r = subprocess.run(
-            [sys.executable, "scripts/gen-guides.py", "--check"],
-            cwd=str(pathlib.Path(__file__).resolve().parent.parent),
-            capture_output=True, text=True, timeout=200)
-        tail = [x for x in (r.stdout or "").strip().splitlines() if x.startswith("结论:")]
-        chk("P", "两份指南与生产一致", r.returncode == 0,
-            (tail[-1] if tail else (r.stdout or r.stderr or "")[-80:]).strip())
 
     print("=" * 78)
 
@@ -706,6 +682,12 @@ def main():
                     'echo "rotok=$(logrotate -d /etc/logrotate.d/panai-xray 2>&1 '
                     '| grep -cE \'log (needs rotating|does not need rotating)\')"; '
                     'echo "rottimer=$(systemctl is-active logrotate.timer 2>/dev/null)"; '
+                    # 「配置了」「规则能解析」「timer 在跑」三条都绿,日志仍可能一次都没轮转过 ——
+                    # 规则是今天才建的,今天 00:00 那次 logrotate 跑在它之前。
+                    # 体量检查也拦不住:468MB 照样 <500MB。所以直接问 logrotate 自己
+                    # 有没有处理过这个文件(status 里有记录 = 至少轮转过一轮)。
+                    'echo "rotdone=$(grep -c \'/var/log/xray/access.log\' '
+                    '/var/lib/logrotate/status 2>/dev/null || echo 0)"; '
                     'echo "logmb=$(( $(stat -c%s /var/log/xray/access.log 2>/dev/null || echo 0) / 1000000 ))"; '
                     'echo "nginx_restart=$(systemctl show -p Restart --value nginx 2>/dev/null)"; '
                     'echo "pwauth=$(sshd -T 2>/dev/null | grep -c \'^passwordauthentication yes\')"; '
@@ -718,6 +700,9 @@ def main():
                 "预演无输出:规则语法或路径有问题" if not int(d.get("rotok") or 0) else "")
             chk("N", f"{code} logrotate.timer 在跑", d.get("rottimer") == "active",
                 d.get("rottimer") or "取不到")
+            chk("N", f"{code} 轮转真的执行过", int(d.get("rotdone") or 0) > 0,
+                "logrotate 从未处理过该日志 —— 规则在、timer 在,但没轮过一次"
+                if not int(d.get("rotdone") or 0) else "")
             # 轮转配置存在还不够,要看它真的在起作用
             chk("N", f"{code} 日志体量受控 <500MB", int(d.get("logmb") or 0) < 500,
                 f"{d.get('logmb','?')} MB")
@@ -787,6 +772,31 @@ echo "UNIT $([ -f "$D/etc/systemd/system/panai-panel-api.service" ] && echo yes 
                 chk("O", "包内订阅文件齐全", live_total > 0 and sn >= live_total,
                     f"{sn} 个(在册 {live_total or '取不到'})")
                 chk("O", "包内 systemd 单元", d.get("UNIT") == ["yes"], "")
+
+    if run("P"):
+        print("\nP 单元测试")
+        # 这套测试曾经 9/10 失败长达数周,因为**没有任何东西会去跑它**。
+        # 一个跑不起来的测试套件在验收里看起来像覆盖率,比没有更糟。
+        # 接进自检之后,它要么是绿的,要么会当场把自己暴露出来。
+        r = subprocess.run(
+            [sys.executable, "-m", "pytest", "-q", "panel-api/tests"],
+            cwd=str(pathlib.Path(__file__).resolve().parent.parent),
+            capture_output=True, text=True, timeout=300)
+        line = [x for x in (r.stdout or "").strip().splitlines() if "passed" in x
+                or "failed" in x or "error" in x]
+        chk("P", "panel-api 单元测试", r.returncode == 0,
+            (line[-1] if line else (r.stdout or r.stderr or "")[-80:]).strip())
+
+        # 两份指南是叙述型文档,会脱节的只有几处事实(节点数、客户端内核下限)。
+        # 它们被 <span data-live="..."> 标记,gen-guides.py --check 比对生产实况。
+        # 顺带报告"未打标记的版本号" —— 新写进去的硬编码值会在这里露头。
+        r = subprocess.run(
+            [sys.executable, "scripts/gen-guides.py", "--check"],
+            cwd=str(pathlib.Path(__file__).resolve().parent.parent),
+            capture_output=True, text=True, timeout=200)
+        tail = [x for x in (r.stdout or "").strip().splitlines() if x.startswith("结论:")]
+        chk("P", "两份指南与生产一致", r.returncode == 0,
+            (tail[-1] if tail else (r.stdout or r.stderr or "")[-80:]).strip())
 
     print("=" * 78)
     dt = time.time() - t0

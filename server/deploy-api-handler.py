@@ -66,7 +66,7 @@ def validate_req(req: dict) -> dict:
         raise DeployError("缺少 KiwiVM veid / api_key")
     return {
         "node_code": code, "veid": veid, "api_key": api_key,
-        "sni": str(req.get("sni") or "www.microsoft.com"),
+        "sni": str(req.get("sni") or "www.apple.com"),
         "port": str(req.get("port") or 443),
         "label": str(req.get("label") or ""),
         "country": str(req.get("country") or ""),
@@ -244,7 +244,7 @@ def _selftest() -> int:
 
     # —— 成功路径（桩 runner 模拟部署脚本输出含 vless://）——
     sample_out = ("[*] ...\nvless://uuid@1.2.3.4:443?type=tcp&security=reality&"
-                  "pbk=K&sid=S&sni=www.microsoft.com&fp=chrome#USA-LAX-A1\n部署完成。\n")
+                  "pbk=K&sid=S&sni=www.apple.com&fp=chrome#USA-LAX-A1\n部署完成。\n")
     seen = {}
 
     def ok_runner(cmd, env, timeout):
