@@ -218,6 +218,17 @@ def main():
         chk("P", "panel-api 单元测试", r.returncode == 0,
             (line[-1] if line else (r.stdout or r.stderr or "")[-80:]).strip())
 
+        # 两份指南是叙述型文档,会脱节的只有几处事实(节点数、客户端内核下限)。
+        # 它们被 <span data-live="..."> 标记,gen-guides.py --check 比对生产实况。
+        # 顺带报告"未打标记的版本号" —— 新写进去的硬编码值会在这里露头。
+        r = subprocess.run(
+            [sys.executable, "scripts/gen-guides.py", "--check"],
+            cwd=str(pathlib.Path(__file__).resolve().parent.parent),
+            capture_output=True, text=True, timeout=200)
+        tail = [x for x in (r.stdout or "").strip().splitlines() if x.startswith("结论:")]
+        chk("P", "两份指南与生产一致", r.returncode == 0,
+            (tail[-1] if tail else (r.stdout or r.stderr or "")[-80:]).strip())
+
     print("=" * 78)
 
     pdata = {}

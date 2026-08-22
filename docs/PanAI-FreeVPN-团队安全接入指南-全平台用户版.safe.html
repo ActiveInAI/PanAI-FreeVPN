@@ -186,7 +186,7 @@ td.okc{color:var(--signal)} td.warnc{color:var(--warn)} td.noc{color:var(--dange
       <tr><td>Windows 10/11 x64/ARM64</td><td>v2rayN(首选) / v2rayTun(备选)</td><td>Xray CLI + 系统代理</td><td>优先用 v2rayN「订阅设置」粘贴成员订阅链接并更新订阅；不要把订阅 URL 当作单节点二维码扫码。</td></tr>
       <tr><td>macOS Apple Silicon / Intel</td><td>v2rayN(首选) / v2rayTun(备选)</td><td>Xray CLI + launchd</td><td>若导入后缺字段，改用剪贴板导入，不用扫码。</td></tr>
       <tr><td>Linux Desktop</td><td>v2rayN(首选) / v2rayTun(备选)</td><td>Xray CLI + systemd</td><td>桌面用户优先 GUI；服务器用户用 CLI。</td></tr>
-      <tr><td>Linux Server / DGX / ARM64</td><td>Xray-core v26.3.27 + systemd</td><td>Docker sidecar</td><td>只监听本机 <code>127.0.0.1</code> 的 SOCKS/HTTP 端口。</td></tr>
+      <tr><td>Linux Server / DGX / ARM64</td><td>Xray-core v<span data-live="kernel_min">26.3.27</span> + systemd</td><td>Docker sidecar</td><td>只监听本机 <code>127.0.0.1</code> 的 SOCKS/HTTP 端口。</td></tr>
       <tr><td>WSL2</td><td>使用 Windows 主机代理</td><td>WSL 内部 Xray CLI</td><td>优先走 Windows 代理，少维护一套服务。</td></tr>
       <tr><td>Android</td><td>v2rayNG(首选) / v2rayTun(备选)</td><td>NekoBox Android</td><td>只从官方发布页或应用商店下载；导入后打开 VPN 模式。</td></tr>
       <tr><td>鸿蒙 HarmonyOS 4 及更早</td><td>v2rayNG(首选,依次试 arm64-v8a / universal / armeabi-v7a)</td><td>NekoBox Android</td><td>与 Android 相同；华为无 GMS 不影响 Reality 客户端。</td></tr>
@@ -208,8 +208,8 @@ td.okc{color:var(--signal)} td.warnc{color:var(--warn)} td.noc{color:var(--dange
       <tr><td>Android</td><td>v2rayNG 2.1.7</td><td><a href="https://github.com/2dust/v2rayNG/releases/tag/2.1.7" target="_blank">2dust/v2rayNG</a></td><td class="m">v2rayNG_2.1.7_arm64-v8a.apk</td></tr>
       <tr><td>Android 通用包</td><td>v2rayNG 2.1.7</td><td><a href="https://github.com/2dust/v2rayNG/releases/tag/2.1.7" target="_blank">2dust/v2rayNG</a></td><td class="m">v2rayNG_2.1.7_universal.apk</td></tr>
       <tr><td>iOS / iPadOS</td><td>v2rayTun</td><td><a href="https://v2raytun.com/" target="_blank">v2rayTun 官方站</a></td><td>按官网跳转 App Store</td></tr>
-      <tr><td>Linux x86_64</td><td>Xray-core v26.3.27</td><td><a href="https://github.com/XTLS/Xray-core/releases/tag/v26.3.27" target="_blank">XTLS/Xray-core</a></td><td class="m">Xray-linux-64.zip</td></tr>
-      <tr><td>Linux ARM64</td><td>Xray-core v26.3.27</td><td><a href="https://github.com/XTLS/Xray-core/releases/tag/v26.3.27" target="_blank">XTLS/Xray-core</a></td><td class="m">Xray-linux-arm64-v8a.zip</td></tr>
+      <tr><td>Linux x86_64</td><td>Xray-core v<span data-live="kernel_min">26.3.27</span></td><td><a href="https://github.com/XTLS/Xray-core/releases/tag/v<span data-live="kernel_min">26.3.27</span>" target="_blank">XTLS/Xray-core</a></td><td class="m">Xray-linux-64.zip</td></tr>
+      <tr><td>Linux ARM64</td><td>Xray-core v<span data-live="kernel_min">26.3.27</span></td><td><a href="https://github.com/XTLS/Xray-core/releases/tag/v<span data-live="kernel_min">26.3.27</span>" target="_blank">XTLS/Xray-core</a></td><td class="m">Xray-linux-arm64-v8a.zip</td></tr>
     </tbody>
   </table>
   <div class="info"><div class="box-title">剪贴板优先</div><p>Windows 不建议用 V2RayTUN 扫成员二维码；该二维码是订阅 URL，不是单条节点配置。请复制订阅链接到 v2rayN 的订阅设置里更新订阅。跨平台导入时，剪贴板导入比扫码更可靠，二维码有时会丢 query 参数，导致 Reality、Flow、加密字段缺失。</p></div>
