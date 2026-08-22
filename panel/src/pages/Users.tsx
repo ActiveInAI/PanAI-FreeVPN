@@ -5,6 +5,7 @@ import {
 } from '@mui/material';
 import { DataGrid, type GridColDef } from '@mui/x-data-grid';
 import PersonAddRoundedIcon from '@mui/icons-material/PersonAddRounded';
+import AssignmentIndRoundedIcon from '@mui/icons-material/AssignmentIndRounded';
 import DeleteRoundedIcon from '@mui/icons-material/DeleteRounded';
 import ContentCopyRoundedIcon from '@mui/icons-material/ContentCopyRounded';
 import QrCode2RoundedIcon from '@mui/icons-material/QrCode2Rounded';
@@ -14,6 +15,7 @@ import QRCode from 'qrcode';
 import {
   useUsers, useCreateUser, useDeleteUser, useUpdateUser, type ApiUser,
 } from '../lib/api';
+import BulkRegister from '../components/BulkRegister';
 
 export default function Users() {
   const { data, isLoading } = useUsers();
@@ -34,6 +36,7 @@ export default function Users() {
   }, [qrUser]);
 
   const [open, setOpen] = useState(false);
+  const [bulkOpen, setBulkOpen] = useState(false);
   const [form, setForm] = useState({ name: '', comment: '', role: 'business', usage_limit_GB: '', package_days: '' });
   const [toast, setToast] = useState<{ msg: string; sev: 'success' | 'error' } | null>(null);
 
@@ -154,10 +157,17 @@ export default function Users() {
     <Box>
       <Stack direction="row" sx={{ justifyContent: 'space-between', alignItems: 'center', mb: 2 }}>
         <Typography variant="h5">用户管理</Typography>
-        <Button variant="contained" startIcon={<PersonAddRoundedIcon />} onClick={() => setOpen(true)}>
-          新增用户
-        </Button>
+        <Stack direction="row" spacing={1}>
+          <Button variant="outlined" startIcon={<AssignmentIndRoundedIcon />}
+                  onClick={() => setBulkOpen(true)}>
+            批量登记归属
+          </Button>
+          <Button variant="contained" startIcon={<PersonAddRoundedIcon />} onClick={() => setOpen(true)}>
+            新增用户
+          </Button>
+        </Stack>
       </Stack>
+      <BulkRegister open={bulkOpen} onClose={() => setBulkOpen(false)} users={data ?? []} />
       <Card>
         <DataGrid
           rows={(data ?? []).map((u) => ({ id: u.uuid, ...u }))}

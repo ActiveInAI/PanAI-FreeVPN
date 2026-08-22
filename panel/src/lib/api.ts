@@ -171,6 +171,30 @@ export function useDeleteUser() {
   });
 }
 
+// ---- 批量登记归属人与设备 ----
+// 后端只写 owner / device 两个字段,名册里找不到的编号原样回报而不是静默跳过 ——
+// 粘进来的表格错一个编号是常事,悄悄跳过会让人以为全部成功。
+export interface BulkRow { name?: string; uuid?: string; owner?: string; device?: string }
+export interface BulkResult {
+  updated: string[];
+  not_found: string[];
+  total: number;
+  changed: number;
+}
+
+export function useBulkRegister() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async (rows: BulkRow[]) =>
+      (await client().post('/admin/bulk_register/', { rows }, { timeout: 60000 }))
+        .data as BulkResult,
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['users'] });
+      qc.invalidateQueries({ queryKey: ['connections'] });
+    },
+  });
+}
+
 // ---- 自动部署（远程开节点）----
 // 契约：前端把表单 POST 到同源 /deploy/kiwivm（面板反代到自研后端 9009，
 // 由后端跑 deploy-remote.py：KiwiVM 重装 → SSH 推 deploy-reality-node.sh → 抓 vless://）。

@@ -110,8 +110,33 @@ snapshot = {"_schema": 2, "nodes": snapshot_nodes,
             "node_codes": [node_code(node) for node in nodes]}
 is_month_start = time.strftime("%d") == "01"
 acted = []
+
+# 配额用尽的处置是**限速**,不是停用 —— 与到期处置一致(panai_expiry.py)。
+# 停用等于把人彻底挡在外面:同事连不上就没法办公,而超额只是该收敛用量。
+# 限速留了一条能干活的路。这一条曾经是"停用",今天 00:17 真的停掉过一个账号。
+try:
+    import panai_admin as _adm
+except Exception:                      # 取不到就不要退回停用 —— 那是更重的处置
+    _adm = None
+
+
+def quota_throttle(uid, meta, on, reason=""):
+    if DRY or _adm is None:
+        return False
+    try:
+        return _adm.set_account_throttle(uid, on, reason)
+    except Exception:
+        return False
+
+
 if is_month_start:
     for uid, meta in roster.items():
+        if meta.get("quota_throttled"):
+            meta["quota_throttled"] = False
+            quota_throttle(uid, meta, False)
+            acted.append("解除限速 " + str(meta.get("name")))
+        # 兼容改判据之前遗留的停用状态:月初一并恢复,否则这些账号会一直停着,
+        # 因为新逻辑不再设置 quota_disabled、也就不会有人来恢复它们。
         if meta.get("quota_disabled"):
             meta["enable"] = True
             meta["quota_disabled"] = False
@@ -123,12 +148,18 @@ for uid, meta in roster.items():
     used = round(monthly.get(uid, 0), 2)
     meta["current_usage_GB"] = used
     limit = meta.get("usage_limit_GB", 0)
-    if (limit and used > limit and meta.get("enable", True)
-            and not meta.get("quota_disabled") and not is_month_start):
-        meta["enable"] = False
-        meta["quota_disabled"] = True
-        node_op("del", uid, meta)
-        acted.append("%s 停用(本月%.2fGB>%dGB)" % (meta.get("name"), used, limit))
+    over = bool(limit) and used > limit
+    if over and not meta.get("quota_throttled") and not is_month_start:
+        meta["quota_throttled"] = True
+        quota_throttle(uid, meta, True,
+                       "本月用量 %.2fGB 超出 %dGB,已限速至 100KB/s" % (used, limit))
+        acted.append("%s 限速(本月%.2fGB>%dGB)" % (meta.get("name"), used, limit))
+    elif meta.get("quota_throttled") and not over:
+        # 用量被重算或额度上调后不再超额 —— 处置必须跟着撤销,
+        # 否则限速会一直挂到下个月初,没人知道为什么慢。
+        meta["quota_throttled"] = False
+        quota_throttle(uid, meta, False)
+        acted.append("解除限速 " + str(meta.get("name")))
 
 save("userstats-snapshot.json", snapshot)
 save("monthly-usage.json", monthly)
@@ -137,7 +168,7 @@ save("roster.json", roster)
 names = {uid: (meta.get("name") or uid[:8]) for uid, meta in roster.items()}
 online_ids = set().union(*(set(stats) for stats in current_by_node.values())) if current_by_node else set()
 state = "迁移四节点快照,本轮不计增量" if migrating else "按节点增量"
-print("[%s]%s 按uuid计费: 节点%d 在线uuid=%d (%s) | 停用/恢复%d" %
+print("[%s]%s 按uuid计费: 节点%d 在线uuid=%d (%s) | 限速/解除%d" %
       (time.strftime("%Y-%m-%d %H:%M"), " [DRY]" if DRY else "",
        len(current_by_node), len(online_ids), state, len(acted)))
 top = sorted(((names[uid], monthly.get(uid, 0), roster.get(uid, {}).get("usage_limit_GB", 0))

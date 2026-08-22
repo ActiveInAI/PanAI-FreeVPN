@@ -625,25 +625,34 @@ def collect_once():
                 vio = _AL.network_violations(online, geo, roster)
                 if vio:
                     _AL.dispatch(_AL.network_events(vio, roster, online))
-                    # 本轮仍在违规的限速对象;不在其中的说明已换回合规网络,
-                    # 要解除 —— 否则会变成"惩罚不结束"。
-                    live_thr = {v["ip"] for v in vio if v.get("throttle")}
-                    # 账号级限速(配额/到期)的 IP 会变,每轮按当前在线 IP 重算:
-                    # 换了网络就换了 IP,名单不跟着走等于限速自动失效。
-                    try:
-                        for uid, d in (_A.load_account_throttle() or {}).items():
-                            for ip in list((online.get(uid) or {}).get("ips") or {}):
-                                live_thr.add(ip)
-                                _A.set_throttle(ip, True, d.get("reason") or "账号限速",
-                                                d.get("nodes"))
-                    except Exception:
-                        pass
-                    try:
-                        for ip in list(_A.load_throttle()):
-                            if ip not in live_thr:
-                                _A.set_throttle(ip, False)
-                    except Exception:
-                        pass
+
+                # 下面这段**每轮都要跑**,不能挂在"本轮有入网违规"里面。
+                # 原先它整段写在 if vio: 内,后果是配额/到期限速只在恰好有人
+                # 违规入网的那一轮才落地 —— 而那两件事跟别人违不违规毫无关系。
+                # 绝大多数轮次没有违规,于是限速名单既不下发也不解除:
+                # 处置看起来改成了"限速",实际什么都没发生。
+                #
+                # 本轮仍应限速的 IP 全集;不在其中的说明理由已消失,要解除 ——
+                # 否则会变成"惩罚不结束"。
+                live_thr = {v["ip"] for v in (vio or []) if v.get("throttle")}
+                # 账号级限速(配额/到期)的 IP 会变,每轮按当前在线 IP 重算:
+                # 换了网络就换了 IP,名单不跟着走等于限速自动失效。
+                try:
+                    for uid, d in (_A.load_account_throttle() or {}).items():
+                        for ip in list((online.get(uid) or {}).get("ips") or {}):
+                            live_thr.add(ip)
+                            _A.set_throttle(ip, True, d.get("reason") or "账号限速",
+                                            d.get("nodes"))
+                except Exception:
+                    pass
+                try:
+                    for ip in list(_A.load_throttle()):
+                        if ip not in live_thr:
+                            _A.set_throttle(ip, False)
+                except Exception:
+                    pass
+
+                if vio:
                     for v in vio:
                         # 二次代理:封号。断开对它无效 —— 同一条链路下一秒就能连回来。
                         if v.get("disable"):

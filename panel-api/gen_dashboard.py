@@ -41,9 +41,15 @@ S={'total':len(r),
    'unlimited':sum(1 for m in r.values() if (m.get('usage_limit_GB',0) or 0)==0),
    'limited':sum(1 for m in r.values() if (m.get('usage_limit_GB',0) or 0)>0),
    'subs':len(set(m.get('subid') for m in r.values() if m.get('subid')))}
+_caps=[(m.get('usage_limit_GB',0) or 0) for m in r.values() if (m.get('usage_limit_GB',0) or 0)>0]
+CAP_TXT=('%dGB/月'%max(set(_caps),key=_caps.count)) if _caps else '—'
 usage=sorted([(m.get('name'),round(m.get('current_usage_GB',0) or 0,2),m.get('usage_limit_GB',0) or 0)
               for m in r.values() if (m.get('usage_limit_GB',0) or 0)>0],key=lambda x:-x[1])[:8]
 stopped=[(m.get('name'),round(m.get('current_usage_GB',0) or 0,2)) for m in r.values() if m.get('quota_disabled')]
+# 超额的处置已从停用改为限速。限速的账号仍然在线,看板原先完全看不见它们 ——
+# 一个人被降速却没有任何地方显示,只能靠他自己来报"网怎么这么慢"。
+throttled=[(m.get('name'),round(m.get('current_usage_GB',0) or 0,2))
+           for m in r.values() if m.get('quota_throttled')]
 def act(node):
     try:
         ip=node['address']
@@ -103,15 +109,15 @@ kpis=('<div class="kpis">'
  '<div class="kpi"><div class="v num" style="color:var(--good)">%s</div><div class="l">当前在线(实时会话)</div><div class="s" style="color:var(--good)">%s</div></div>'
  '<div class="kpi"><div class="v num">%d<span style="font-size:15px;color:var(--dim)"> / %d</span></div><div class="l">节点健康</div><div class="s" style="color:%s">%s</div></div>'
  '<div class="kpi"><div class="v num">%d</div><div class="l">有效订阅</div><div class="s">全部节点已对齐</div></div>'
- '<div class="kpi"><div class="v num">%d</div><div class="l">不限量号</div><div class="s">董事长/总经理/开发/全栈</div></div>'
- '<div class="kpi"><div class="v num">%d</div><div class="l">限量号 100GB/月</div><div class="s">全量名册节点</div></div></div>')%(
+ '<div class="kpi"><div class="v num">%d</div><div class="l">不限量号</div><div class="s">董事长/总经理/CTO/全栈/架构/管理/AI/服务器</div></div>'
+ '<div class="kpi"><div class="v num">%d</div><div class="l">限额号 %s</div><div class="s">超额限速 100KB/s,不停用</div></div></div>')%(
  S['total'],('%d'%S['live'] if S['live'] is not None else '—'),
  ('已启用 %d · %s'%(S['on'],'0 停用' if S['off']==0 else '%d 停用'%S['off'])),
  sum(1 for n in nodes if n[2]=='active'),
  len(nodes),
  'var(--good)' if all(n[2]=='active' for n in nodes) else 'var(--crit)',
  'xray 全 active' if all(n[2]=='active' for n in nodes) else '有节点异常',
- S['subs'],S['unlimited'],S['limited'])
+ S['subs'],S['unlimited'],S['limited'],CAP_TXT)
 
 nodes_html='<div class="nodes">'
 for role,ip,st in nodes:
@@ -125,7 +131,10 @@ prof_rows=''
 for p in PORD+['会议室','本机/管理']:
     d=profs.get(p)
     if not d: continue
-    tier='<span class="tier unl">不限量</span>' if d['limit']==0 else '<span class="tier lim">100GB/月</span>'
+    # 额度按各组真实值渲染。写死 100GB/月 会在策略改动后立刻变成假话 ——
+    # 现行是每账号 300GB(四节点 10+10+10+270 之和),而且超额是限速不是停用。
+    tier=('<span class="tier unl">不限量</span>' if d['limit']==0
+          else '<span class="tier lim">%dGB/月 · 超额限速</span>'%d['limit'])
     onc='on' if d['off']==0 else 'offc'
     _lv = ('%d'%d.get('live',0)) if S['live'] is not None else '—'
     prof_rows+='<tr><td>%s</td><td class="r num">%d</td><td class="r num" style="color:var(--good)">%s</td><td class="r %s num">%d</td><td>%s</td></tr>'%(e(p),d['total'],_lv,onc,d['on'],tier)
@@ -136,14 +145,20 @@ for nm,used,lim in usage:
     col='var(--good)' if pct<80 else ('var(--warn)' if pct<100 else 'var(--crit)')
     disp='&lt;0.1' if used<0.1 else ('%.1f'%used)
     urows+='<div class="urow"><span class="nm">%s</span><span class="bar"><i style="width:%d%%;background:%s"></i></span><span class="val">%s / %d GB</span></div>'%(e(nm),max(1,pct),col,disp,lim)
-if not usage: urows='<div style="color:var(--dim);font-size:13px;padding:10px 0">暂无限量号用量数据</div>'
+if not usage: urows='<div style="color:var(--dim);font-size:13px;padding:10px 0">暂无限额号用量数据</div>'
 
+thr_html=''
+if throttled:
+    thr_html=('<div class="hi"><div class="ic" style="background:var(--warn-soft)">↓</div>'
+              '<div><div class="tt">当前限速 %d 号</div><div class="ds">%s</div></div>'
+              '<span class="pill" style="background:var(--warn-soft);color:var(--warn)">超额限速 100KB/s</span></div>')%(
+        len(throttled),e('、'.join('%s(%.1fGB)'%(n,u) for n,u in throttled[:8])))
 stopped_html=''
 if stopped:
     stopped_html='<div class="hi"><div class="ic" style="background:var(--crit-soft)">⚠</div><div><div class="tt">当前停用 %d 号</div><div class="ds">%s</div></div><span class="pill" style="background:var(--crit-soft);color:var(--crit)">超限停用</span></div>'%(
         len(stopped),e('、'.join('%s(%.1fGB)'%(n,u) for n,u in stopped[:8])))
 else:
-    stopped_html='<div class="hi"><div class="ic" style="background:var(--good-soft)">✓</div><div><div class="tt">当前无停用 · 无异常</div><div class="ds">%d 账号全部启用,全部节点 xray 正常,订阅已对齐</div></div><span class="pill">正常</span></div>'%S['on']
+    stopped_html='<div class="hi"><div class="ic" style="background:var(--good-soft)">✓</div><div><div class="tt">当前无停用%s</div><div class="ds">%d 账号全部启用,全部节点 xray 正常,订阅已对齐</div></div><span class="pill">正常</span></div>'%(('' if throttled else ' · 无异常'),S['on'])
 
 cron_html=''
 for label,last in crons:
@@ -155,9 +170,9 @@ body=('<div class="wrap"><header class="top"><div class="brand"><span class="dot
  +'<h2 class="sec">节点健康</h2>'+nodes_html
  +'<div class="grid2"><div class="card"><h2 class="sec" style="margin-top:2px">谁在用 · 按职业</h2>'
  +'<table><thead><tr><th>职业分组</th><th class="r">账号</th><th class="r">在线</th><th class="r">启用</th><th>额度</th></tr></thead><tbody>'+prof_rows+'</tbody></table></div>'
- +'<div class="card"><h2 class="sec" style="margin-top:2px">本月用量 · 限量号</h2>'+urows
+ +'<div class="card"><h2 class="sec" style="margin-top:2px">本月用量 · 限额号(超额限速)</h2>'+urows
  +'<p style="font-size:12px;color:var(--dim);margin:8px 0 14px">用量按用户精确归属,已剔除运维测试连接流量。</p></div></div>'
- +'<h2 class="sec">系统自愈 · 异常</h2><div class="heal">'+stopped_html+cron_html+'</div>'
+ +'<h2 class="sec">系统自愈 · 异常</h2><div class="heal">'+stopped_html+thr_html+cron_html+'</div>'
  +'<footer><span>后量子加密 ML-KEM-768 · VLESS Reality</span><span>面板 :8443 · 数据每小时刷新</span></footer></div>')
 
 page='<!doctype html><html lang="zh"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Arch-GPT VPN 运营看板</title><link rel="icon" href="./favicon.svg">'+CSS+'</head><body>'+body+'</body></html>'
