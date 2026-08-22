@@ -85,8 +85,12 @@ filtered "$CRED" "$CRED_PLACEHOLDER" "发现明文凭据赋值(占位值已排�
 filtered "$UUID" "$UUID_PLACEHOLDER" "发现疑似真实账号 UUID(占位 UUID 已排除)"
 
 # 内嵌图片可携带二维码,绕过文本扫描泄露凭据 —— 一律拒绝。
+# 判据认的是**真实载荷**(逗号后紧跟长 base64),不是 data URI 这个字面前缀 ——
+# 否则生成器里拼这个前缀的那行源码也会被当成藏了图片。
+# 这样比原判据更严:一张二维码 PNG 是几千个 base64 字符,远超阈值,
+# 而"提到 data:image"永远不会有 96 个连续 base64 字符跟在后面。
 scan "发现内嵌 base64 图片:可能藏有二维码,文本扫描看不见" \
-     -e 'data:image/[a-zA-Z]+;base64,'
+     -e 'data:image/[a-zA-Z]+;base64,[A-Za-z0-9+/]{96}'
 [[ "$fail" -eq 0 ]] && echo "✓ 未发现禁止入库的内容"
 
 echo

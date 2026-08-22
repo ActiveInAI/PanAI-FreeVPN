@@ -1,0 +1,690 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# PanAI-FreeVPN — 运维管理文档生成器
+# Copyright (C) 2026 PanAI
+"""从生产实时生成运维管理文档(在管理机执行)。
+
+为什么必须是生成器:这份文档是对外分发订阅凭据的依据。手工维护过一版,
+里面固化着 82 个账号与"限量号只发布 NLD-AMS-A1"这类早已作废的结论 ——
+编制现在 229 个、策略也全变了。脱节的凭据文档会直接发错号。
+
+文档头上那句"由生产数据自动生成"要成立,生成器就得在仓库里、能被人再跑一次。
+上一版生成器只存在于一次性临时目录中,连同它写死的路径一起失效 ——
+那句话当时其实已经是假的。
+
+三类事实的取数方式,不要混:
+  编制 / 策略 / 订阅   —— 面板机的 roster.json 与 config.json
+  版本 / 证书 / 轮转   —— 逐节点现取(写死的版本号会在升级后立刻变成谎言)
+  判据 / 处置          —— config.json 与 alert-settings.json **合并后**的生效值
+
+凭据处理:订阅地址是凭据。只在内存与最终 HTML 中出现,不落中间文件;
+产物按 0600 落盘 —— 一份文件里躺着 229 把钥匙。仓库里只放脱敏版。
+
+用法:
+    python3 scripts/gen-ops-doc.py                 # 生成到 ~/下载/
+    python3 scripts/gen-ops-doc.py --out /path.html
+    python3 scripts/gen-ops-doc.py --no-fleet      # 跳过逐节点现取(快,但版本栏标注为未核)
+"""
+import argparse
+import base64
+import hashlib
+import html
+import io
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+try:
+    import qrcode
+except ImportError:
+    sys.exit("✗ 缺少 qrcode:pip install --user --break-system-packages qrcode pillow")
+
+PANEL_IP = os.environ.get("PANAI_PANEL_IP", "93.179.112.188")
+PANEL_PORT = os.environ.get("PANAI_PANEL_PORT", "8443")
+SSH_DIR = Path.home() / ".ssh"
+NODES_SSH = {                       # 节点码 → 私钥名(NZL 用的是另一把)
+    "USA-LAX-A1": "id_ed25519",
+    "USA-LAX-A2": "id_ed25519",
+    "NZL-AKL-A1": "freevpn_admin",
+    "NLD-AMS-A1": "id_ed25519",
+}
+STAMP = time.strftime("%Y-%m-%d %H:%M")
+
+GROUP_ORDER = ["董事长专用", "总经理专用", "CTO专用", "全栈专用", "架构专用",
+               "管理专用", "AI专用", "服务器专用", "开发专用", "方案专用", "深化专用",
+               "材料专用", "商务专用", "交付专用", "财务专用", "人力专用", "生产专用",
+               "会议室专用", "访客专用"]
+UNLIMITED = {"董事长专用", "总经理专用", "CTO专用", "全栈专用", "架构专用",
+             "管理专用", "AI专用", "服务器专用"}
+NODE_ORDER = ["USA-LAX-A1", "USA-LAX-A2", "NZL-AKL-A1", "NLD-AMS-A1"]
+
+# 处置分级的生效值取自 config.json 与 alert-settings.json 的合并结果。
+# 只读 config.json 会把面板上调过的处置读成原始值 —— 那一栏决定同事明天
+# 会不会被踢下线,报错的代价比不报更大。
+REMOTE = r'''
+import json, os
+def load(p, d):
+    try:
+        with open(p) as f: return json.load(f)
+    except Exception: return d
+cfg = load("/etc/panai-panel/config.json", {})
+roster = load("/etc/panai-panel/roster.json", {})
+over = load("/etc/panai-panel/alert-settings.json", {})
+alerts = dict(cfg.get("alerts") or {})
+for k, v in (over.get("alerts") or over).items():
+    if isinstance(v, dict) and isinstance(alerts.get(k), dict):
+        m = dict(alerts[k]); m.update(v); alerts[k] = m
+    else:
+        alerts[k] = v
+base = (cfg.get("sub_base") or "").rstrip("/")
+out = {"sub_base": base,
+       "never_auto_disable": cfg.get("never_auto_disable_groups") or [],
+       "nodes": [{k: n.get(k) for k in ("code","label","address","port",
+                                        "roster_scope","subscription_scope","provider")}
+                 for n in cfg.get("nodes", [])],
+       "quota": cfg.get("node_quota_policies") or [],
+       "netwatch": {k: v for k, v in (alerts.get("network_watch") or {}).items()
+                    if k in ("patterns","require","warn_if","action","strikes")},
+       "chain": {k: v for k, v in (alerts.get("chain_watch") or {}).items()
+                 if k in ("action","strikes","enabled")},
+       "users": []}
+for uid, m in roster.items():
+    out["users"].append({"name": m.get("name"), "owner": m.get("owner"),
+                         "limit": m.get("usage_limit_GB") or 0,
+                         "nodes": m.get("nodes") or [],
+                         "blocked": m.get("nodes_blocked") or [],
+                         "sub": (base + "/" + m["subid"]) if m.get("subid") else ""})
+print(json.dumps(out, ensure_ascii=False))
+'''
+
+# 逐节点现取。全部只读,失败不阻断生成 —— 一台取不到就把那格标成"未核",
+# 而不是让整份文档生不出来,更不是拿上次的数字冒充这次。
+FLEET = r'''
+xv=$(/usr/local/bin/xray version 2>/dev/null | head -1 | awk '{print $2}')
+nv=$(nginx -v 2>&1 | sed 's#.*/##')
+xs=$(systemctl is-active xray 2>/dev/null)
+ns=$(systemctl is-active nginx 2>/dev/null)
+ce=$(for p in /etc/panai-cert/fullchain.pem /etc/letsencrypt/live/*/fullchain.pem; do
+       [ -f "$p" ] && openssl x509 -enddate -noout -in "$p" 2>/dev/null | cut -d= -f2 && break
+     done)
+lr=$(ls /etc/logrotate.d/ 2>/dev/null | grep -ci xray)
+printf '{"xray":"%s","nginx":"%s","xray_svc":"%s","nginx_svc":"%s","cert":"%s","rotate":%s}\n' \
+       "$xv" "$nv" "$xs" "$ns" "$ce" "${lr:-0}"
+'''
+
+
+def ssh(host, key, cmd, timeout=60):
+    return subprocess.run(
+        ["ssh", "-i", str(SSH_DIR / key), "-o", "BatchMode=yes",
+         "-o", "ConnectTimeout=10", f"root@{host}", cmd],
+        capture_output=True, text=True, timeout=timeout)
+
+
+def fetch_panel():
+    r = ssh(PANEL_IP, "id_ed25519", "python3 - <<'EOF'\n" + REMOTE + "\nEOF", timeout=120)
+    if r.returncode != 0:
+        sys.exit("✗ 取生产数据失败:" + (r.stderr or "")[-300:])
+    return json.loads(r.stdout)
+
+
+def fetch_fleet(nodes):
+    def one(n):
+        key = NODES_SSH.get(n["code"], "id_ed25519")
+        try:
+            r = ssh(n["address"], key, FLEET, timeout=45)
+            return n["code"], json.loads(r.stdout.strip() or "{}")
+        except Exception:
+            return n["code"], {}
+    with ThreadPoolExecutor(max_workers=4) as ex:
+        return dict(ex.map(one, nodes))
+
+
+def esc(s):
+    return html.escape(str(s or ""), quote=True)
+
+
+# ---- 三种可点元素 -------------------------------------------------------
+# 地址单击复制;外部链接单击跳转、另给一个复制钮。
+# 一个元素不能既跳转又复制 —— 单击只有一个含义,含糊会让人复制到一半跳走。
+
+def addr(text, label=None):
+    """地址:单击复制。"""
+    return (f'<code class="cp" data-copy="{esc(text)}" '
+            f'title="单击复制">{esc(label or text)}</code>')
+
+
+def link(url, label=None):
+    """外部链接:单击跳转,尾随复制钮。"""
+    return (f'<a class="ext" href="{esc(url)}" target="_blank" rel="noopener noreferrer">'
+            f'{esc(label or url)}</a>'
+            f'<button class="cp-btn" data-copy="{esc(url)}" title="复制地址">⧉</button>')
+
+
+def linkaddr(url, label=None):
+    """既是地址又是可打开的入口(如面板):主体复制,另给"打开"。"""
+    return (f'<code class="cp" data-copy="{esc(url)}" title="单击复制">{esc(label or url)}</code>'
+            f'<a class="ext open" href="{esc(url)}" target="_blank" '
+            f'rel="noopener noreferrer">打开 ↗</a>')
+
+
+CSS = """
+:root{--bg:#0d0f14;--panel:#171a22;--panel2:#202430;--text:#f2efe7;--muted:#a8a095;
+--line:#303746;--gold:#d5a94f;--green:#75c77a;--red:#e06b5f;--blue:#78a6d9}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);
+font:14px/1.7 -apple-system,"PingFang SC","Microsoft YaHei",sans-serif}
+header{padding:22px 20px;border-bottom:1px solid var(--line);background:var(--panel);
+text-align:center}
+h1{margin:0;font-size:22px;color:var(--gold)}
+.sub{color:var(--muted);font-size:12px;margin-top:6px}
+.wrap{display:flex;align-items:flex-start}
+nav.toc{position:sticky;top:0;flex:0 0 244px;width:244px;height:100vh;overflow-y:auto;
+padding:18px 10px 40px;border-right:1px solid var(--line);background:var(--panel)}
+nav.toc .t{font-size:11px;letter-spacing:.14em;color:var(--muted);
+padding:0 10px 8px;text-transform:uppercase}
+nav.toc a{display:block;padding:5px 10px;border-radius:6px;color:var(--text);
+text-decoration:none;font-size:13px;border-left:2px solid transparent}
+nav.toc a:hover{background:var(--panel2)}
+nav.toc a.sub2{font-size:12px;padding-left:22px;color:var(--muted)}
+nav.toc a.active{background:var(--panel2);border-left-color:var(--gold);color:var(--gold)}
+nav.toc details{margin:0}
+nav.toc summary{list-style:none;cursor:pointer}
+nav.toc summary::-webkit-details-marker{display:none}
+main{flex:1;min-width:0;max-width:1180px;margin:0 auto;padding:20px 22px 60px}
+section{margin-bottom:30px;scroll-margin-top:14px}
+h2{font-size:17px;color:var(--gold);border-bottom:1px solid var(--line);padding-bottom:7px}
+h3{font-size:14px;color:var(--blue);margin:16px 0 8px;scroll-margin-top:14px}
+table{width:100%;border-collapse:collapse;font-size:13px;margin:10px 0}
+th,td{border:1px solid var(--line);padding:7px 9px;text-align:left;vertical-align:top}
+th{background:var(--panel2);color:var(--muted);font-weight:600}
+code{background:var(--panel2);padding:1px 6px;border-radius:4px;font-size:12px;color:var(--gold)}
+code.cp{cursor:pointer;border:1px solid transparent;transition:border-color .12s,color .12s}
+code.cp:hover{border-color:var(--gold)}
+code.cp:active{color:var(--green)}
+a.ext{color:var(--blue);text-decoration:none;border-bottom:1px dotted rgba(120,166,217,.5);
+font-family:"JetBrains Mono",Consolas,monospace;font-size:12px}
+a.ext:hover{color:var(--gold);border-bottom-color:var(--gold)}
+a.ext.open{margin-left:7px;font-size:11px;font-family:inherit;border:0;color:var(--muted)}
+a.ext.open:hover{color:var(--gold)}
+.cp-btn{margin-left:5px;background:var(--panel2);color:var(--muted);border:1px solid var(--line);
+border-radius:4px;font-size:11px;line-height:1;padding:2px 5px;cursor:pointer}
+.cp-btn:hover{color:var(--gold);border-color:var(--gold)}
+.pill{display:inline-block;padding:2px 9px;border-radius:11px;font-size:12px;
+border:1px solid var(--line);margin-right:6px}
+.ok{color:var(--green);border-color:rgba(117,199,122,.4)}
+.warn{color:var(--gold);border-color:rgba(213,169,79,.4)}
+.bad{color:var(--red);border-color:rgba(224,107,95,.4)}
+.note{color:var(--muted);font-size:12.5px}
+.box{border:1px solid var(--line);border-radius:8px;padding:13px 15px;
+background:var(--panel);margin:12px 0}
+.box.alert{border-color:var(--red);background:#1e1414}
+.issue-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(178px,1fr));gap:11px}
+.issue-card{background:var(--panel2);border:1px solid var(--line);border-radius:8px;
+padding:9px;text-align:center}
+.issue-card img{width:100%;max-width:150px;background:#fff;padding:5px;border-radius:6px;
+image-rendering:pixelated}
+.issue-name{font-size:12.5px;font-weight:600;margin-top:5px}
+.issue-link{font-family:"JetBrains Mono",Consolas,monospace;font-size:8.5px;
+color:var(--muted);word-break:break-all;margin-top:4px;cursor:pointer;
+border:1px solid transparent;border-radius:4px;padding:2px}
+.issue-link:hover{border-color:var(--gold);color:var(--gold)}
+#toast{position:fixed;left:50%;bottom:26px;transform:translateX(-50%) translateY(12px);
+background:var(--panel2);color:var(--green);border:1px solid rgba(117,199,122,.45);
+border-radius:8px;padding:8px 16px;font-size:13px;opacity:0;pointer-events:none;
+transition:opacity .16s,transform .16s;z-index:99}
+#toast.on{opacity:1;transform:translateX(-50%) translateY(0)}
+@media(max-width:900px){nav.toc{display:none}main{padding:16px}}
+@media print{nav.toc,.cp-btn,#toast{display:none}body{background:#fff;color:#000}}
+"""
+
+# file:// 下 navigator.clipboard 未必可用(不同浏览器对本地文件的安全上下文判定不一),
+# 所以复制走"先 API、失败退回 execCommand"两条路。只写一条,在某些浏览器上
+# 会静默失败 —— 单击没反应、也没有报错,是最难被人报上来的那种坏。
+JS = """
+(function(){
+ var t=document.getElementById('toast'),h=null;
+ function toast(m,ok){t.textContent=m;t.style.color=ok?'var(--green)':'var(--red)';
+   t.style.borderColor=ok?'rgba(117,199,122,.45)':'rgba(224,107,95,.45)';
+   t.classList.add('on');clearTimeout(h);h=setTimeout(function(){t.classList.remove('on')},1400)}
+ function fallback(s){try{var a=document.createElement('textarea');a.value=s;
+   a.setAttribute('readonly','');a.style.position='fixed';a.style.top='-1000px';
+   document.body.appendChild(a);a.select();var r=document.execCommand('copy');
+   document.body.removeChild(a);return r}catch(e){return false}}
+ function copy(s){
+   if(navigator.clipboard&&window.isSecureContext){
+     navigator.clipboard.writeText(s).then(function(){toast('已复制',true)},
+       function(){toast(fallback(s)?'已复制':'复制失败,请手动选中',fallback(s))})
+   }else{toast(fallback(s)?'已复制':'复制失败,请手动选中',fallback(s))}}
+ document.addEventListener('click',function(e){
+   var el=e.target.closest('[data-copy]');
+   if(!el)return; e.preventDefault(); copy(el.getAttribute('data-copy'))});
+ // 目录高亮:看的是"当前视口里最靠上的那个标题",不是滚动像素数 ——
+ // 各节高度差很大,按像素比例算会在长节里一直停在上一项。
+ var links={},targets=[];
+ document.querySelectorAll('nav.toc a[href^="#"]').forEach(function(a){
+   var id=a.getAttribute('href').slice(1),el=document.getElementById(id);
+   if(el){links[id]=a;targets.push(el)}});
+ var seen={};
+ var io=new IntersectionObserver(function(es){
+   es.forEach(function(x){seen[x.target.id]=x.isIntersecting});
+   var cur=null;
+   for(var i=0;i<targets.length;i++){if(seen[targets[i].id]){cur=targets[i].id;break}}
+   if(cur){for(var k in links)links[k].classList.toggle('active',k===cur)}
+ },{rootMargin:'-8% 0px -70% 0px'});
+ targets.forEach(function(el){io.observe(el)});
+})();
+"""
+
+
+def sanitize(text, data, nodes):
+    """脱敏:供入库的版本。
+
+    仓库是私有的,但文档会被转手、被截图、被贴进工单 —— 229 个订阅地址
+    等于 229 把钥匙,不该跟着代码一起走。
+
+    做法是"先替换、再自证":替换完必须扫一遍确认真的没漏。一个可能漏掉
+    一项而不出声的脱敏器,比不脱敏更危险 —— 因为它让人放心地分发。
+    """
+    subs = [u["sub"] for u in data["users"] if u.get("sub")]
+    base = (data.get("sub_base") or "").rstrip("/")
+    dom = re.sub(r"^https?://", "", base).split("/")[0] if base else ""
+    for i, n in enumerate(nodes, 1):
+        text = text.replace(str(n["address"]), f"NODE{i}_IP")
+    text = text.replace(PANEL_IP, "PANEL_IP")
+    if dom:
+        text = text.replace(dom, "sub.example.com")
+
+    leak = []
+    for n in nodes:
+        if str(n["address"]) in text:
+            leak.append(str(n["address"]))
+    if PANEL_IP in text:
+        leak.append(PANEL_IP)
+    if dom and dom in text:
+        leak.append(dom)
+    for s in subs:
+        tail = s.rstrip("/").rsplit("/", 1)[-1]
+        if tail and len(tail) > 8 and tail in text:
+            leak.append("订阅ID " + tail[:6] + "…")
+    if leak:
+        sys.exit("✗ 脱敏未通过,以下仍出现在产物中:" + "、".join(sorted(set(leak))[:6]))
+    return text
+
+
+def build(data, fleet, no_fleet=False, safe=False):
+    nodes = sorted(data["nodes"],
+                   key=lambda n: NODE_ORDER.index(n["code"]) if n["code"] in NODE_ORDER else 99)
+    node_cap = {}
+    for pol in (data["quota"] or []):
+        for code in pol.get("nodes") or []:
+            v = float(pol.get("limit_gb") or 0)
+            node_cap[code] = min(node_cap[code], v) if code in node_cap else v
+    metered = [c for c in NODE_ORDER if c in node_cap]
+    TOTAL_CAP = int(sum(node_cap[c] for c in metered)) if metered else 0
+    cap_txt = "、".join(f"{c} {node_cap[c]:g}GB" for c in metered)
+    nw = data.get("netwatch") or {}
+    chain = data.get("chain") or {}
+    never = data.get("never_auto_disable") or []
+
+    def group_of(n):
+        return re.sub(r"-\d+$", "", n or "")
+
+    users = sorted(data["users"],
+                   key=lambda u: (GROUP_ORDER.index(group_of(u["name"]))
+                                  if group_of(u["name"]) in GROUP_ORDER else 99, u["name"]))
+    by_group = {}
+    for u in users:
+        by_group.setdefault(group_of(u["name"]), []).append(u)
+    groups = [g for g in GROUP_ORDER if by_group.get(g)]
+    total = len(users)
+
+    def qr(text):
+        img = qrcode.make(text, box_size=3, border=1)
+        buf = io.BytesIO()
+        img.save(buf, format="PNG")
+        return "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode()
+
+    def gid(g):
+        # 锚点必须跨次稳定 —— 用 hash() 会随 PYTHONHASHSEED 每次进程变一次,
+        # 上一版文档里分享出去的 #锚点 下次生成就失效了。
+        return "g-" + hashlib.md5(g.encode("utf-8")).hexdigest()[:8]
+
+    # ---- 目录 ----------------------------------------------------------
+    SECTIONS = [("s-conclusion", "当前生产结论"), ("s-nodes", "节点"),
+                ("s-policy", "编制与策略"), ("s-clients", "客户端"),
+                ("s-enforce", "违规处置分级"), ("s-subs", "订阅地址与二维码"),
+                ("s-panel", "管理面板"), ("s-ops", "运维基线"),
+                ("s-cert", "证书与续期"), ("s-accept", "验收自检"),
+                ("s-source", "数据来源与署名")]
+    toc = ['<nav class="toc"><div class="t">目录</div>']
+    for sid, title in SECTIONS:
+        toc.append(f'<a href="#{sid}">{esc(title)}</a>')
+        if sid == "s-subs" and not safe:
+            toc.append("<details open><summary>")
+            toc.append('<a href="#s-subs" class="sub2">按分组 ▾</a></summary>')
+            for g in groups:
+                toc.append(f'<a class="sub2" href="#{gid(g)}">{esc(g)} '
+                           f'<span class="note">{len(by_group[g])}</span></a>')
+            toc.append("</details>")
+    toc.append("</nav>")
+
+    # ---- 节点表(版本现取) ----------------------------------------------
+    def node_rows():
+        out = []
+        for n in nodes:
+            f = fleet.get(n["code"]) or {}
+            if no_fleet:
+                ver = '<span class="note">未核</span>'
+            elif f.get("xray"):
+                svc_ok = f.get("xray_svc") == "active" and f.get("nginx_svc") == "active"
+                cls = "ok" if svc_ok else "bad"
+                ver = (f'<span class="{cls}">xray {esc(f["xray"])}</span><br>'
+                       f'<span class="note">nginx {esc(f.get("nginx") or "?")}</span>')
+            else:
+                ver = '<span class="bad">取不到</span>'
+            cap = (f"职能号每账号 {node_cap[n['code']]:g} GB/月" if n["code"] in node_cap
+                   else '<span class="ok">不计量 · 不限额</span>')
+            out.append(f"<tr><td>{addr(n['code'])}</td><td>{esc(n['label'])}</td>"
+                       f"<td>{addr(str(n['address']) + ':' + str(n['port']))}</td>"
+                       f"<td>{cap}</td><td>{ver}</td><td>{esc(n.get('provider') or '—')}</td></tr>")
+        return "".join(out)
+
+    def group_rows():
+        out = []
+        for g in groups:
+            if g in UNLIMITED:
+                policy = '<span class="ok">全球 · 不限量 · 不限网络 · 四节点</span>'
+            else:
+                policy = (f"四节点;{cap_txt};总量封顶 {TOTAL_CAP}GB;"
+                          f'<span class="warn">仅电信网络</span>')
+            out.append(f"<tr><td><strong>{esc(g)}</strong></td>"
+                       f"<td>{len(by_group[g])}</td><td>{policy}</td></tr>")
+        return "".join(out)
+
+    def cards():
+        if safe:
+            # 脱敏版不放二维码与订阅地址 —— 它们就是凭据本身,
+            # 留一个占位说明比留一堆打了码的图更诚实。
+            return ('<div class="box"><p class="note" style="margin:0">'
+                    f"入库版本不含订阅地址与二维码。生产版按分组陈列 {total} 个账号的"
+                    "订阅二维码与地址,由 <code>scripts/gen-ops-doc.py</code> 生成,"
+                    "权限 600,不入版本库。</p></div>")
+        out = []
+        for g in groups:
+            out.append(f'<h3 id="{gid(g)}">{esc(g)} · {len(by_group[g])} 个</h3>'
+                       f'<div class="issue-grid">')
+            for u in by_group[g]:
+                if not u["sub"]:
+                    continue
+                out.append(
+                    f'<div class="issue-card">'
+                    f'<img alt="{esc(u["name"])}" src="{qr(u["sub"])}">'
+                    f'<div class="issue-name">{esc(u["name"])}</div>'
+                    f'<div class="issue-link cp" data-copy="{esc(u["sub"])}" '
+                    f'title="单击复制订阅地址">{esc(u["sub"])}</div></div>')
+            out.append("</div>")
+        return "".join(out)
+
+    UNKNOWN = '<span class="note">未核</span>'
+
+    def cert_rows():
+        out = []
+        for n in nodes:
+            f = fleet.get(n["code"]) or {}
+            cell = esc(f.get("cert")) if f.get("cert") else UNKNOWN
+            rot = "轮转已配" if (f.get("rotate") or 0) else "—"
+            out.append(f"<tr><td>{addr(n['code'])}</td><td>{cell}</td><td>{rot}</td></tr>")
+        return "".join(out)
+
+    fleet_note = ("" if not no_fleet else
+                  '<p class="note">本次以 <code>--no-fleet</code> 生成,'
+                  "版本、证书、轮转三栏未向节点现取,标为「未核」。</p>")
+
+    panel_url = f"https://{PANEL_IP}:{PANEL_PORT}/"
+    kern = "26.3.27"
+
+    return f"""<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>PanAI-FreeVPN · 运维管理文档</title><style>{CSS}</style></head><body>
+<header><h1>PanAI-FreeVPN · 运维管理文档</h1>
+<div class="sub">四节点 · ML-KEM-768 后量子加密 · {total} 个账号 · 生成时间 {STAMP}
+· 由 <code>scripts/gen-ops-doc.py</code> 从生产数据生成,请勿手工编辑</div></header>
+<div class="wrap">{"".join(toc)}<main>
+
+<section id="s-conclusion"><h2>当前生产结论</h2>
+<p>{"".join(f'<span class="pill ok">{esc(n["code"])}</span>' for n in nodes)}</p>
+<p>四个出口 <strong>全部对所有账号开放</strong>(准入与订阅发布均为 all)。
+{len(UNLIMITED)} 个无限制组全球不限量、不限网络;
+{len(groups) - len([g for g in groups if g in UNLIMITED])} 个职能组按节点计量:{cap_txt},
+用满即自动封锁该节点,客户端自然落到未封锁的节点;
+四个节点上限相加恰好等于总量封顶 {TOTAL_CAP}GB,两层限制自洽。
+职能组同时限定<strong>仅电信网络</strong>登录。</p>
+<p class="note">文中所有<strong>地址单击即复制</strong>,外部链接单击跳转、旁边的 ⧉ 复制地址。</p>
+</section>
+
+<section id="s-nodes"><h2>节点</h2>
+<table><thead><tr><th>节点码</th><th>位置</th><th>地址</th><th>配额</th>
+<th>版本(现取)</th><th>供应商</th></tr></thead>
+<tbody>{node_rows()}</tbody></table>{fleet_note}
+<p class="note">专用入口(管理机调试用):NLD-AMS-A1 {addr("10818")}/{addr("10819")} ·
+USA-LAX-A1 {addr("10828")}/{addr("10829")} · USA-LAX-A2 {addr("10838")}/{addr("10839")} ·
+NZL-AKL-A1 {addr("10848")}/{addr("10849")};
+自动入口 SOCKS {addr("10808")} / HTTP {addr("10809")}。</p>
+</section>
+
+<section id="s-policy"><h2>编制与策略</h2>
+<table><thead><tr><th>分组</th><th>编制</th><th>策略</th></tr></thead>
+<tbody>{group_rows()}</tbody></table>
+{f'''<div class="box"><p style="margin:0 0 6px"><strong>职能组的入网限制</strong></p>
+<p class="note" style="margin:0">{len(nw.get("patterns") or [])} 个职能组
+<strong>只允许从广东省的中国电信网络登录</strong>。
+出广东省(异地登录)、境外、以及非三大运营商的机房/云主机地址(外网登录),
+与使用联通/移动同级,均判为违规;同一账号同一 IP 连续
+{nw.get("strikes", 3)} 次触发处置。所有违规实时通知负责人。
+<br>归属地由本机离线库判定(中国大陆用 ip2region,ASN 用 IPtoASN 的 BGP 数据,
+境外用 DB-IP),<strong>不再把任何 IP 发往外部接口</strong>。</p></div>'''
+ if nw.get("patterns") else ""}
+</section>
+
+<section id="s-clients"><h2>客户端</h2>
+<div class="box alert"><p style="margin:0 0 6px"><strong style="color:var(--red)">
+🔒 客户端内核版本要求</strong></p>
+<p class="note" style="margin:0">四台节点均运行 Xray-core
+<strong>{esc((fleet.get("USA-LAX-A1") or {}).get("xray") or "26.7.28")}</strong>,启用
+<strong>VLESS Encryption(ML-KEM-768 后量子密钥封装)+ REALITY</strong>。
+服务端启动时给出的硬性下限是:客户端 Xray 核心 <strong>≥ {kern}</strong>,
+低于此版本可能被拒绝握手。
+<br><br>
+<strong>连不上时怎么判断是不是版本问题:</strong>版本不符通常表现为
+<em>握手阶段立刻失败</em>(连接被重置 / TLS 握手错误 / 日志出现 REALITY 相关拒绝),
+而不是所有报错都是这个原因。订阅拉不到(客户端提示更新订阅失败)是
+<em>取订阅</em>的问题,与内核版本无关 —— 多半是用浏览器或微信打开了链接(见下)。
+请先看客户端日志再判断,不要一律归因为版本。</p></div>
+
+<div class="box"><p style="margin:0 0 6px"><strong>各平台客户端</strong></p>
+<p class="note" style="margin:0 0 10px"><strong style="color:var(--gold)">
+全平台首选 v2rayN / v2rayNG</strong> —— 它们与 Xray-core 同属 2dust,内核跟进最快,
+本服务用到的 VLESS Encryption 需要较新的核心,跟不跟得上直接决定能不能连。
+<br>v2rayTun 作为备选:使用中可能出现报错(如扫码时提示 error),
+多为其内置 Xray 核心版本偏旧所致。服务端侧已逐项排查过 ——
+证书、base64 填充、响应头、链接编码、四节点一致性均无异常,
+所以遇到这类提示<strong>先换 v2rayN / v2rayNG 复验</strong>,不必怀疑订阅本身。</p>
+<table><thead><tr><th>平台</th><th>客户端</th><th>下载</th><th>说明</th></tr></thead><tbody>
+<tr><td>Windows / Linux / macOS</td><td>v2rayN</td>
+<td>{link("https://github.com/2dust/v2rayN/releases")}</td>
+<td><strong>首选</strong>。订阅设置里粘贴链接</td></tr>
+<tr><td>Android</td><td>v2rayNG</td>
+<td>{link("https://github.com/2dust/v2rayNG/releases")}</td>
+<td><strong>首选</strong>。选 arm64-v8a 那个 apk</td></tr>
+<tr><td>Windows / macOS / Android</td><td>v2rayTun</td>
+<td>{link("https://v2raytun.com/")}</td>
+<td>备选。官网按平台跳转,扫码导入</td></tr>
+<tr><td>iOS</td><td>v2rayTun</td>
+<td>{link("https://v2raytun.com/")} → App Store</td>
+<td>经官网进 App Store 安装,<strong>需非中国区 Apple ID</strong>
+(中国区 App Store 已下架此类应用)</td></tr>
+<tr><td>华为鸿蒙</td><td>v2rayNG</td>
+<td>{link("https://github.com/2dust/v2rayNG/releases")}</td>
+<td>建议<strong>依次尝试</strong>安装 {addr("arm64-v8a.apk")} →
+{addr("universal.apk")} → {addr("armeabi-v7a.apk")},装上哪个用哪个</td></tr>
+</tbody></table>
+<p class="note" style="margin:6px 0 0"><strong>换客户端前务必先验一台:</strong>
+客户端能不能用,取决于它内置的 Xray 核心版本(需 ≥ {kern}),
+而应用商店的版本号不等于内核版本号,官网也未必写。
+拿一个测试账号在目标设备上实连一次,是唯一可靠的判断方式。</p></div>
+
+<div class="box"><p style="margin:0 0 6px"><strong>订阅只对 Xray 系客户端下发</strong></p>
+<p class="note" style="margin:0">浏览器、微信内置浏览器、curl 等取订阅一律返回 404 ——
+链接即使被转发也拿不到内容。因此<strong>必须在客户端里导入</strong>(v2rayN 订阅设置粘链接 /
+v2rayTun 扫码),不要用微信扫一扫或粘进浏览器验证。每个编号只给一人,请勿共用。</p></div>
+</section>
+
+<section id="s-enforce"><h2>违规处置分级</h2>
+<table><thead><tr><th>行为</th><th>账号类型</th><th>处置</th><th>通报</th></tr></thead><tbody>
+<tr><td>二次代理(把本服务再转发出去)</td><td>限量号</td>
+<td><span class="bad">立即封号</span>,禁止连接任何节点</td><td>飞书私发负责人</td></tr>
+<tr><td>二次代理</td><td>无限量号</td>
+<td><span class="warn">仅告警</span></td><td>飞书私发负责人</td></tr>
+<tr><td>外网登录 / 异地登录 / 非电信网络</td><td>限量号</td>
+<td><span class="warn">限速 100KB/s</span></td><td>飞书私发负责人</td></tr>
+<tr><td>配额用尽 / 到期</td><td>限量号</td>
+<td><span class="warn">限速 100KB/s</span></td><td>面板可见</td></tr>
+</tbody></table>
+<div class="box alert"><p class="note" style="margin:0">
+<strong style="color:var(--red)">无限量号永远不会被自动封号。</strong>
+这一条由面板接口中央拦截,不依赖任何一处调用方自觉:
+凡 <code>auto=true</code> 且要停用的请求,只要账号属于
+{esc("、".join(never) or "无限量组")} 中任一组,一律拒绝并回报原因。
+需要停用只能在面板上手工操作。</p></div>
+<p class="note">现行生效值取自 <code>config.json</code> 与
+<code>alert-settings.json</code> 的<strong>合并结果</strong>,不是配置原始值 ——
+面板上调过的处置以合并后为准。二次代理处置
+= <code>{esc(chain.get("action") or "disable")}</code>;
+入网判据连续 <code>{esc(str(nw.get("strikes", 3)))}</code> 次触发。</p>
+</section>
+
+<section id="s-subs"><h2>订阅地址与二维码</h2>
+<p class="note">每个账号有两种取用地址:<code>&lt;订阅&gt;</code> 为通用 vless 链接列表(下方二维码);
+<code>&lt;订阅&gt;.json</code> 为完整 Xray 配置,内含 observatory 自动选路,节点失效时客户端内核
+自动切换。需要自动选路的账号可在管理面板「订阅治理」页单独出码。
+<strong>单击任一订阅地址即复制。</strong></p>
+{cards()}
+</section>
+
+<section id="s-panel"><h2>管理面板</h2>
+<table><tbody>
+<tr><th>动态控制台</th><td>{linkaddr(panel_url)}
+<br><span class="note">设备与连接 / 用户管理 / 订阅治理 / 安全审计 / 每节点配额 / 节点</span></td></tr>
+<tr><th>静态快照</th><td>{linkaddr(panel_url + "ops.html")}
+<span class="note">(每小时生成)</span></td></tr>
+<tr><th>登录</th><td>HTTP Basic 账号 {addr("ops")},进入后再用管理员密钥登录面板</td></tr>
+</tbody></table>
+<p class="note">面板可一键下线/停用/恢复账号、封禁解封 IP、换发订阅(旧地址在全部副本同步撤销
+并逐台核实)、查看订阅拉取审计与首用绑定违规、批量登记归属人与设备。</p></section>
+
+<section id="s-ops"><h2>运维基线</h2>
+<table><thead><tr><th>项</th><th>现状</th></tr></thead><tbody>
+<tr><td>nginx</td><td>四台统一 nginx.org 稳定版({link("https://nginx.org/")}),
+订阅口 200</td></tr>
+<tr><td>Xray 更新</td><td>每周自动检查上游版本,
+{link("https://github.com/XTLS/Xray-core", "github.com/XTLS/Xray-core")};
+升级按节点滚动,不同时停机</td></tr>
+<tr><td>访问日志</td><td>已配 logrotate(<code>copytruncate</code>,xray 不重启即续写);
+行为报表同时读当前日志与轮转出去的历史</td></tr>
+<tr><td>服务自愈</td><td>nginx / xray 均 <code>Restart=on-failure</code>,
+演练中 SIGKILL 后 2 秒恢复</td></tr>
+<tr><td>SSH</td><td>四台均已关闭口令登录,仅密钥</td></tr>
+<tr><td>冷备</td><td>面板机每日打包到备份机;
+自检 O 层会<strong>真的解包</strong>核对名册与模块可编译,而不只是核对传输完整</td></tr>
+</tbody></table></section>
+
+<section id="s-cert"><h2>证书与续期</h2>
+<p class="note">订阅域名轮询解析到全部节点,四台<strong>同一张证书</strong>,
+但只有一台持有 <code>/etc/letsencrypt</code>。Let's Encrypt 验证时会从轮询解析里
+<strong>随机挑一个 IP</strong>,所以四台的 :80 都必须能应答 —— 非证书机把
+<code>/.well-known/acme-challenge/</code> <strong>反代</strong>到证书机(只有一处持有挑战文件,
+同步方案存在赶不上的时序窗口),其余路径一律 404。
+续期后由 deploy 钩子推送到可直连的节点,登录不过去的节点自己每日拉取。</p>
+<table><thead><tr><th>节点</th><th>证书到期(现取)</th><th>日志轮转</th></tr></thead>
+<tbody>{cert_rows()}</tbody></table>
+<p class="note">详见仓库 <code>server/cert/README.md</code>。</p></section>
+
+<section id="s-accept"><h2>验收自检</h2>
+<p class="note">一条命令跑完全量验收:<code>python3 scripts/selftest.py</code>
+(生产时段加 <code>--quick</code> 跳过耗时项,<code>--only L,M</code> 只跑指定层)。
+共 15 层:编制与额度、订阅、节点健康、服务端准入、本机出口、内核选路、归属地库、
+入网判据、面板接口、守护与定时器、处置设施、证书与续期、性能预算、运维基线、备份可恢复性。</p>
+<p class="note">判据一旦被自检固化,就不再依赖任何人记得去查 ——
+本轮多处回归正是自检抓到的,而不是复查发现的。</p></section>
+
+<section id="s-source"><h2>数据来源与署名</h2>
+<p class="note">IP 归属地判定全部使用<strong>本机离线库</strong>,任何 IP 都不再发往外部接口:</p>
+<table><thead><tr><th>用途</th><th>数据源</th><th>许可</th><th>更新</th></tr></thead><tbody>
+<tr><td>中国大陆省 / 市</td>
+<td>ip2region · {link("https://github.com/lionsoul2014/ip2region", "github.com/lionsoul2014/ip2region")}</td>
+<td>Apache-2.0 OR MIT</td><td>随上游</td></tr>
+<tr><td>ASN / 机构(认机房与云主机)</td>
+<td>IPtoASN · {link("https://iptoasn.com/", "iptoasn.com")}</td>
+<td>PDDL 1.0 公共域</td><td>每日 04:40</td></tr>
+<tr><td>境外国家 / 城市</td>
+<td>IP Geolocation by DB-IP · {link("https://db-ip.com/", "db-ip.com")}</td>
+<td>CC-BY 4.0</td><td>每月 5 日</td></tr>
+</tbody></table>
+<p class="note">按 CC-BY 4.0 署名要求:<strong>IP Geolocation by DB-IP</strong>
+({link("https://db-ip.com/", "db-ip.com")})。更新前会用一组已知归属的锚点 IP 校验新库,
+校验不通过则保持现役文件不动并告警 —— 一份下坏的上游数据直接上线,
+后果是判据集体失准。</p></section>
+</main></div>
+<div id="toast"></div><script>{JS}</script></body></html>"""
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--out", default=str(Path.home() / "下载/PanAI-FreeVPN-运维管理文档.html"))
+    ap.add_argument("--no-fleet", action="store_true", help="跳过逐节点现取")
+    ap.add_argument("--safe", action="store_true",
+                    help="同时生成脱敏版到 docs/(供入库,不含订阅地址与二维码)")
+    a = ap.parse_args()
+    out = Path(a.out)
+
+    print("  从面板机读取编制与策略…")
+    data = fetch_panel()
+    fleet = {}
+    if not a.no_fleet:
+        print("  逐节点现取版本 / 证书 / 轮转…")
+        fleet = fetch_fleet(data["nodes"])
+        miss = [c for c, v in fleet.items() if not v.get("xray")]
+        if miss:
+            print(f"  ! 取不到:{'、'.join(miss)}(该栏将标为「取不到」,不影响其余内容)")
+    print(f"  账号 {len(data['users'])} 个 · 节点 {len(data['nodes'])} 个 · 生成二维码中…")
+    html_out = build(data, fleet, a.no_fleet)
+
+    if out.exists():
+        bak = out.with_name(out.stem + f".bak-{time.strftime('%Y%m%d-%H%M%S')}.html")
+        shutil.copy2(out, bak)
+        os.chmod(bak, 0o600)
+        print(f"  原文档已备份:{bak.name}")
+    fd = os.open(out, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(html_out)
+    print(f"  ✓ 已生成 {out}({len(html_out) // 1024} KB,权限 600)")
+
+    if a.safe:
+        nodes = sorted(data["nodes"],
+                       key=lambda n: (NODE_ORDER.index(n["code"])
+                                      if n["code"] in NODE_ORDER else 99))
+        safe_html = sanitize(build(data, fleet, a.no_fleet, safe=True), data, nodes)
+        sp = Path(__file__).resolve().parent.parent / "docs" / "PanAI-FreeVPN-运维管理文档.safe.html"
+        sp.write_text(safe_html, encoding="utf-8")
+        os.chmod(sp, 0o644)
+        print(f"  ✓ 已生成脱敏版 {sp.name}({len(safe_html) // 1024} KB,已自证无泄漏)")
+
+
+if __name__ == "__main__":
+    main()
