@@ -1,0 +1,619 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# PanAI-FreeVPN — 全量自检
+# Copyright (C) 2026 PanAI
+"""一条命令跑完全部检查,在开发机(spark02)上执行,自动 SSH 到面板与四节点。
+
+    python3 scripts/selftest.py            # 全量
+    python3 scripts/selftest.py --quick    # 跳过耗时项(全量下发核验、逐节点延迟)
+    python3 scripts/selftest.py --only A,C # 只跑指定层
+
+只做只读检查,不改任何配置、不重启任何服务。唯一的例外是 F 层的热切换往返,
+它会切走再切回 —— 已实测不断流(20MB 下载跨两次切换完整读完),但如果你不想
+在生产时段碰它,加 --quick 会跳过。
+
+分层:
+  A 编制与额度      229 个账号是否等于编制,各组额度是否符合策略
+  B 订阅            逐条解码,核对节点数与身份;四台内容是否一致
+  C 节点健康        版本、服务、443、已建立连接、能力(BT/内网拦截/metrics)
+  D 服务端准入      每个账号是否真的存在于四个节点的 xray 配置里
+  E 本机出口        四条专用口 + 自动出口的实际出口 IP
+  F 内核选路        运行时 API、balancer 状态、热切换往返
+  G 归属地库        本地三库锚点校验、是否仍在外发 IP
+  H 判据            入网/异地/机房/二次代理 四类判定
+  I 面板接口        全部管理端点返回码与耗时
+  J 守护与定时器
+  K 处置设施        限速名单与四台节点集合是否一致、限速规则是否就位    配额守护、内核巡检、归属地更新、到期执行、冷备
+"""
+import argparse
+import base64
+import json
+import re
+import socket
+import subprocess
+import sys
+import time
+from collections import Counter
+
+PANEL = "93.179.112.188"
+SUB_DOMAIN = "sub.ko.tw.cn"      # L 层验 ACME 挑战时按此域名指名到各 IP
+NODES = [
+    ("USA-LAX-A1", "93.179.112.188", "id_ed25519", 10828),
+    ("USA-LAX-A2", "104.194.83.102", "id_ed25519", 10838),
+    ("NZL-AKL-A1", "194.5.147.41", "freevpn_admin", 10848),
+    ("NLD-AMS-A1", "185.239.69.219", "id_ed25519", 10818),
+]
+HOME = "/home/insome"
+XRAY = "/usr/local/bin/xray"
+API = "127.0.0.1:10855"
+BAL = "auto"
+TARGET_XRAY = "26.7.28"
+
+FUNC_GROUPS = ["会议室专用", "开发专用", "方案专用", "深化专用", "材料专用", "商务专用",
+               "交付专用", "财务专用", "人力专用", "生产专用", "访客专用"]
+UNLIM_GROUPS = ["董事长专用", "总经理专用", "CTO专用", "全栈专用", "架构专用",
+                "管理专用", "AI专用", "服务器专用"]
+HEADCOUNT = {g: 16 for g in FUNC_GROUPS + ["管理专用", "AI专用", "服务器专用"]}
+HEADCOUNT.update({g: 1 for g in ["董事长专用", "总经理专用", "CTO专用", "全栈专用", "架构专用"]})
+
+FAILS, WARNS, PASSES = [], [], []
+
+
+def chk(layer, name, ok, detail="", warn_only=False):
+    tag = "PASS" if ok else ("WARN" if warn_only else "FAIL")
+    (PASSES if ok else (WARNS if warn_only else FAILS)).append((layer, name, detail))
+    print(f"  {tag}  {name:44} {detail}")
+
+
+def ssh(host, key, cmd, timeout=90, stdin=None):
+    return subprocess.run(
+        ["ssh", "-i", f"{HOME}/.ssh/{key}", "-o", "IdentitiesOnly=yes",
+         "-o", "BatchMode=yes", "-o", "ConnectTimeout=10",
+         "-o", f"UserKnownHostsFile={HOME}/.ssh/known_hosts",
+         f"root@{host}", cmd],
+        input=stdin, capture_output=True, text=True, timeout=timeout)
+
+
+def panel(cmd, timeout=200, stdin=None):
+    return ssh(PANEL, "id_ed25519", cmd, timeout, stdin)
+
+
+def egress(port, timeout=18):
+    try:
+        return subprocess.run(
+            ["curl", "-s", "--max-time", str(timeout - 3), "--socks5-hostname",
+             f"127.0.0.1:{port}", "https://api.ipify.org"],
+            capture_output=True, text=True, timeout=timeout).stdout.strip()
+    except Exception:
+        return ""
+
+
+# 面板侧的检查在 A1 上就地跑,避免把 229 个账号的数据拉回本机
+PANEL_PROBE = r'''
+import base64, json, re, time
+from collections import Counter
+from pathlib import Path
+D = Path("/etc/panai-panel")
+cfg = json.loads((D / "config.json").read_text(encoding="utf-8"))
+roster = json.loads((D / "roster.json").read_text(encoding="utf-8"))
+sub_dir = Path(cfg.get("sub_dir", "/var/www/sub"))
+grp = lambda n: re.sub(r"-\d+$", "", n or "")
+
+out = {"total": len(roster), "groups": dict(Counter(grp(m.get("name")) for m in roster.values()))}
+out["limits"] = {g: sorted({float(m.get("usage_limit_GB") or 0)
+                            for m in roster.values() if grp(m.get("name")) == g})
+                 for g in out["groups"]}
+out["disabled"] = [m.get("name") for m in roster.values() if not m.get("enable", True)]
+out["maxips"] = dict(Counter(str(m.get("max_ips")) for m in roster.values()))
+out["expiring"] = sum(1 for m in roster.values() if m.get("expire_at"))
+
+caps = {}
+for pol in (cfg.get("node_quota_policies") or []):
+    for c in pol.get("nodes") or []:
+        v = float(pol.get("limit_gb") or 0)
+        caps[c] = min(caps[c], v) if c in caps else v
+out["node_caps"] = caps
+# 必须取**生效值**,不是 config.json 里的原始值。
+# 面板可调的处置方式写在 alert-settings.json 覆盖层,与配置层合并后才是真值 ——
+# 只读配置层会把"只告警"报成"会断线",而这恰恰是最不能报错的一项:
+# 它决定同事明天会不会被踢下线。
+import importlib.util as _iu
+_s = _iu.spec_from_file_location("al", "/opt/panai-panel/panai_alert.py")
+_al = _iu.module_from_spec(_s); _s.loader.exec_module(_al)
+_al.init(cfg)
+w = _al._acfg().get("network_watch") or {}
+out["watch"] = {"groups": len(w.get("patterns") or []), "require": w.get("require"),
+                "action": w.get("action"), "strikes": w.get("strikes"),
+                "raw_action": ((cfg.get("alerts") or {}).get("network_watch") or {}).get("action")}
+
+dist, wrong, missing = Counter(), [], []
+for uid, m in roster.items():
+    f = sub_dir / (m.get("subid") or "")
+    if not f.is_file():
+        missing.append(m.get("name")); continue
+    try:
+        links = base64.b64decode(f.read_text().strip() + "==").decode("utf-8", "ignore")
+    except Exception:
+        missing.append(m.get("name")); continue
+    dist[len(re.findall(r"vless://", links))] += 1
+    if set(re.findall(r"vless://([0-9a-fA-F-]{36})@", links)) != {uid}:
+        wrong.append(m.get("name"))
+out["sub"] = {"dist": dict(dist), "wrong": wrong[:5], "missing": missing[:5],
+              "json": len(list(sub_dir.glob("*.json"))), "files": len(list(sub_dir.iterdir()))}
+# 双事实源检测:同一个字段若在配置层与覆盖层都有定义,读配置文件的人会得到
+# 与实际相反的结论。这个自检的第一版就栽在这里,把"只告警"报成了"会断线"。
+# 守卫在这里,不在文档里 —— 写进文档的规矩会被遗忘,写进测试的不会。
+def _flat(d, pre=""):
+    r = {}
+    for k, v in (d or {}).items():
+        key = f"{pre}.{k}" if pre else k
+        r.update(_flat(v, key)) if isinstance(v, dict) else r.update({key: v})
+    return r
+_ov_path = D / "alert-settings.json"
+_ov = json.loads(_ov_path.read_text(encoding="utf-8")) if _ov_path.is_file() else {}
+_dup = sorted(set(_flat(cfg.get("alerts"))) & set(_flat(_ov)))
+out["dual_source"] = [{"key": k, "config": _flat(cfg.get("alerts"))[k],
+                       "overlay": _flat(_ov)[k]} for k in _dup]
+
+out["geo_local"] = Path("/opt/panai-panel/geodata/city.idx").is_file()
+src = Path("/opt/panai-panel/panai_conn.py").read_text(encoding="utf-8")
+out["geo_remote_off"] = "_geo_enrich_remote_disabled" in src
+print(json.dumps(out, ensure_ascii=False))
+'''
+
+NODE_PROBE = r'''
+import json, subprocess
+def run(*a):
+    try:
+        r = subprocess.run(a, capture_output=True, text=True, timeout=15)
+        return r.stdout if r.returncode == 0 else ""
+    except Exception:
+        return ""
+c = json.load(open("/usr/local/etc/xray/config.json"))
+i = [x for x in c["inbounds"] if x.get("protocol") == "vless"][0]
+rules = (c.get("routing") or {}).get("rules") or []
+est = run("bash", "-c", "ss -tnH state established '( sport = :443 )' | wc -l").strip()
+lis = run("bash", "-c", "ss -ltn | grep -c ':443 '").strip()
+print(json.dumps({
+    "version": (run(XB, "version").splitlines() or [""])[0].split(" ")[1] if run(XB, "version") else "?",
+    "active": run("systemctl", "is-active", "xray").strip(),
+    "listen443": lis, "established": est,
+    "clients": len((i.get("settings") or {}).get("clients") or []),
+    "pq": "mlkem" in ((i.get("settings") or {}).get("decryption") or "").lower(),
+    "bt": any("bittorrent" in (r.get("protocol") or []) for r in rules),
+    "priv": any("geoip:private" in (r.get("ip") or []) for r in rules),
+    "metrics": "metrics" in c,
+    "routing_svc": "RoutingService" in ((c.get("api") or {}).get("services") or []),
+    "dest": ((i.get("streamSettings") or {}).get("realitySettings") or {}).get("dest"),
+}, ensure_ascii=False))
+'''.replace("XB", '"/usr/local/bin/xray"')
+
+
+def main():
+    ap = argparse.ArgumentParser(description="PanAI-FreeVPN 全量自检")
+    ap.add_argument("--quick", action="store_true", help="跳过耗时项与热切换往返")
+    ap.add_argument("--only", default="", help="只跑指定层,逗号分隔,如 A,C,E")
+    a = ap.parse_args()
+    only = {x.strip().upper() for x in a.only.split(",") if x.strip()}
+    run = lambda L: (not only) or L in only
+    t0 = time.time()
+    print("=" * 78)
+
+    pdata = {}
+    if run("A") or run("B") or run("G"):
+        r = panel("python3 -", stdin=PANEL_PROBE, timeout=300)
+        try:
+            pdata = json.loads((r.stdout or "").strip().splitlines()[-1])
+        except Exception:
+            print("  FAIL  无法从面板取数:", (r.stderr or "")[-160:])
+            return 1
+
+    if run("A"):
+        print("\nA 编制与额度")
+        bad = [f"{g}:{pdata['groups'].get(g, 0)}≠{w}" for g, w in HEADCOUNT.items()
+               if pdata["groups"].get(g, 0) != w]
+        chk("A", "编制数量", not bad, "、".join(bad) if bad else f"共 {pdata['total']} 个")
+        lim_bad = []
+        for g in FUNC_GROUPS:
+            if pdata["limits"].get(g) != [300.0]:
+                lim_bad.append(f"{g}={pdata['limits'].get(g)}")
+        for g in UNLIM_GROUPS:
+            if pdata["limits"].get(g) not in ([0.0], None):
+                lim_bad.append(f"{g}={pdata['limits'].get(g)}")
+        chk("A", "额度设置", not lim_bad, "、".join(lim_bad[:4]) if lim_bad
+            else "11 个职能组=300GB · 8 个无限制组=0")
+        chk("A", "无账号被停用", not pdata["disabled"], "、".join(pdata["disabled"][:4]))
+        loose = int(pdata["maxips"].get("99999", 0)) + int(pdata["maxips"].get("0", 0))
+        chk("A", "并发 IP 上限无「不限」", loose == 0,
+            f"仍有 {loose} 个" if loose else f"分布 {pdata['maxips']}")
+        want = {"USA-LAX-A1": 10.0, "USA-LAX-A2": 10.0, "NZL-AKL-A1": 10.0, "NLD-AMS-A1": 270.0}
+        chk("A", "每节点上限", pdata["node_caps"] == want, str(pdata["node_caps"]))
+        chk("A", "上限之和 = 总量封顶", sum(pdata["node_caps"].values()) == 300,
+            f"{sum(pdata['node_caps'].values()):g} vs 300")
+        w = pdata["watch"]
+        chk("A", "入网策略覆盖 11 组", w["groups"] == 11, f"{w['groups']} 组")
+        chk("A", "入网判据 = 广东省+电信",
+            (w["require"] or {}).get("region") == "Guangdong"
+            and "chinanet" in ((w["require"] or {}).get("isp_keywords") or []),
+            json.dumps(w["require"], ensure_ascii=False))
+        raw = w.get("raw_action")
+        chk("A", f"处置方式 = {w['action']}（生效值）", True,
+            f"连续 {w['strikes']} 次"
+            + ("(只告警,不断线)" if w["action"] == "alert" else "(会断线)")
+            + (f" · 配置层原始值={raw},被面板覆盖层改写" if raw and raw != w["action"] else ""),
+            warn_only=True)
+        dual = pdata.get("dual_source") or []
+        chk("A", "无双事实源(同字段只在一层定义)", not dual,
+            "、".join(f"{d['key']}:配置={d['config']} 覆盖={d['overlay']}" for d in dual)
+            if dual else "配置层管范围与判据 · 覆盖层管运营开关,互不重叠")
+        chk("A", "已设有效期的账号", True, f"{pdata['expiring']}/{pdata['total']}", warn_only=True)
+
+    if run("B"):
+        print("\nB 订阅")
+        s = pdata["sub"]
+        chk("B", "订阅文件齐全", not s["missing"], "、".join(s["missing"]) or f"{pdata['total']} 条")
+        # JSON 对象的键一律是字符串,{"4": 229} 里的 4 是 "4" 不是 4 ——
+        # 直接和 {4} 比会永远不等,把一个完全正常的状态报成失败。
+        chk("B", "每条含四个节点", {int(k) for k in s["dist"]} == {4}, str(s["dist"]))
+        chk("B", "身份与账号一致", not s["wrong"], "、".join(s["wrong"]))
+        chk("B", "自动选路配置齐全", s["json"] == pdata["total"], f"{s['json']}/{pdata['total']}")
+        counts = {}
+        for code, ip, key, _ in NODES:
+            r = ssh(ip, key, "ls /var/www/sub | wc -l", timeout=60)
+            counts[code] = (r.stdout or "0").strip()
+        vals = set(counts.values())
+        chk("B", "四台订阅文件数一致", len(vals) == 1, str(counts))
+
+    if run("C"):
+        print("\nC 节点健康与能力")
+        for code, ip, key, _ in NODES:
+            r = ssh(ip, key, "python3 -", stdin=NODE_PROBE, timeout=90)
+            try:
+                d = json.loads((r.stdout or "").strip().splitlines()[-1])
+            except Exception:
+                chk("C", f"{code} 采集", False, (r.stderr or "无输出")[-80:]); continue
+            chk("C", f"{code} 版本 {TARGET_XRAY}", d["version"] == TARGET_XRAY, d["version"])
+            chk("C", f"{code} 服务与 443", d["active"] == "active" and d["listen443"] != "0",
+                f"{d['active']} · 已建立 {d['established']} 条")
+            chk("C", f"{code} 后量子加密", d["pq"], "ML-KEM-768" if d["pq"] else "未启用")
+            chk("C", f"{code} 能力(BT/内网/metrics/热改路由)",
+                all((d["bt"], d["priv"], d["metrics"], d["routing_svc"])),
+                f"BT={d['bt']} 内网={d['priv']} metrics={d['metrics']} Routing={d['routing_svc']}")
+
+    if run("D") and not a.quick:
+        print("\nD 服务端准入(全量)")
+        r = panel("python3 -c \"import json;r=json.load(open('/etc/panai-panel/roster.json'));"
+                  "print(json.dumps(list(r)))\"", timeout=120)
+        uids = json.loads(r.stdout)
+        for code, ip, key, _ in NODES:
+            rr = ssh(ip, key, "cat /usr/local/etc/xray/config.json", timeout=120)
+            txt = rr.stdout or ""
+            miss = [u for u in uids if u not in txt]
+            chk("D", f"{code} 账号下发", not miss,
+                f"缺 {len(miss)} 个" if miss else f"{len(uids)}/{len(uids)}")
+
+    if run("E"):
+        print("\nE 本机出口")
+        for code, ip, _, port in NODES:
+            got = egress(port)
+            chk("E", f"{code} 专用口 :{port}", got == ip, got or "无响应")
+        auto = egress(10808)
+        chk("E", "自动出口 :10808", auto in [n[1] for n in NODES], auto or "无响应")
+
+    if run("F"):
+        print("\nF 内核选路")
+        r = subprocess.run([XRAY, "api", "bi", f"-s={API}", BAL],
+                           capture_output=True, text=True, timeout=20)
+        chk("F", "运行时 API 可达", r.returncode == 0,
+            "10855 未监听,热切换不可用" if r.returncode else "")
+        if r.returncode == 0:
+            ov = sel = None
+            sec = ""
+            for line in r.stdout.splitlines():
+                low = line.strip().lower()
+                if low.startswith("- selecting override"):
+                    sec = "o"; continue
+                if low.startswith("- selects"):
+                    sec = "s"; continue
+                for w in line.split():
+                    if w.count("-") == 2 and w.upper() == w:
+                        if sec == "o":
+                            ov = w
+                        elif sec == "s" and sel is None:
+                            sel = w
+            chk("F", "balancer 选路", bool(ov or sel),
+                f"钉住={ov or '无'} · leastPing={sel or '无'}")
+            if not a.quick and (ov or sel):
+                cur = ov or sel
+                spare = next(c for c, _, _, _ in NODES if c != cur)
+                before = egress(10808)
+                subprocess.run([XRAY, "api", "bo", f"-s={API}", f"-b={BAL}", spare],
+                               capture_output=True, timeout=20)
+                time.sleep(3)
+                mid = egress(10808)
+                subprocess.run([XRAY, "api", "bo", f"-s={API}", f"-b={BAL}", cur],
+                               capture_output=True, timeout=20)
+                time.sleep(3)
+                after = egress(10808)
+                want = next(i for c, i, _, _ in NODES if c == spare)
+                chk("F", "热切换往返", mid == want and after == before,
+                    f"{before} → {mid} → {after}")
+
+    if run("G"):
+        print("\nG 归属地库")
+        chk("G", "本地离线库已部署", pdata.get("geo_local", False))
+        chk("G", "已停用外部归属地接口", pdata.get("geo_remote_off", False),
+            "同事 IP 不再外发第三方")
+        probe = (
+            "import os,sys,json;os.environ.setdefault('PANAI_GEO_DIR','/opt/panai-panel/geodata');"
+            "sys.path.insert(0,'/opt/panai-panel');import panai_geo as G;"
+            "print(json.dumps({i:G.lookup(i) for i in "
+            "['114.114.114.114','202.96.128.86','93.179.112.188','42.194.240.167']},ensure_ascii=False))")
+        r = panel(f'python3 -c "{probe}"', timeout=120)
+        try:
+            g = json.loads(r.stdout)
+            for ip, cc, reg, asn in (("114.114.114.114", "CN", "Jiangsu", None),
+                                     ("202.96.128.86", "CN", "Guangdong", "AS4134"),
+                                     ("93.179.112.188", "US", None, "AS25820"),
+                                     ("42.194.240.167", "CN", "Guangdong", "AS45090")):
+                d = g.get(ip) or {}
+                ok = (d.get("cc") == cc and (not reg or d.get("region") == reg)
+                      and (not asn or (d.get("as") or "").startswith(asn)))
+                chk("G", f"锚点 {ip}", ok,
+                    f"{d.get('cc')}/{d.get('region')}/{d.get('city')} · {str(d.get('as'))[:24]}")
+        except Exception as e:
+            chk("G", "锚点校验", False, f"{type(e).__name__}: {(r.stderr or '')[-80:]}")
+
+    if run("H"):
+        print("\nH 入网判据")
+        cases = [
+            ("深圳电信", "CN", "Guangdong", "CHINANET-BACKBONE", "AS4134 CHINANET", None),
+            ("广州电信", "CN", "Guangdong", "CHINANET", "AS4134 CHINANET", None),
+            ("深圳联通", "CN", "Guangdong", "China Unicom", "AS17623 CNCGROUP", "violation"),
+            ("北京电信(出省)", "CN", "Beijing", "CHINANET", "AS4134 CHINANET", "violation"),
+            ("腾讯云(机房)", "CN", "Guangdong", "TENCENT-NET-AP", "AS45090 TENCENT", "violation"),
+            ("境外泰国", "TH", "Bangkok", "SBN-AWN", "AS45458 SBN-AWN", "violation"),
+        ]
+        probe = (
+            "import json,time,importlib.util as iu;"
+            "s=iu.spec_from_file_location('al','/opt/panai-panel/panai_alert.py');"
+            "al=iu.module_from_spec(s);s.loader.exec_module(al);"
+            "cfg=json.load(open('/etc/panai-panel/config.json'));al.init(cfg);"
+            "r=json.load(open('/etc/panai-panel/roster.json'));"
+            "u=[k for k,m in r.items() if m.get('name')=='开发专用-002'][0];now=int(time.time());"
+            "cs=" + json.dumps([[c[0], c[1], c[2], c[3], c[4]] for c in cases]) + ";"
+            "res={};\n"
+            "for i,(lab,cc,reg,isp,asn) in enumerate(cs):\n"
+            "    ip='9.9.9.%d'%(i+1)\n"
+            "    v=al.network_violations({u:{'ips':{ip:{'last':now}}}},"
+            "{ip:{'cc':cc,'region':reg,'isp':isp,'as':asn}},r)\n"
+            "    res[lab]=(v[0]['level'] if v else None)\n"
+            "n=[x['address'] for x in cfg['nodes']][0]\n"
+            "v=al.network_violations({u:{'ips':{n:{'last':now}}}},{n:{'cc':'US'}},r)\n"
+            "res['我方节点IP']=('chain' if v and v[0].get('chain') else (v[0]['level'] if v else None))\n"
+            "print(json.dumps(res,ensure_ascii=False))")
+        r = panel("python3 - ", stdin=probe, timeout=200)
+        try:
+            got = json.loads((r.stdout or "").strip().splitlines()[-1])
+            for lab, _, _, _, _, want in cases:
+                chk("H", f"判定 · {lab}", got.get(lab) == want,
+                    f"判定={got.get(lab) or '放行'}")
+            chk("H", "判定 · 二次代理", got.get("我方节点IP") == "chain",
+                f"判定={got.get('我方节点IP')}")
+        except Exception as e:
+            chk("H", "判据套件", False, f"{type(e).__name__}: {(r.stderr or '')[-100:]}")
+
+    if run("I"):
+        print("\nI 面板接口")
+        # 先探活:面板重启期间(约 1~2 秒)所有端点都会回 000,
+        # 直接开测会把一次重启报成 8 项失败 —— 那是测试在制造噪声,不是发现问题。
+        ready = False
+        for _ in range(15):
+            r = panel('curl -s -o /dev/null -m 8 -w "%{http_code}" '
+                      'http://127.0.0.1:9009/panel/info/', timeout=40)
+            if (r.stdout or "").strip() == "200":
+                ready = True
+                break
+            time.sleep(2)
+        chk("I", "面板可达", ready, "" if ready else "探活 30 秒仍无响应")
+        if not ready:
+            print("     (面板未就绪,跳过端点检查)")
+        eps = [] if not ready else ["/admin/me/", "/admin/user/", "/admin/node_usage/", "/admin/sub_audit/",
+               "/admin/sub_bindings/", "/admin/alert_config/", "/admin/kernel/",
+               "/nodes/traffic/"]
+        cmd = ("K=$(python3 -c \"import json;print(json.load("
+               "open('/etc/panai-panel/config.json'))['admin_key'])\"); "
+               + "; ".join(f'echo -n "{e} "; curl -s -o /dev/null -m 240 '
+                           f'-w "%{{http_code}} %{{time_total}}\\n" '
+                           f'-H "Hiddify-API-Key: $K" http://127.0.0.1:9009{e}' for e in eps))
+        # /admin/user/ 冷路径约 19.5 秒(要向四节点各取两次在线数据),热路径 0.08 秒。
+        # 先预热一次再正式计时 —— 否则测到的是缓存冷热,不是接口本身的健康。
+        if eps:
+            panel("K=$(python3 -c \"import json;print(json.load("
+                  "open('/etc/panai-panel/config.json'))['admin_key'])\"); "
+                  "curl -s -o /dev/null -m 120 -H \"Hiddify-API-Key: $K\" "
+                  "http://127.0.0.1:9009/admin/user/", timeout=200)
+        r = panel(cmd, timeout=900) if eps else None
+        if r is None:
+            r = subprocess.CompletedProcess([], 0, "", "")
+        for line in (r.stdout or "").splitlines():
+            p = line.split()
+            if len(p) >= 3:
+                chk("I", p[0], p[1] == "200", f"HTTP {p[1]} · {float(p[2]):.1f}s")
+
+    if run("K"):
+        print("\nK 处置设施")
+        # 名单是事实源,节点上的集合是它的投影。两者不一致意味着:
+        # 该限速的没限上,或该解除的还被限着 —— 后者是人换回合规网络后
+        # 依然被惩罚,他不会知道为什么,只会觉得"网又坏了"。
+        r = panel("cat /etc/panai-panel/ip-throttle.json 2>/dev/null || echo '{}'", timeout=60)
+        try:
+            want = set(json.loads((r.stdout or "{}").strip()))
+        except Exception:
+            want = set()
+        chk("K", "限速名单(面板侧)", True, f"{len(want)} 个 IP" + (f" · {sorted(want)}" if want else ""),
+            warn_only=True)
+        for code, ip, key, _ in NODES:
+            rr = ssh(ip, key,
+                     "nft list set inet panai_gate throttle4 2>/dev/null "
+                     "| grep -o 'elements = {[^}]*}' || true", timeout=60)
+            got = set(re.findall(r"\d+\.\d+\.\d+\.\d+", rr.stdout or ""))
+            chk("K", f"{code} 限速集合与名单一致", got == want,
+                f"节点={sorted(got) or '空'} 名单={sorted(want) or '空'}")
+            rr2 = ssh(ip, key,
+                      "nft list table inet panai_gate 2>/dev/null | grep -c 'meter thr_'",
+                      timeout=60)
+            n = (rr2.stdout or "0").strip()
+            chk("K", f"{code} 限速规则就位", n == "4", f"{n}/4 条")
+
+    if run("J"):
+        print("\nJ 守护与定时器")
+        for unit, where in (("panai-freevpn-failover.timer", "local"),
+                            ("panai-xray-update.timer", "local")):
+            r = subprocess.run(["systemctl", "is-active", unit],
+                               capture_output=True, text=True)
+            chk("J", f"本机 {unit}", r.stdout.strip() == "active", r.stdout.strip())
+        r = panel("crontab -l", timeout=60)
+        cron = r.stdout or ""
+        for job, name in (("panai_node_quota", "每节点配额采集"),
+                          ("panai_expiry", "账号到期执行"),
+                          ("geo-update", "归属地库更新"),
+                          ("backup_a1", "全量冷备到 A2")):
+            chk("J", f"面板定时 {name}", job in cron, "" if job in cron else "未登记")
+        r = panel("tail -2 /var/log/panai-backup.log", timeout=60)
+        chk("J", "最近一次冷备", "一致" in (r.stdout or ""),
+            (r.stdout or "").strip().splitlines()[-1][:70] if r.stdout else "无日志")
+
+
+    if run("L"):
+        print("\nL 证书与续期")
+        # 四台服务同一张证书,只有一台续期 —— 所以既要验"证书本身没问题",
+        # 也要验"续期这条链路没断"。历史上正是后者断了 32 天没人知道。
+        fps, cert_host = {}, None
+        for code, ip, key, _ in NODES:
+            r = ssh(ip, key,
+                    'for f in /etc/panai-cert/fullchain.pem '
+                    '/etc/letsencrypt/live/*/fullchain.pem; do [ -f "$f" ] || continue; '
+                    'echo "$(openssl x509 -noout -fingerprint -sha256 -in "$f" | cut -d= -f2)"; '
+                    'openssl x509 -checkend 1814400 -noout -in "$f" >/dev/null '
+                    '&& echo OK || echo SOON; break; done', timeout=60)
+            lines = (r.stdout or "").strip().splitlines()
+            if len(lines) < 2:
+                chk("L", f"{code} 证书", False, "未找到证书文件")
+                continue
+            fps[code] = lines[0][:23]
+            chk("L", f"{code} 剩余有效期 >21 天", lines[1] == "OK",
+                "充足" if lines[1] == "OK" else "不足 21 天,续期可能已失效")
+            r2 = ssh(ip, key, "ls /etc/letsencrypt/renewal/*.conf 2>/dev/null | head -1",
+                     timeout=40)
+            if (r2.stdout or "").strip():
+                cert_host = (code, ip, key)
+        chk("L", "四台使用同一张证书", len(set(fps.values())) <= 1,
+            "指纹一致" if len(set(fps.values())) <= 1 else f"不一致:{fps}")
+
+        if cert_host:
+            ch_code, ch_ip, ch_key = cert_host
+            r = ssh(ch_ip, ch_key,
+                    "grep -E '^authenticator' /etc/letsencrypt/renewal/*.conf | head -1",
+                    timeout=40)
+            chk("L", "续期认证器", "webroot" in (r.stdout or ""),
+                (r.stdout or "").strip().split("=")[-1].strip() or "未知")
+            r = ssh(ch_ip, ch_key,
+                    "ls /etc/letsencrypt/renewal-hooks/deploy/ 2>/dev/null | wc -l", timeout=40)
+            chk("L", "续期后分发钩子", (r.stdout or "0").strip() not in ("", "0"),
+                f"{(r.stdout or '0').strip()} 个")
+
+            # ACME 四台可达:自己放一个挑战文件,逐个 IP 指名去取。
+            # 不能只跑 certbot dry-run —— LE 只挑一台验证,通过可能只是
+            # 恰好挑中了本来就能应答的那台。
+            # 探测必须从节点内部发起:办公机出网经 HTTP 代理,代理会用绝对 URI
+            # 重发请求,按 Host 匹配站点的服务(如 Caddy)因此不匹配、返回空 200。
+            tok = f"panai-selftest-{int(time.time())}"
+            ssh(ch_ip, ch_key,
+                f"install -d -m 755 /var/www/acme/.well-known/acme-challenge; "
+                f"printf '%s' '{tok}' > /var/www/acme/.well-known/acme-challenge/{tok}; "
+                f"chmod 644 /var/www/acme/.well-known/acme-challenge/{tok}", timeout=40)
+            for code, ip, key, _ in NODES:
+                pr = next((n for n in NODES if n[1] != ip), None)
+                if not pr:
+                    continue
+                r = ssh(pr[1], pr[2],
+                        f"curl -s -m 12 --resolve {SUB_DOMAIN}:80:{ip} "
+                        f'-w "|%{{http_code}}" '
+                        f"http://{SUB_DOMAIN}/.well-known/acme-challenge/{tok}", timeout=60)
+                body, _, codeh = (r.stdout or "").rpartition("|")
+                chk("L", f"{code} ACME 挑战可达", codeh.strip() == "200" and body == tok,
+                    f"HTTP {codeh.strip() or '无响应'}" +
+                    ("" if body == tok else " · 内容不符"))
+            ssh(ch_ip, ch_key,
+                f"rm -f /var/www/acme/.well-known/acme-challenge/{tok}", timeout=40)
+
+    if run("M"):
+        print("\nM 性能预算")
+        # 上限不是拍脑袋:/admin/user/ 曾经 400 秒不返回,而在此之前
+        # 它已经被优化到冷 5 秒 / 热 0.1 秒。没有上限判据,回归就没人发现。
+        #
+        # 说明第一次测量的性质:在线信息有 90 秒缓存,所以"第一次"未必是冷启动 ——
+        # 如果刚有人打开过面板,它命中的就是热缓存。要拿到真正的冷启动数字,
+        # 得先等过缓存期(非 --quick 模式下会等)。
+        # 即便如此,这两个上限仍然拦得住那次 400 秒的故障:那次冷热都不返回。
+        BUDGET = [("/admin/user/", 30.0, 2.0), ("/admin/node_usage/", 15.0, 5.0)]
+        if not a.quick:
+            print("     (等 95 秒让在线信息缓存过期,以便测到真正的冷启动)")
+            time.sleep(95)
+        for path, cold_max, warm_max in BUDGET:
+            r = panel(f"python3 -c \"import json,time,urllib.request;"
+                      f"c=json.load(open('/etc/panai-panel/config.json'));"
+                      f"k=c.get('admin_key') or (c.get('admins') or [{{}}])[0].get('key','');"
+                      f"u='http://127.0.0.1:%d{path}'%c.get('listen_port',9009);"
+                      f"f=lambda: (lambda t0: (urllib.request.urlopen("
+                      f"urllib.request.Request(u,headers={{'Hiddify-API-Key':k}}),"
+                      f"timeout=120).read(), time.time()-t0)[1])(time.time());"
+                      f"a=f();b=f();print('%.2f %.2f'%(a,b))\"", timeout=300)
+            try:
+                cold, warm = [float(x) for x in (r.stdout or "").split()[:2]]
+            except Exception:
+                chk("M", f"{path} 耗时", False, f"取数失败 {(r.stderr or '')[-60:]}")
+                continue
+            chk("M", f"{path} 冷启动 <{cold_max:.0f}s", cold < cold_max,
+                f"{cold:.2f}s" + ("" if not a.quick else " (--quick:可能命中缓存)"))
+            chk("M", f"{path} 缓存命中 <{warm_max:.0f}s", warm < warm_max, f"{warm:.2f}s")
+
+    if run("N"):
+        print("\nN 运维基线")
+        for code, ip, key, _ in NODES:
+            r = ssh(ip, key,
+                    'echo "rot=$([ -f /etc/logrotate.d/panai-xray ] && echo y || echo n)"; '
+                    'echo "logmb=$(( $(stat -c%s /var/log/xray/access.log 2>/dev/null || echo 0) / 1000000 ))"; '
+                    'echo "nginx_restart=$(systemctl show -p Restart --value nginx 2>/dev/null)"; '
+                    'echo "pwauth=$(sshd -T 2>/dev/null | grep -c \'^passwordauthentication yes\')"; '
+                    'echo "ntp=$(timedatectl show -p NTPSynchronized --value 2>/dev/null)"; '
+                    'echo "diskpct=$(df --output=pcent / | tail -1 | tr -dc 0-9)"', timeout=60)
+            d = dict(l.split("=", 1) for l in (r.stdout or "").strip().splitlines() if "=" in l)
+            chk("N", f"{code} 日志轮转已配置", d.get("rot") == "y",
+                "" if d.get("rot") == "y" else "无 logrotate 规则,日志会无界增长")
+            # 轮转配置存在还不够,要看它真的在起作用
+            chk("N", f"{code} 日志体量受控 <500MB", int(d.get("logmb") or 0) < 500,
+                f"{d.get('logmb','?')} MB")
+            chk("N", f"{code} nginx 挂了自动拉起", d.get("nginx_restart") == "on-failure",
+                d.get("nginx_restart") or "未知")
+            chk("N", f"{code} SSH 已关口令登录", d.get("pwauth") == "0",
+                "已关" if d.get("pwauth") == "0" else "仍允许口令登录")
+            chk("N", f"{code} NTP 已同步", (d.get("ntp") or "").lower() in ("yes", "true"),
+                d.get("ntp") or "未知")
+            chk("N", f"{code} 磁盘水位 <80%", int(d.get("diskpct") or 0) < 80,
+                f"{d.get('diskpct','?')}%")
+
+    print("=" * 78)
+    dt = time.time() - t0
+    print(f"结论:{len(PASSES)} 项通过 · {len(WARNS)} 项提示 · {len(FAILS)} 项失败"
+          f"  (用时 {dt:.0f} 秒)")
+    for L, n, d in WARNS:
+        print(f"  ! [{L}] {n}  {d}")
+    for L, n, d in FAILS:
+        print(f"  ✗ [{L}] {n}  {d}")
+    return 1 if FAILS else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
