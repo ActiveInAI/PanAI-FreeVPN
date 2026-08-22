@@ -531,9 +531,13 @@ class ArchITokenVPNTray:
             modal=True, message_type=Gtk.MessageType.WARNING,
             buttons=Gtk.ButtonsType.OK_CANCEL,
             text=f"把本机出网身份切换到 {name}?")
-        dlg.format_secondary_text(
-            f"当前:{cur or '未知'}\n\n"
-            "身份写在出站配置里,切换必须重启 Xray —— **当前所有连接会断开**,\n"
+        # format_secondary_text 不渲染 markdown —— 写 ** 只会把星号原样显示出来。
+        # 要加粗必须用 Pango 标记 + format_secondary_markup;
+        # 而用 markup 就得自己转义插值,否则账号名里的 & < > 会让整段标记解析失败。
+        dlg.format_secondary_markup(
+            f"当前:{GLib.markup_escape_text(cur or '未知')}\n\n"
+            "身份写在出站配置里,切换必须重启 Xray —— "
+            "<b>当前所有连接会断开</b>,\n"
             "包括正在进行的下载与会话。节点切换不断连,身份切换做不到。\n\n"
             "脚本会先备份并校验配置,重启后逐条实测四个出口;\n"
             "任一条不通会自动回滚到当前身份。")
