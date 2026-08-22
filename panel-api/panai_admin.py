@@ -17,6 +17,11 @@ CFG = {}
 _LOCK = threading.RLock()
 NFT = "inet panai_gate"
 PORT = "443"
+# 令牌桶速率。实测(2026-08-22,A2,单条 TCP 下载 5MB):
+#   限速前 1966 KB/s → 限速中 162 KB/s → 解除后 1875 KB/s
+# 稳态高于标称值,原因是 GSO 大段配合默认突发额度会整段放行。
+# 没有把标称值改小去凑那个数 —— 那是拿一次测量去拟合。文档按实测写。
+RATE = "100 kbytes/second"
 
 # 建表脚本(幂等:表在就跳过)。注意 nft 用大量 {},故用 .replace 注入,勿用 str.format。
 _SETUP = (
@@ -39,10 +44,39 @@ _SETUP = (
     "  chain acct_out { type filter hook output priority 5; policy accept;\n"
     "    tcp sport __P__ update @down4 { ip daddr }\n"
     "    tcp sport __P__ update @down6 { ip6 daddr }\n"
+    "    tcp sport __P__ ip  daddr @throttle4 meter thr_dn4 size 65535"
+    " { ip  daddr limit rate over __R__ } drop\n"
+    "    tcp sport __P__ ip6 daddr @throttle6 meter thr_dn6 size 65535"
+    " { ip6 daddr limit rate over __R__ } drop\n"
+    "  }\n"
+    "  set throttle4 { type ipv4_addr; }\n"
+    "  set throttle6 { type ipv6_addr; }\n"
+    "  chain throttle_in { type filter hook input priority -4; policy accept;\n"
+    "    tcp dport __P__ ip  saddr @throttle4 meter thr_up4 size 65535"
+    " { ip  saddr limit rate over __R__ } drop\n"
+    "    tcp dport __P__ ip6 saddr @throttle6 meter thr_up6 size 65535"
+    " { ip6 saddr limit rate over __R__ } drop\n"
     "  }\n"
     "}\n"
     "NFTEOF\n"
-).replace("__T__", NFT).replace("__P__", PORT)
+    # 上面的建表只在"表不存在"时跑。四台现役节点的表早就建好了,
+    # 而限速集合与规则当初是手工加的、从没进过这个模板 ——
+    # 于是它们只活在内核里,代码里重建不出来。表一旦被清掉,
+    # `nft add element throttle4` 会因集合不存在而失败,错误还被 2>/dev/null 吞掉:
+    # 限速静默消失,没有任何人会知道。所以这里再补一段**无条件**的幂等补齐,
+    # 让老节点也长出这些设施。
+    "nft list set __T__ throttle4 >/dev/null 2>&1 || "
+    "nft add set __T__ throttle4 '{ type ipv4_addr; }' 2>/dev/null\n"
+    "nft list set __T__ throttle6 >/dev/null 2>&1 || "
+    "nft add set __T__ throttle6 '{ type ipv6_addr; }' 2>/dev/null\n"
+    "nft list chain __T__ throttle_in >/dev/null 2>&1 || { "
+    "nft add chain __T__ throttle_in "
+    "'{ type filter hook input priority -4; policy accept; }' 2>/dev/null; "
+    "nft add rule __T__ throttle_in tcp dport __P__ ip saddr @throttle4 "
+    "meter thr_up4 size 65535 '{ ip saddr limit rate over __R__ }' drop 2>/dev/null; "
+    "nft add rule __T__ throttle_in tcp dport __P__ ip6 saddr @throttle6 "
+    "meter thr_up6 size 65535 '{ ip6 saddr limit rate over __R__ }' drop 2>/dev/null; }\n"
+).replace("__T__", NFT).replace("__P__", PORT).replace("__R__", RATE)
 
 
 def init(cfg):
