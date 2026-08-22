@@ -5,6 +5,7 @@ import SouthRoundedIcon from '@mui/icons-material/SouthRounded';
 import NorthRoundedIcon from '@mui/icons-material/NorthRounded';
 import MemoryRoundedIcon from '@mui/icons-material/MemoryRounded';
 import { useServerStatus, useUsers } from '../lib/api';
+import { useEncryptionFacts } from '../lib/facts';
 import { GOLD_GRADIENT } from '../theme';
 
 function fmtBytes(n = 0) {
@@ -36,6 +37,7 @@ function StatCard({ icon, label, value, sub, accent }: {
 }
 
 export default function Dashboard() {
+  const enc = useEncryptionFacts();
   const ss = useServerStatus();
   const users = useUsers();
   const sys = ss.data?.stats?.system ?? {};
@@ -82,11 +84,11 @@ export default function Dashboard() {
             <CardContent>
               <Typography variant="h6" sx={{ mb: 1 }}>加密 / 协议</Typography>
               <Stack spacing={1}>
-                <Row k="核心" v="Xray-core (latest)" />
-                <Row k="传输安全" v="REALITY · 伪装 www.apple.com" />
-                <Row k="数据加密" v="ML-KEM-768 后量子 (mlkem768x25519plus)" hot />
-                <Row k="端口" v="443" />
-                <Row k="节点" v="美国LAX-A1 · 荷兰AMS-A1 · 美国LAX-A2" />
+                <Row k="核心" v={enc.core} />
+                <Row k="传输安全" v={enc.reality} />
+                <Row k="数据加密" v={enc.crypto} hot={enc.pq} />
+                <Row k="端口" v={enc.port} />
+                <Row k="节点" v={enc.nodes} />
               </Stack>
             </CardContent>
           </Card>

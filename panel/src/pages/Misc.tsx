@@ -10,6 +10,7 @@ import ShoppingCartRoundedIcon from '@mui/icons-material/ShoppingCartRounded';
 import RocketLaunchRoundedIcon from '@mui/icons-material/RocketLaunchRounded';
 import { useAdmins, useStartDeploy, useDeployStatus, useNodeTraffic,
   useAlertConfig, useSetWatch } from '../lib/api';
+import { useEncryptionFacts } from '../lib/facts';
 import { GOLD_GRADIENT } from '../theme';
 
 // 搬瓦工返佣链接：买机器走此链接（free-VPN 靠 VPS 返佣变现）
@@ -243,6 +244,7 @@ function AutoDeployCard() {
 }
 
 export function Nodes() {
+  const enc = useEncryptionFacts();
   const traffic = useNodeTraffic();
   const nodes = traffic.data?.nodes ?? [];
   return (
@@ -269,7 +271,7 @@ export function Nodes() {
                 <Box>
                   <Typography sx={{ fontWeight: 700 }}>{flagOf(t.code)} {t.code}</Typography>
                   <Typography variant="caption" color="text.secondary">
-                    {t.label} · {t.address}:443
+                    {t.label} · {t.address}:{enc.port}
                   </Typography>
                 </Box>
               </Stack>
@@ -316,6 +318,7 @@ function KV({ k, v, hot }: { k: string; v: string; hot?: boolean }) {
 }
 
 export function Settings() {
+  const enc = useEncryptionFacts();
   // 节点列表实时取自 /nodes/traffic/,不再写死 —— 写死会漏掉后来新增的节点
   const nodes = useNodeTraffic().data?.nodes ?? [];
   const nodeList = nodes.length ? nodes.map((n) => n.code).join(' / ') : '读取中…';
@@ -385,10 +388,11 @@ export function Settings() {
               <KV k="产品" v="Arch-GPT VPN" />
               <KV k="内核" v="PanAI-FreeVPN" />
               <KV k="管理引擎" v="自研后端 · 直管 Xray" hot />
-              <KV k="代理核心" v="Xray-core (latest)" />
-              <KV k="数据加密" v="ML-KEM-768 后量子" hot />
-              <KV k="传输安全" v="REALITY · www.apple.com" />
-              <KV k="端口" v="443" />
+              <KV k="代理核心" v={enc.core} />
+              <KV k="数据加密" v={enc.crypto} hot={enc.pq} />
+              <KV k="传输安全" v={enc.reality} />
+              <KV k="端口" v={enc.port} />
+              <KV k="节点" v={enc.nodes} />
             </Stack>
           </CardContent></Card>
         </Grid>
