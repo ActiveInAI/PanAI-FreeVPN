@@ -50,9 +50,6 @@ export interface ApiUser {
   device?: string;
   kind?: 'device' | 'shared';
   max_ips?: number;
-  allow_cities?: string[];
-  allow_isp?: string[];
-  allow_enforce?: boolean;
   online_nodes?: string[];
   online_ips?: number;
   sub_urls?: { links?: string; xray_config?: string };
