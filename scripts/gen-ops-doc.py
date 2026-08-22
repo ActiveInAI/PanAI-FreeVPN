@@ -194,8 +194,16 @@ nav.toc a:hover{background:var(--panel2)}
 nav.toc a.sub2{font-size:12px;padding-left:22px;color:var(--muted)}
 nav.toc a.active{background:var(--panel2);border-left-color:var(--gold);color:var(--gold)}
 nav.toc details{margin:0}
-nav.toc summary{list-style:none;cursor:pointer}
+/* summary 本身就是开关。原先里面套了个 <a href="#s-subs">,点击被链接吃掉、
+   页面跳转但永远收不起来 —— 一个可点却不响应的控件比没有更让人困惑。 */
+nav.toc summary{list-style:none;cursor:pointer;display:flex;align-items:center;
+justify-content:space-between;padding:5px 10px;border-radius:6px;font-size:12px;
+color:var(--muted);user-select:none}
+nav.toc summary:hover{background:var(--panel2);color:var(--gold)}
 nav.toc summary::-webkit-details-marker{display:none}
+nav.toc summary .caret{transition:transform .15s;font-size:10px}
+nav.toc details[open] summary .caret{transform:rotate(180deg)}
+nav.toc summary .n{font-size:11px;opacity:.75}
 main{flex:1;min-width:0;max-width:1180px;margin:0 auto;padding:20px 22px 60px}
 section{margin-bottom:30px;scroll-margin-top:14px}
 h2{font-size:17px;color:var(--gold);border-bottom:1px solid var(--line);padding-bottom:7px}
@@ -367,7 +375,8 @@ def build(data, fleet, no_fleet=False, safe=False):
         toc.append(f'<a href="#{sid}">{esc(title)}</a>')
         if sid == "s-subs" and not safe:
             toc.append("<details open><summary>")
-            toc.append('<a href="#s-subs" class="sub2">按分组 ▾</a></summary>')
+            toc.append(f'<span>按分组</span><span class="n">{len(groups)} 组 '
+                       f'<span class="caret">▾</span></span></summary>')
             for g in groups:
                 toc.append(f'<a class="sub2" href="#{gid(g)}">{esc(g)} '
                            f'<span class="note">{len(by_group[g])}</span></a>')

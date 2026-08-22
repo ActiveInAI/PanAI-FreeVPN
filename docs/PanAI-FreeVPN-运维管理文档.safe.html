@@ -21,8 +21,16 @@ nav.toc a:hover{background:var(--panel2)}
 nav.toc a.sub2{font-size:12px;padding-left:22px;color:var(--muted)}
 nav.toc a.active{background:var(--panel2);border-left-color:var(--gold);color:var(--gold)}
 nav.toc details{margin:0}
-nav.toc summary{list-style:none;cursor:pointer}
+/* summary 本身就是开关。原先里面套了个 <a href="#s-subs">,点击被链接吃掉、
+   页面跳转但永远收不起来 —— 一个可点却不响应的控件比没有更让人困惑。 */
+nav.toc summary{list-style:none;cursor:pointer;display:flex;align-items:center;
+justify-content:space-between;padding:5px 10px;border-radius:6px;font-size:12px;
+color:var(--muted);user-select:none}
+nav.toc summary:hover{background:var(--panel2);color:var(--gold)}
 nav.toc summary::-webkit-details-marker{display:none}
+nav.toc summary .caret{transition:transform .15s;font-size:10px}
+nav.toc details[open] summary .caret{transform:rotate(180deg)}
+nav.toc summary .n{font-size:11px;opacity:.75}
 main{flex:1;min-width:0;max-width:1180px;margin:0 auto;padding:20px 22px 60px}
 section{margin-bottom:30px;scroll-margin-top:14px}
 h2{font-size:17px;color:var(--gold);border-bottom:1px solid var(--line);padding-bottom:7px}
@@ -70,7 +78,7 @@ transition:opacity .16s,transform .16s;z-index:99}
 @media print{nav.toc,.cp-btn,#toast{display:none}body{background:#fff;color:#000}}
 </style></head><body>
 <header><h1>PanAI-FreeVPN · 运维管理文档</h1>
-<div class="sub">四节点 · ML-KEM-768 后量子加密 · 229 个账号 · 生成时间 2026-08-22 20:07
+<div class="sub">四节点 · ML-KEM-768 后量子加密 · 229 个账号 · 生成时间 2026-08-22 20:55
 · 由 <code>scripts/gen-ops-doc.py</code> 从生产数据生成,请勿手工编辑</div></header>
 <div class="wrap"><nav class="toc"><div class="t">目录</div><a href="#s-conclusion">当前生产结论</a><a href="#s-nodes">节点</a><a href="#s-policy">编制与策略</a><a href="#s-clients">客户端</a><a href="#s-enforce">违规处置分级</a><a href="#s-subs">订阅地址与二维码</a><a href="#s-panel">管理面板</a><a href="#s-ops">运维基线</a><a href="#s-cert">证书与续期</a><a href="#s-accept">验收自检</a><a href="#s-source">数据来源与署名</a></nav><main>
 
