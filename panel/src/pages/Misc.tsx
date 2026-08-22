@@ -338,6 +338,7 @@ export function Settings() {
             <Typography variant="h6" sx={{ mb: 1 }}>品牌 / 部署</Typography>
             <Stack spacing={0.5}>
               <KV k="产品" v="Arch-GPT VPN" />
+              <KV k="内核" v="PanAI-FreeVPN" />
               <KV k="管理引擎" v="自研后端 · 直管 Xray" hot />
               <KV k="代理核心" v="Xray-core (latest)" />
               <KV k="数据加密" v="ML-KEM-768 后量子" hot />

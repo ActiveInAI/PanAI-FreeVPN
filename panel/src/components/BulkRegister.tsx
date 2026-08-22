@@ -1,9 +1,10 @@
 // PanAI-FreeVPN — 批量登记归属人与设备
 // Copyright (C) 2026 PanAI
 //
-// 为什么需要它:229 个账号里绝大多数的 owner / device 是空的,而违规告警要说清
-// "谁、用什么设备"才有意义 —— 没有归属人,告警只能指到一个编号,追不到人。
-// 逐个改 229 次没人会真的做完,所以入口必须是"导出 → 在表格里填 → 粘回来"。
+// 现行口径是按编号称呼(管理专用-001、开发专用-002),告警与报表都用编号,
+// 归属留空是正常状态 —— 这个入口是给"需要落到具体人员"的那天准备的,
+// 不是一件待办。逐个改 229 次没人会真的做完,所以入口必须是
+// "导出 → 在表格里填 → 粘回来"。
 //
 // 提交前先在本地对一遍名册:编号对不上的行当场标红,而不是提交后才由后端告知。
 // 后端同样会回报找不到的行 —— 两道都要有,前端这道是为了让人在提交前就改对。
@@ -70,7 +71,7 @@ function downloadCsv(users: ApiUser[]) {
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
-  a.download = `PanAI-FreeVPN-名册-${new Date().toISOString().slice(0, 10)}.csv`;
+  a.download = `Arch-GPT-VPN-名册-${new Date().toISOString().slice(0, 10)}.csv`;
   document.body.appendChild(a);
   a.click();
   document.body.removeChild(a);
@@ -127,9 +128,10 @@ export default function BulkRegister({ open, onClose, users }: {
       <DialogContent>
         <Alert severity="info" sx={{ mb: 2 }}>
           <AlertTitle>只写归属人与设备两个字段</AlertTitle>
-          不改配额、不改开关、不动订阅。当前 {users.length} 个账号中已登记
+          不改配额、不改开关、不动订阅。当前 {users.length} 个账号中已填写
           <strong> {filled} </strong>个。
-          归属人为空时,违规告警只能指到编号、追不到人。
+          现行口径是<strong>按编号称呼</strong>(管理专用-001、开发专用-002),
+          告警与报表都用编号 —— 这里留空是正常的。需要落到具体人员时再填。
         </Alert>
 
         <Stack direction="row" spacing={1} sx={{ mb: 2 }}>

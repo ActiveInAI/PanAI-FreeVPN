@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (C) 2026 PanAI
-# Arch-GPT-VPN 面板后端 —— 替代 Hiddify,直管本机 raw xray(VLESS Reality + mlkem768)。
+# PanAI-FreeVPN 面板后端 —— 替代 Hiddify,直管本机 raw xray(VLESS Reality + mlkem768)。
 # 把原 8770(user-manage.py)的用户管理逻辑,以 Hiddify-v2 兼容形状暴露给 React 面板(8443)。
 # 零第三方依赖(标准库 http.server),部署在 CA 节点本地,直接读写本机 xray 配置。
 #
@@ -41,7 +41,7 @@ DEFAULTS = {
     "admin_key": "",                       # 必填:登录用的密钥(也是 admin link 里的段)
     "admin_name": "Arch-GPT-VPN Admin",
     "admins": [],                           # 可选:独立可撤销的额外管理员
-    "version": "1.0.0-arch-gpt-vpn",
+    "version": "1.0.0",
     "xray_config": "/usr/local/etc/xray/config.json",
     "xray_bin": "/usr/local/bin/xray",
     "xray_service": "xray",
@@ -942,7 +942,7 @@ def bulk_register(rows):
 
 
 class H(BaseHTTPRequestHandler):
-    server_version = "ArchGptVpnPanelAPI"
+    server_version = "PanAIFreeVpnPanelAPI"
 
     def _send(self, code, obj):
         body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
@@ -1182,7 +1182,7 @@ def main():
         except Exception as e:
             print("conn collector init failed:", e)
     srv = ThreadingHTTPServer((CFG["listen_host"], CFG["listen_port"]), H)
-    print(f"Arch-GPT-VPN panel API on {CFG['listen_host']}:{CFG['listen_port']}")
+    print(f"PanAI-FreeVPN panel API on {CFG['listen_host']}:{CFG['listen_port']}")
     srv.serve_forever()
 
 

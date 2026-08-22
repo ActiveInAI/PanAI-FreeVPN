@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (C) 2026 PanAI
-# Arch-GPT-VPN 异常告警引擎。检测 → 去重/冷却 → 多渠道推送(飞书App / 企业微信webhook)+ 落库。
+# PanAI-FreeVPN 异常告警引擎。检测 → 去重/冷却 → 多渠道推送(飞书App / 企业微信webhook)+ 落库。
 # 触发(用户全选):多国IP同现 / 在线IP超阈值 / 出现全新IP / 异地登陆 / 每次自动封。
 # 渠道配置在 /etc/panai-panel/config.json 的 "alerts" 块;缺凭证则只落库+面板红条,不报错。
 # 诚实:个人微信无官方推送 API,这里"微信"=企业微信群机器人 webhook(官方可行)。

@@ -86,10 +86,27 @@ export default function Users() {
   const cols: GridColDef<ApiUser>[] = [
     { field: 'name', headerName: '用户名', flex: 1, minWidth: 120 },
     {
-      field: 'role', headerName: '角色 / 默认节点', width: 140,
-      renderCell: (p) => p.row.role === 'dev'
-        ? <Chip size="small" color="info" label="开发 · 93" />
-        : <Chip size="small" color="warning" variant="outlined" label="业务 · 185" />,
+      // 原先这里是"角色 / 默认节点"。生产里 roles 的 dev 与 business 都覆盖
+      // 全部四个节点,而且 229 个账号全是 business —— 那一列对每一行都在说
+      // 同一句假话,换成归属信息。
+      //
+      // 归属暂不落到具体人员:现行口径就是按编号称呼(管理专用-001、开发专用-002)。
+      // 所以未登记不是待办、不标警色 —— 把既定做法显示成"缺失",会让人去补一件
+      // 本来就没打算做的事。需要落到人时用「批量登记归属」填,这一列自然会变。
+      field: 'owner', headerName: '归属 / 设备', width: 170, sortable: true,
+      renderCell: (p) => {
+        const o = p.row.owner || '';
+        const d = p.row.device || '';
+        if (!o && !d) {
+          return <Typography variant="caption" color="text.secondary">按编号称呼</Typography>;
+        }
+        return (
+          <Box sx={{ lineHeight: 1.3, py: 0.5 }}>
+            <Typography variant="body2" sx={{ fontWeight: 600 }}>{o || '—'}</Typography>
+            <Typography variant="caption" color="text.secondary">{d || '按编号称呼'}</Typography>
+          </Box>
+        );
+      },
     },
     {
       field: 'usage', headerName: '用量 / 限额', flex: 1.1, minWidth: 170, sortable: false,
@@ -187,11 +204,11 @@ export default function Users() {
             <TextField label="用户名 / 成员代号" fullWidth autoFocus
               value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })}
               placeholder="如 alice-laptop（留空自动生成）" />
-            <TextField label="角色（决定默认节点）" select fullWidth
+            <TextField label="角色" select fullWidth
               value={form.role} onChange={(e) => setForm({ ...form, role: e.target.value })}
-              helperText={form.role === 'dev' ? '开发人员 → 默认 USA-LAX-A1(93),备用 LA2' : '业务/新用户 → 默认 NLD-AMS-A1(185),备用 LA2'}>
-              <MenuItem value="business">业务人员 / 新用户（默认 185）</MenuItem>
-              <MenuItem value="dev">开发人员（默认 93）</MenuItem>
+              helperText="四个节点对所有账号开放,角色不再决定节点;能连哪些节点由额度与节点白名单决定">
+              <MenuItem value="business">业务 / 新用户</MenuItem>
+              <MenuItem value="dev">开发</MenuItem>
             </TextField>
             <TextField label="备注（可选）" fullWidth
               value={form.comment} onChange={(e) => setForm({ ...form, comment: e.target.value })} />
