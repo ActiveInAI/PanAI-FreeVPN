@@ -1,0 +1,329 @@
+// PanAI-FreeVPN — 设备与连接(运维核心页)
+// Copyright (C) 2026 PanAI
+//
+// 一屏掌握"谁、用什么设备、从哪里、连在哪个节点",并就地处置:
+// 一键下线 / 停用恢复 / 封禁解封 IP。
+import { Fragment, useMemo, useState } from 'react';
+import {
+  Box, Card, CardContent, Typography, Table, TableBody, TableCell, TableHead,
+  TableRow, Chip, IconButton, Tooltip, Collapse, Stack, TextField, InputAdornment,
+  Button, Alert, AlertTitle, LinearProgress, Snackbar, Dialog, DialogTitle,
+  DialogContent, DialogContentText, DialogActions,
+} from '@mui/material';
+import KeyboardArrowDownIcon from '@mui/icons-material/KeyboardArrowDown';
+import KeyboardArrowRightIcon from '@mui/icons-material/KeyboardArrowRight';
+import LogoutRoundedIcon from '@mui/icons-material/LogoutRounded';
+import BlockRoundedIcon from '@mui/icons-material/BlockRounded';
+import LockOpenRoundedIcon from '@mui/icons-material/LockOpenRounded';
+import PlayArrowRoundedIcon from '@mui/icons-material/PlayArrowRounded';
+import PauseRoundedIcon from '@mui/icons-material/PauseRounded';
+import SearchRoundedIcon from '@mui/icons-material/SearchRounded';
+import InfoOutlinedIcon from '@mui/icons-material/InfoOutlined';
+import {
+  useConnections, useKick, useSetEnable, useBlockIp, useUnblockIp,
+  type ConnUser, type ConnIp,
+} from '../lib/api';
+
+const EMPTY_USERS: ConnUser[] = [];
+
+function ago(ts?: number) {
+  if (!ts) return '—';
+  const s = Math.max(0, Math.floor(Date.now() / 1000) - ts);
+  if (s < 60) return `${s} 秒前`;
+  if (s < 3600) return `${Math.floor(s / 60)} 分钟前`;
+  if (s < 86400) return `${Math.floor(s / 3600)} 小时前`;
+  return `${Math.floor(s / 86400)} 天前`;
+}
+
+function place(ip: ConnIp) {
+  const g = ip.geo;
+  if (!g) return '—';
+  return [g.cc, g.city, g.isp].filter(Boolean).join(' · ') || '—';
+}
+
+function clientLabel(ip: ConnIp) {
+  const c = ip.client;
+  if (!c?.app) return '—';
+  return [c.app, c.os, c.version].filter(Boolean).join(' / ');
+}
+
+function StatCard({ label, value, hint }: { label: string; value: React.ReactNode; hint?: string }) {
+  return (
+    <Card sx={{ flex: 1, minWidth: 160 }}>
+      <CardContent>
+        <Typography variant="body2" color="text.secondary">{label}</Typography>
+        <Typography variant="h4" sx={{ fontWeight: 800, mt: 0.5 }}>{value}</Typography>
+        {hint && <Typography variant="caption" color="text.secondary">{hint}</Typography>}
+      </CardContent>
+    </Card>
+  );
+}
+
+function IpTable({ rows, title, onBlock, onUnblock }: {
+  rows: ConnIp[]; title: string;
+  onBlock: (ip: string) => void; onUnblock: (ip: string) => void;
+}) {
+  if (!rows.length) return null;
+  return (
+    <Box sx={{ mb: 2 }}>
+      <Typography variant="subtitle2" sx={{ mb: 0.5, color: 'text.secondary' }}>{title}</Typography>
+      <Table size="small">
+        <TableHead>
+          <TableRow>
+            <TableCell>IP</TableCell>
+            <TableCell>归属地 / ISP</TableCell>
+            <TableCell>客户端 / 系统</TableCell>
+            <TableCell>节点</TableCell>
+            <TableCell>最近</TableCell>
+            <TableCell align="right">操作</TableCell>
+          </TableRow>
+        </TableHead>
+        <TableBody>
+          {rows.map((r) => (
+            <TableRow key={r.ip + (r.node ?? '')}>
+              <TableCell sx={{ fontFamily: 'monospace' }}>
+                {r.ip}
+                {r.online && <Chip size="small" color="success" label="在线" sx={{ ml: 1 }} />}
+                {r.blocked && <Chip size="small" color="error" label="已封禁" sx={{ ml: 1 }} />}
+              </TableCell>
+              <TableCell>{place(r)}</TableCell>
+              <TableCell>{clientLabel(r)}</TableCell>
+              <TableCell>{r.node || (r.nodes ?? []).join(', ') || '—'}</TableCell>
+              <TableCell>{ago(r.last)}</TableCell>
+              <TableCell align="right">
+                {r.blocked ? (
+                  <Tooltip title="解除封禁">
+                    <IconButton size="small" onClick={() => onUnblock(r.ip)}>
+                      <LockOpenRoundedIcon fontSize="small" />
+                    </IconButton>
+                  </Tooltip>
+                ) : (
+                  <Tooltip title="封禁此 IP">
+                    <IconButton size="small" color="error" onClick={() => onBlock(r.ip)}>
+                      <BlockRoundedIcon fontSize="small" />
+                    </IconButton>
+                  </Tooltip>
+                )}
+              </TableCell>
+            </TableRow>
+          ))}
+        </TableBody>
+      </Table>
+    </Box>
+  );
+}
+
+export default function Devices() {
+  const { data, isLoading, isError, error } = useConnections();
+  const kick = useKick();
+  const setEnable = useSetEnable();
+  const blockIp = useBlockIp();
+  const unblockIp = useUnblockIp();
+
+  const [q, setQ] = useState('');
+  const [open, setOpen] = useState<string | null>(null);
+  const [toast, setToast] = useState('');
+  const [confirm, setConfirm] = useState<{ title: string; body: string; run: () => void } | null>(null);
+
+  const users = data?.users ?? EMPTY_USERS;
+  const filtered = useMemo(() => {
+    const k = q.trim().toLowerCase();
+    if (!k) return users;
+    return users.filter((u) =>
+      [u.name, u.owner, u.device, u.role, u.comment, u.uuid,
+       ...u.current.map((c) => c.ip), ...u.clients.map((c) => c.app)]
+        .filter(Boolean).some((v) => String(v).toLowerCase().includes(k)));
+  }, [users, q]);
+
+  const onlineUsers = users.filter((u) => u.online).length;
+  const onlineIps = users.reduce((n, u) => n + u.online_count, 0);
+  const blockedCount = Object.keys(data?.blocks ?? {}).length;
+
+  const act = (title: string, body: string, run: () => void) => setConfirm({ title, body, run });
+
+  return (
+    <Box>
+      {isLoading && <LinearProgress sx={{ mb: 2 }} />}
+      {isError && (
+        <Alert severity="error" sx={{ mb: 2 }}>
+          连接画像读取失败：{(error as Error)?.message}
+        </Alert>
+      )}
+
+      <Stack direction="row" spacing={2} sx={{ mb: 2, flexWrap: 'wrap', gap: 2 }}>
+        <StatCard label="在线用户" value={onlineUsers} hint={`共 ${users.length} 个账号`} />
+        <StatCard label="在线连接 IP" value={onlineIps} hint="同一账号多 IP 即多设备在用" />
+        <StatCard label="已封禁 IP" value={blockedCount} />
+        <StatCard label="数据时间" value={ago(data?.generated)} hint="每 60 秒自动刷新" />
+      </Stack>
+
+      {data?.unavailable && (
+        <Alert severity="info" icon={<InfoOutlinedIcon />} sx={{ mb: 2 }}>
+          <AlertTitle>采集边界(物理/协议限制,非配置缺失)</AlertTitle>
+          {Object.entries(data.unavailable).map(([k, v]) => (
+            <Typography key={k} variant="caption" component="div">· {v}</Typography>
+          ))}
+        </Alert>
+      )}
+
+      <Card>
+        <CardContent>
+          <TextField
+            fullWidth size="small" placeholder="搜索:名称 / 归属人 / 设备 / IP / 客户端"
+            value={q} onChange={(e) => setQ(e.target.value)}
+            slotProps={{ input: { startAdornment: (
+              <InputAdornment position="start"><SearchRoundedIcon fontSize="small" /></InputAdornment>
+            ) } }}
+            sx={{ mb: 2 }}
+          />
+          <Table size="small">
+            <TableHead>
+              <TableRow>
+                <TableCell sx={{ width: 40 }} />
+                <TableCell>用户 / 设备</TableCell>
+                <TableCell>归属人</TableCell>
+                <TableCell>状态</TableCell>
+                <TableCell>在线 IP</TableCell>
+                <TableCell>所在节点</TableCell>
+                <TableCell>客户端</TableCell>
+                <TableCell align="right">操作</TableCell>
+              </TableRow>
+            </TableHead>
+            <TableBody>
+              {filtered.map((u: ConnUser) => {
+                const expanded = open === u.uuid;
+                const app = u.clients.find((c) => c.kind === 'client');
+                return (
+                  <Fragment key={u.uuid}>
+                    <TableRow hover>
+                      <TableCell>
+                        <IconButton size="small" onClick={() => setOpen(expanded ? null : u.uuid)}>
+                          {expanded ? <KeyboardArrowDownIcon /> : <KeyboardArrowRightIcon />}
+                        </IconButton>
+                      </TableCell>
+                      <TableCell>
+                        <Typography sx={{ fontWeight: 600 }}>{u.name}</Typography>
+                        <Typography variant="caption" color="text.secondary">
+                          {u.device || u.kind || '—'} · {u.ip_total} 个历史 IP
+                        </Typography>
+                      </TableCell>
+                      <TableCell>{u.owner || '—'}</TableCell>
+                      <TableCell>
+                        {!u.enable
+                          ? <Chip size="small" color="warning" label="已停用" />
+                          : u.online
+                            ? <Chip size="small" color="success" label="在线" />
+                            : <Chip size="small" variant="outlined" label="离线" />}
+                      </TableCell>
+                      <TableCell>
+                        {u.online_count > 0 ? `${u.online_count} 个` : '—'}
+                        {u.max_ips > 0 && (
+                          <Typography variant="caption" color="text.secondary"> / 上限 {u.max_ips}</Typography>
+                        )}
+                      </TableCell>
+                      <TableCell>{u.online_nodes?.join(', ') || '—'}</TableCell>
+                      <TableCell>
+                        {app ? `${app.app}${app.os ? ' / ' + app.os : ''}` : '—'}
+                      </TableCell>
+                      <TableCell align="right">
+                        <Tooltip title="一键下线(断开当前全部连接)">
+                          <span>
+                            <IconButton size="small" disabled={!u.online}
+                              onClick={() => act('一键下线',
+                                `将断开【${u.name}】当前全部连接。账号仍可重新连接，如需彻底阻断请改用“停用”。`,
+                                () => kick.mutate(u.uuid, {
+                                  onSuccess: () => setToast(`已下线:${u.name}`),
+                                  onError: (e) => setToast(`下线失败:${(e as Error).message}`),
+                                }))}>
+                              <LogoutRoundedIcon fontSize="small" />
+                            </IconButton>
+                          </span>
+                        </Tooltip>
+                        {u.enable ? (
+                          <Tooltip title="停用(禁止再连接)">
+                            <IconButton size="small" color="warning"
+                              onClick={() => act('停用账号',
+                                `【${u.name}】将无法再建立任何连接，直到你恢复它。`,
+                                () => setEnable.mutate({ uuid: u.uuid, enable: false },
+                                  { onSuccess: () => setToast(`已停用:${u.name}`),
+                                    onError: (e) => setToast(`停用失败:${(e as Error).message}`) }))}>
+                              <PauseRoundedIcon fontSize="small" />
+                            </IconButton>
+                          </Tooltip>
+                        ) : (
+                          <Tooltip title="恢复上线">
+                            <IconButton size="small" color="success"
+                              onClick={() => setEnable.mutate({ uuid: u.uuid, enable: true },
+                                { onSuccess: () => setToast(`已恢复:${u.name}`),
+                                  onError: (e) => setToast(`恢复失败:${(e as Error).message}`) })}>
+                              <PlayArrowRoundedIcon fontSize="small" />
+                            </IconButton>
+                          </Tooltip>
+                        )}
+                      </TableCell>
+                    </TableRow>
+                    <TableRow>
+                      <TableCell colSpan={8} sx={{ py: 0, border: 0 }}>
+                        <Collapse in={expanded} unmountOnExit>
+                          <Box sx={{ py: 2 }}>
+                            <IpTable title="当前在线连接" rows={u.current}
+                              onBlock={(ip) => act('封禁 IP',
+                                `封禁 ${ip} 后，来自该地址的连接会被防火墙丢弃。`,
+                                () => blockIp.mutate({ ip, uuid: u.uuid, reason: '面板手动封禁' },
+                                  { onSuccess: () => setToast(`已封禁 ${ip}`),
+                                    onError: (e) => setToast(`封禁失败:${(e as Error).message}`) }))}
+                              onUnblock={(ip) => unblockIp.mutate(ip,
+                                { onSuccess: () => setToast(`已解封 ${ip}`),
+                                  onError: (e) => setToast(`解封失败:${(e as Error).message}`) })} />
+                            <IpTable title="历史连接" rows={u.history.slice(0, 20)}
+                              onBlock={(ip) => act('封禁 IP',
+                                `封禁 ${ip} 后，来自该地址的连接会被防火墙丢弃。`,
+                                () => blockIp.mutate({ ip, uuid: u.uuid, reason: '面板手动封禁' },
+                                  { onSuccess: () => setToast(`已封禁 ${ip}`),
+                                    onError: (e) => setToast(`封禁失败:${(e as Error).message}`) }))}
+                              onUnblock={(ip) => unblockIp.mutate(ip,
+                                { onSuccess: () => setToast(`已解封 ${ip}`),
+                                  onError: (e) => setToast(`解封失败:${(e as Error).message}`) })} />
+                            {u.clients.length > 0 && (
+                              <Box>
+                                <Typography variant="subtitle2" sx={{ mb: 0.5, color: 'text.secondary' }}>
+                                  客户端指纹(来自订阅拉取的 User-Agent)
+                                </Typography>
+                                <Stack direction="row" spacing={1} sx={{ flexWrap: 'wrap', gap: 1 }}>
+                                  {u.clients.slice(0, 12).map((c) => (
+                                    <Chip key={c.ua} size="small" variant="outlined"
+                                      label={`${c.app}${c.os ? ' / ' + c.os : ''}${c.version ? ' ' + c.version : ''} · ${c.count} 次`} />
+                                  ))}
+                                </Stack>
+                              </Box>
+                            )}
+                          </Box>
+                        </Collapse>
+                      </TableCell>
+                    </TableRow>
+                  </Fragment>
+                );
+              })}
+            </TableBody>
+          </Table>
+          {!isLoading && !filtered.length && (
+            <Typography sx={{ p: 3, textAlign: 'center' }} color="text.secondary">没有匹配的记录</Typography>
+          )}
+        </CardContent>
+      </Card>
+
+      <Dialog open={!!confirm} onClose={() => setConfirm(null)}>
+        <DialogTitle>{confirm?.title}</DialogTitle>
+        <DialogContent><DialogContentText>{confirm?.body}</DialogContentText></DialogContent>
+        <DialogActions>
+          <Button onClick={() => setConfirm(null)}>取消</Button>
+          <Button variant="contained" color="warning"
+            onClick={() => { confirm?.run(); setConfirm(null); }}>确认执行</Button>
+        </DialogActions>
+      </Dialog>
+
+      <Snackbar open={!!toast} autoHideDuration={3000} onClose={() => setToast('')}
+        message={toast} anchorOrigin={{ vertical: 'bottom', horizontal: 'center' }} />
+    </Box>
+  );
+}

@@ -40,7 +40,7 @@ export function BrandWordmark({ collapsed = false }: { collapsed?: boolean }) {
               letterSpacing: '-0.01em',
             }}
           >
-            Arch-GPT-VPN
+            Arch-GPT VPN
           </Typography>
           <Typography sx={{ fontSize: '.62rem', color: 'text.secondary', letterSpacing: '.18em' }}>
             SECURE · FAST · QUANTUM

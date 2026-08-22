@@ -28,7 +28,6 @@ NODES = {
         "ip": "93.179.112.188",
         "socks": 10828,
         "http": 10829,
-        "panel": "https://93.179.112.188:2053/nv9lbwry3PEtG9M2ko/panel/",
         "enabled": True,
         "note": "主节点 · 默认出口",
     },
@@ -37,7 +36,6 @@ NODES = {
         "ip": "104.194.83.102",
         "socks": 10838,
         "http": 10839,
-        "panel": "http://104.194.83.102:17485/6TD9VEbQwNYHv9RRN9/",
         "enabled": True,
         "note": "备用节点 · 当前可用",
     },
@@ -46,7 +44,6 @@ NODES = {
         "ip": "185.239.69.219",
         "socks": 10818,
         "http": 10819,
-        "panel": "https://185.239.69.219:2053/nv9lbwry3PEtG9M2ko/panel/",
         "enabled": True,
         "note": "备用节点 · 当前可用",
     },
@@ -55,10 +52,11 @@ DEFAULT_NODE = "USA-LAX-A1"
 AUTO_SOCKS_PORT = 10808
 AUTO_HTTP_PORT = 10809
 VPS_IPS = {node["ip"] for node in NODES.values()}
-OUTBOUND_TO_NODE = {"proxy-la2": "USA-LAX-A2", "proxy-la": "USA-LAX-A1", "proxy-ams": "NLD-AMS-A1"}
+OUTBOUND_TO_NODE = {code: code for code in ("USA-LAX-A1", "USA-LAX-A2", "NLD-AMS-A1", "NZL-AKL-A1")}
 APP_DIR = Path(__file__).resolve().parent
 DOWNLOAD_DIR = Path.home() / "下载"
 REGISTRY_PATH = APP_DIR / "nodes.json"
+IDENTITY_CACHE = APP_DIR / "identity-cache.json"
 REGISTER_SCRIPT = str(APP_DIR / "register-node.py")
 DEFAULT_TEMPLATE_PATHS = [
     DOWNLOAD_DIR / "PanAI-FreeVPN-运维管理文档.html",
@@ -80,12 +78,12 @@ MODE_LABELS = {
     "proxy": "系统代理（高级兜底）",
 }
 BUILTIN_NODES = json.loads(json.dumps(NODES))
-BUILTIN_OUTBOUNDS = {"USA-LAX-A2": "proxy-la2", "USA-LAX-A1": "proxy-la", "NLD-AMS-A1": "proxy-ams"}
+# outbound tag 即规范节点码,不再有 proxy-la / proxy-la2 这类缩写别名
 
 
 def node_outbound_tag(code, node=None):
     node = node or {}
-    return node.get("outbound") or BUILTIN_OUTBOUNDS.get(code) or f"proxy-{code.lower()}"
+    return node.get("outbound") or code
 
 
 def normalized_node(code, node):
@@ -115,15 +113,6 @@ def load_nodes():
     return nodes
 
 
-def save_registry_node(code, node):
-    try:
-        data = json.loads(REGISTRY_PATH.read_text(encoding="utf-8"))
-    except Exception:
-        data = {"nodes": {}}
-    data.setdefault("nodes", {})[code] = normalized_node(code, node)
-    tmp = REGISTRY_PATH.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    os.replace(tmp, REGISTRY_PATH)
 
 
 def refresh_node_globals():
@@ -170,7 +159,11 @@ class ArchITokenVPNTray:
         self.service_active = False
         self.tun_active = False
         self.mode_status = {"mode": "tun", "label": MODE_LABELS["tun"]}
-        self.active_node = DEFAULT_NODE
+        self.active_node = None
+        self.node_source = "unknown"
+        self.identity_name = None
+        self.last_uuid = None
+        self.identity_alert = False
         self.node_reachable = {}        # code -> bool(节点 443 是否可达),由 update_status 本地探测填充
         self.webrtc_server = None
         self.dot_pixbufs = {}
@@ -291,25 +284,64 @@ class ArchITokenVPNTray:
         out, _ = self.run_cmd(f"gsettings get {schema_key}")
         return out.strip().strip("'")
 
+    def balancer_selection(self):
+        """内核 balancer 的真实选路结果:(被覆盖钉住的节点, leastPing 选中的节点)。
+
+        没有 balancer 或运行时 API 不可达时返回 (None, None)。
+        """
+        out, rc = self.run_cmd(
+            "/usr/local/bin/xray api bi -s=127.0.0.1:10855 auto", timeout=8)
+        if rc != 0 or not out:
+            return None, None
+        override = selected = None
+        section = ""
+        for line in out.splitlines():
+            low = line.strip().lower()
+            if low.startswith("- selecting override"):
+                section = "override"; continue
+            if low.startswith("- selects"):
+                section = "selects"; continue
+            for code in NODES:
+                if code in line:
+                    if section == "override":
+                        override = code
+                    elif section == "selects" and selected is None:
+                        selected = code
+        return override, selected
+
     def get_active_node_code(self):
+        """返回 (节点码, 来源)。测不出时返回 (None, "unknown") —— 绝不拿默认节点
+        冒充事实,菜单显示与实际出口不符就是这么来的。
+
+        来源优先级:pinned(被钉住) > auto(leastPing 自选) > egress(实际出口 IP
+        反查) > config(按配置推断)。前两者来自内核,是"新连接会走谁"的权威答案;
+        egress 是"刚才实际走了谁"的实测证据,比读配置文件可靠。
+        """
+        override, selected = self.balancer_selection()
+        if override:
+            return override, "pinned"
+        if selected:
+            return selected, "auto"
+        for code, node in NODES.items():
+            if node.get("ip") and self.current_ip == node["ip"]:
+                return code, "egress"
         try:
             with open("/etc/xray-client/config.json", "r", encoding="utf-8") as f:
                 config = json.load(f)
             for rule in config.get("routing", {}).get("rules", []):
                 inbound_tags = set(rule.get("inboundTag", []))
                 if {"socks-auto", "http-auto"} & inbound_tags:
-                    return OUTBOUND_TO_NODE.get(rule.get("outboundTag"), DEFAULT_NODE)
+                    code = OUTBOUND_TO_NODE.get(rule.get("outboundTag"))
+                    if code:
+                        return code, "config"
         except Exception:
             pass
 
         socks_port = self.read_gsetting("org.gnome.system.proxy.socks port")
         for code, node in NODES.items():
             if socks_port == str(node["socks"]):
-                return code
-        for code, node in NODES.items():
-            if self.current_ip == node["ip"]:
-                return code
-        return DEFAULT_NODE
+                return code, "config"
+        return None, "unknown"
 
     def get_active_ports(self):
         return AUTO_SOCKS_PORT, AUTO_HTTP_PORT
@@ -339,7 +371,6 @@ class ArchITokenVPNTray:
         self.service_active = self.check_service()
         self.mode_status = self.get_mode_status()
         self.tun_active = bool(self.mode_status.get("tun_active"))
-        self.active_node = self.get_active_node_code()
         socks_port, http_port = self.get_active_ports()
         socks_ok = self.check_port(socks_port)
         http_ok = self.check_port(http_port)
@@ -350,16 +381,40 @@ class ArchITokenVPNTray:
         else:
             self.current_ip = "服务未运行"
         
+        # 出口 IP 测完之后再判定节点,让"实际出口"这一档拿到的是本轮实测值
+        self.active_node, self.node_source = self.get_active_node_code()
+
+        # 身份解析放在这里(后台线程),菜单渲染时只读结果,不会卡住界面
+        uid_now = self.local_uuid()
+        if uid_now and self.last_uuid and uid_now != self.last_uuid:
+            # 托盘自己从不改身份,所以变化一定来自外部。只告警不阻止:
+            # 锁定会让正常切换也失败,把一次能一眼看见的意外变成一个故障。
+            old_name = self.identity_name or self.last_uuid[:8]
+            self.identity_name = None
+            self.identity_alert = True
+            new_name = self.resolve_identity() or uid_now[:8]
+            self.notify(f"⚠ 本机出网账号被外部改动：{old_name} → {new_name}")
+        self.last_uuid = uid_now
+        if not self.identity_name:
+            self.identity_name = self.resolve_identity()
+
         # 更新图标状态
+        # 托盘上直接写出节点码,不必展开菜单就能看见走的是哪个节点;
+        # 📌 表示被钉住(手动或配额守护),没有则是 leastPing 自动选路。
+        tag = self.active_node or "节点未知"
+        if self.node_source == "pinned":
+            tag += " 📌"
         if self.service_active and (self.current_ip in VPS_IPS or self.tun_active):
             self.indicator.set_icon_full("network-vpn-symbolic", "已连接")
-            self.indicator.set_label(" 🟢", "")
+            self.indicator.set_label(f" 🟢 {tag}", "")
         elif self.service_active:
             self.indicator.set_icon_full("network-vpn-acquiring-symbolic", "连接中")
-            self.indicator.set_label(" 🟡", "")
+            self.indicator.set_label(f" 🟡 {tag}", "")
         else:
             self.indicator.set_icon_full("network-vpn-disconnected-symbolic", "已断开")
-            self.indicator.set_label(" 🔴", "")
+            self.indicator.set_label(" 🔴 已断开", "")
+        self.indicator.set_title(
+            f"Arch-GPT-VPN · {self.active_node or '节点未知'} · {self.current_ip}")
         
         # 本地探测各节点 443 可达性(TCP connect,短超时;供菜单显示在线/不可达)
         reach = {}
@@ -385,8 +440,31 @@ class ArchITokenVPNTray:
         )
         return rc == 0
 
+    def _local_stack_broken(self):
+        """判断"本机组件是否真的坏了",而不是上游断了。
+
+        返回 (是否损坏, 原因)。四项本地证据任一不成立即判损坏:
+          xray-client 在跑 / TUN 服务在跑 / TUN 网卡存在 / 10808 与 10809 在监听。
+        上游(机场、家宽、运营商)故障时这四项全是好的 —— 那种情况下重启本机服务
+        既救不回来,还会打断全部在建连接(手机 SSH 隧道、正在跑的任务都会被踢),
+        代价远大于收益。
+        """
+        checks = [
+            ("xray-client 未运行", is_active("xray-client")),
+            ("TUN 服务未运行", is_active("panai-freevpn-xray-tun.service")),
+            ("TUN 网卡不存在", Path("/sys/class/net/panai-freevpn").exists()),
+            ("socks 10808 未监听", self.check_port(10808)),
+            ("http 10809 未监听", self.check_port(10809)),
+        ]
+        bad = [why for why, ok in checks if not ok]
+        return (bool(bad), "、".join(bad))
+
     def watchdog_loop(self):
-        """断网自愈:连续多轮检测不通 → 自动修复(免密,无需人工)。"""
+        """断网自愈:仅在本机组件确实损坏时才重启;上游故障只提示不动手。
+
+        2026-08-21 教训:上游短暂全断(四节点与厂商 API 同时不可达)时,原逻辑无差别
+        重启 TUN + xray,把手机 SSH 隧道等在建连接全部打断,而问题本不在本机。
+        """
         time.sleep(45)  # 开机后等服务就绪
         fails = 0
         while True:
@@ -394,19 +472,47 @@ class ArchITokenVPNTray:
                 fails = 0
             else:
                 fails += 1
-                if fails >= 2:  # 连续两轮(约 2.5 分钟)断网才自愈,避免误触
-                    self.notify("检测到断网,正在自动修复…")
-                    self.set_manual_proxy()
-                    self.run_cmd("sudo -n /usr/local/bin/panai-freevpn-repair-root", timeout=60)
-                    time.sleep(6)
+                if fails >= 2:  # 连续两轮(约 2.5 分钟)不通才处置
+                    broken, why = self._local_stack_broken()
+                    if broken:
+                        self.notify(f"本机组件异常({why}),正在自动修复…")
+                        # 不再重设 gsettings 系统代理:该层已退役,重设只会让
+                        # 用户手动关掉的东西被自愈流程悄悄打开。
+                        self.run_cmd("sudo -n /usr/local/bin/panai-freevpn-repair-root", timeout=60)
+                        time.sleep(6)
+                        self.notify("自动修复完成 ✅" if self._proxy_ok()
+                                    else "自动修复后仍异常,请手动排查")
+                    else:
+                        # 本机一切正常 → 上游问题,不重启(重启只会踢掉在建连接)
+                        self.notify("外网不通,但本机服务与网卡均正常 —— "
+                                    "判定为上游故障,已跳过重启以免打断在建连接")
                     fails = 0
-                    self.notify("自动修复完成 ✅" if self._proxy_ok() else "自动修复后仍异常,请手动排查")
             time.sleep(75)
     
     def build_menu(self):
         self.menu = Gtk.Menu()
         self.rebuild_menu()
         self.indicator.set_menu(self.menu)
+
+    def append_submenu(self, label, entries):
+        """一个顶层项 + 一个子菜单。entries 为 (标签, 回调, *参数) 元组列表;
+        标签为 None 时插一条分隔线。"""
+        item = Gtk.MenuItem(label=label)
+        sub = Gtk.Menu()
+        for e in entries:
+            if e[0] is None:
+                sub.append(Gtk.SeparatorMenuItem())
+                continue
+            lab, cb, *extra = e
+            sit = Gtk.MenuItem(label=lab)
+            if cb:
+                sit.connect("activate", cb, *extra)
+            else:
+                sit.set_sensitive(False)
+            sub.append(sit)
+        item.set_submenu(sub)
+        self.menu.append(item)
+        return item
 
     def append_item(self, label, callback=None, *args, sensitive=True, markup=False):
         item = Gtk.MenuItem()
@@ -486,7 +592,7 @@ class ArchITokenVPNTray:
         
         # 标题
         self.append_item('<b>Arch-GPT-VPN 控制台</b>', markup=True)
-        self.append_item('<span foreground="#93c5fd">主 USA-LAX-A1</span> · <span foreground="#c4b5fd">备 USA-LAX-A2 / NLD-AMS-A1</span>', markup=True)
+        self.append_item('<span foreground="#93c5fd">主 USA-LAX-A1</span> · <span foreground="#c4b5fd">备 USA-LAX-A2 / NLD-AMS-A1 / NZL-AKL-A1</span>', markup=True)
         self.menu.append(Gtk.SeparatorMenuItem())
         
         # 状态
@@ -494,10 +600,25 @@ class ArchITokenVPNTray:
         status_level = "ok" if self.service_active else "bad"
         self.append_status_item(status_level, f"连接状态：{status_text}")
         
-        node = NODES.get(self.active_node, NODES[DEFAULT_NODE])
-        node_text = f"当前节点：{self.active_node} · {node['label']}"
-        node_level = "ok" if self.current_ip == node["ip"] else "warn"
+        SRC = {"pinned": "已钉住", "auto": "自动选路选中",
+               "egress": "按实际出口 IP 判定", "config": "按配置文件推断"}
+        if self.active_node:
+            node = NODES.get(self.active_node, {})
+            node_text = (f"当前节点：{self.active_node} · {node.get('label', '')}"
+                         f" · {SRC.get(self.node_source, '')}")
+            node_level = "ok" if self.current_ip == node.get("ip") else "warn"
+        else:
+            node_text = "当前节点：未知 · 运行时 API 不可达且出口 IP 未匹配,不做猜测"
+            node_level = "bad"
         self.append_status_item(node_level, node_text)
+
+        # 出问题时第一个要确认的就是"我现在用的是哪个号" —— 原先菜单里看不到,
+        # 得去翻配置文件。名册在面板那边,本机只有 uuid,所以显示前 8 位;
+        # 拿这 8 位到面板「用户管理」一搜即可对上。
+        self.append_status_item(
+            "bad" if self.identity_alert else ("ok" if self.identity else "warn"),
+            f"本机身份：{self.identity or '读取失败'}"
+            + ("  ⚠ 本轮运行期间被外部改动过" if self.identity_alert else ""))
 
         ip_text = f"出口 IP：{self.current_ip}"
         if self.current_ip in VPS_IPS:
@@ -523,11 +644,17 @@ class ArchITokenVPNTray:
         tun_level = "ok" if self.tun_active else ("warn" if mode_code == "proxy" else "bad")
         proxy_level = "warn" if manual_proxy else "ok"
         self.append_status_item(tun_level, f"TUN 路由层：{tun_text} · panai-freevpn")
-        self.append_status_item(proxy_level, f"系统代理：{proxy_text}")
+        # 这一行既是状态也是开关。上一版把它做成纯显示、另开一个可点击行,
+        # 结果用户点的是这行、没反应 —— 显示了就该能动,不该让人猜哪个是活的。
+        self.append_status_item(
+            proxy_level,
+            f"系统代理：{proxy_text}　（点击切换 · 本层已退役，TUN 已接管全部流量）",
+            self.toggle_system_proxy, manual_proxy)
         
         self.menu.append(Gtk.SeparatorMenuItem())
 
-        self.append_item('<span foreground="#94a3b8">模式切换</span>', markup=True)
+        self.append_item('<span foreground="#94a3b8">代理模式 · '
+                         'TUN 路由层（二选一）</span>', markup=True)
 
         mode_descriptions = {
             "privacy": "TUN 接管全部公网流量，所有出口走 Xray",
@@ -542,9 +669,18 @@ class ArchITokenVPNTray:
                 code,
             )
 
+
+
         self.menu.append(Gtk.SeparatorMenuItem())
 
-        self.append_item('<span foreground="#94a3b8">节点选择（点击切换出口）</span>', markup=True)
+        self.append_item('<span foreground="#94a3b8">节点选择（点击即切换，热切换不断流）</span>', markup=True)
+
+        auto_on = self.node_source == "auto"
+        self.append_status_item(
+            "ok" if auto_on else "warn",
+            "自动选路：由内核按探测延迟选最快的节点"
+            + ("（当前）" if auto_on else "（点此撤销钉住）"),
+            self.select_node, "AUTO")
 
         for code, node in NODES.items():
             selected = code == self.active_node
@@ -559,7 +695,8 @@ class ArchITokenVPNTray:
                 health = "不可达"
             elif selected and self.current_ip == node["ip"]:
                 level = "ok"
-                health = "当前出口"
+                health = "当前出口" + ("（已钉住）" if self.node_source == "pinned"
+                                    else "（自动选中）" if self.node_source == "auto" else "")
             elif selected:
                 level = "warn"
                 health = "已选择，待检测"
@@ -577,20 +714,32 @@ class ArchITokenVPNTray:
         self.menu.append(Gtk.SeparatorMenuItem())
         
         # 操作菜单
-        actions = [
-            ("🔧 一键排查修复（离线）", self.diagnose_repair),
-            ("刷新状态", lambda w: threading.Thread(target=self.update_status, daemon=True).start()),
-            ("详细连接测试", self.test_connection),
-            ("打开 WebRTC 检测页", self.open_webrtc_check),
-            ("重启 Xray / TUN 服务", self.restart_service),
-            ("复制 SOCKS5 地址（10808）", self.copy_socks),
-            ("复制 HTTP 代理地址（10809）", self.copy_http),
-            ("新增节点并导出 HTML", self.export_node_html_dialog),
-            ("打开配置文件", self.open_config),
+        # 顶层只放高频的两项,其余按"要做什么"收进三个子菜单。
+        self.append_submenu("🔧 诊断与修复", [
+            ("一键排查修复（离线，自动修复常见故障）", self.diagnose_repair),
+            ("详细连接测试（逐节点实测出口）", self.test_connection),
+            ("立即刷新状态", lambda w: threading.Thread(
+                target=self.update_status, daemon=True).start()),
+            (None, None),
             ("查看实时日志", self.open_log),
-            ("打开管理面板（Arch-GPT-VPN）", self.open_panel_web),
-        ]
-        for label, cb in actions:
+            ("WebRTC 泄漏检测", self.open_webrtc_check),
+        ])
+        self.append_submenu("📋 复制代理地址", [
+            (f"SOCKS5  127.0.0.1:{AUTO_SOCKS_PORT}", self.copy_socks),
+            (f"HTTP    127.0.0.1:{AUTO_HTTP_PORT}", self.copy_http),
+            (None, None),
+            ("两者一起复制", self.copy_both),
+            (None, None),
+            ("节点专用端口一览", self.show_node_ports),
+        ])
+        self.append_submenu("⚙️ 高级", [
+            ("打开配置文件", self.open_config),
+            (None, None),
+            ("重启 Xray / TUN 服务（会断开现有连接）", self.restart_service),
+        ])
+        self.menu.append(Gtk.SeparatorMenuItem())
+        for label, cb in (("打开管理面板（账号 / 配额 / 审计）", self.open_panel_web),
+                          ("打开运维文档", self.open_ops_doc)):
             item = Gtk.MenuItem(label=label)
             item.connect('activate', cb)
             self.menu.append(item)
@@ -627,6 +776,9 @@ class ArchITokenVPNTray:
         GLib.idle_add(self.rebuild_menu)
     
     def toggle_system_proxy(self, widget, is_on):
+        # 切完立刻重画菜单:否则要等下一轮状态刷新(最长 30 秒)才看到变化,
+        # 用户会以为没生效而反复点。
+        GLib.timeout_add(400, lambda: (self.rebuild_menu(), False)[1])
         if is_on:
             self.run_cmd("gsettings set org.gnome.system.proxy mode 'none'")
             self.notify("系统代理已关闭")
@@ -649,10 +801,50 @@ class ArchITokenVPNTray:
             self.notify(f"系统代理已开启 → {self.active_node}")
         GLib.idle_add(self.rebuild_menu)
 
+    def hot_switch(self, code):
+        """经运行时 API 改选出口:不重启进程、已有连接不中断、也不需要 root。
+        code 为 AUTO 时撤销钉住,回到 leastPing 自动选路。"""
+        arg = "-r" if code == "AUTO" else code
+        out, rc = self.run_cmd(
+            f"/usr/local/bin/xray api bo -s=127.0.0.1:10855 -b=auto {arg}", timeout=10)
+        return rc == 0, out
+
+    def confirm_restart_switch(self, code, label, err):
+        """热切换不可用时才问。回落路径要重启 Xray,已有连接会全断 ——
+        这正是此前造成断网的动作,所以绝不静默执行。"""
+        dlg = Gtk.MessageDialog(
+            modal=True, message_type=Gtk.MessageType.WARNING,
+            buttons=Gtk.ButtonsType.NONE,
+            text=f"无法热切换到 {label}")
+        dlg.format_secondary_text(
+            "运行时 API（127.0.0.1:10855）不可达，通常是 /etc/xray-client/config.json 里的 "
+            "api / observatory / routing.balancers 段丢失。\n\n"
+            "退而求其次的办法是改配置再重启 Xray —— 但重启会把当前所有连接全部断开，"
+            "包括正在进行的会话。\n\n"
+            f"错误：{(err or '')[:200]}")
+        dlg.add_button("取消（保持现状）", Gtk.ResponseType.CANCEL)
+        dlg.add_button("仍要切换（会断流）", Gtk.ResponseType.OK)
+        dlg.set_default_response(Gtk.ResponseType.CANCEL)
+        resp = dlg.run()
+        dlg.destroy()
+        if resp != Gtk.ResponseType.OK or code == "AUTO":
+            return
+
+        def do_restart():
+            r = subprocess.run(["pkexec", "/usr/bin/python3", SWITCH_SCRIPT, code],
+                               capture_output=True, text=True, timeout=45)
+            if r.returncode != 0:
+                msg = r.stderr.strip() or r.stdout.strip() or "切换失败"
+                self.notify(msg[:180])
+                GLib.idle_add(self.show_dialog, "Arch-GPT-VPN ·切换失败", msg)
+                return
+            self.notify(f"已切换出口 → {label}（经重启）")
+            self.update_status()
+        threading.Thread(target=do_restart, daemon=True).start()
+
     def select_node(self, widget, code):
-        self.active_node = code
-        node = NODES[code]
-        if not node.get("enabled", True):
+        node = NODES.get(code, {}) if code != "AUTO" else {}
+        if code != "AUTO" and not node.get("enabled", True):
             msg = (
                 f"{code} · {node['ip']} 当前未启用，已暂停切换。\n\n"
                 "请先在托盘脚本中恢复 enabled 状态，再重新切换。"
@@ -660,23 +852,17 @@ class ArchITokenVPNTray:
             self.notify(f"{code} 当前未启用，未切换")
             GLib.idle_add(self.show_dialog, "Arch-GPT-VPN ·节点未启用", msg)
             return
+        label = "自动选路" if code == "AUTO" else f"{code} · {node.get('label', '')}"
+
         def do_switch():
-            self.notify(f"正在切换出口 → {code}")
-            result = subprocess.run(
-                ["pkexec", "/usr/bin/python3", SWITCH_SCRIPT, code],
-                capture_output=True,
-                text=True,
-                timeout=45,
-            )
-            if result.returncode != 0:
-                msg = result.stderr.strip() or result.stdout.strip() or "切换失败"
-                self.notify(msg[:180])
-                GLib.idle_add(self.show_dialog, "Arch-GPT-VPN ·切换失败", msg)
+            self.notify(f"正在切换出口 → {label}")
+            ok, out = self.hot_switch(code)
+            if ok:
+                self.notify(f"已切换出口 → {label}（热切换，未重启，已有连接不中断）")
+                self.update_status()
                 return
-            self.notify(f"已切换出口 → {code} · {node['ip']}；系统代理未自动开启")
-            self.update_status()
+            GLib.idle_add(self.confirm_restart_switch, code, label, out)
         threading.Thread(target=do_switch, daemon=True).start()
-        GLib.idle_add(self.rebuild_menu)
     
     def test_connection(self, widget):
         def do_test():
@@ -716,453 +902,35 @@ class ArchITokenVPNTray:
         dialog.run()
         dialog.destroy()
 
-    def export_node_html_dialog(self, widget):
-        dialog = Gtk.Dialog(title="Arch-GPT-VPN ·新增节点导出", flags=Gtk.DialogFlags.MODAL)
-        dialog.set_default_size(900, 800)
-        dialog.set_resizable(True)
-        dialog.add_button("取消", Gtk.ResponseType.CANCEL)
-        dialog.add_button("导出 HTML", Gtk.ResponseType.OK)
 
-        grid = Gtk.Grid()
-        grid.set_column_spacing(12)
-        grid.set_row_spacing(10)
-        grid.set_margin_top(12)
-        grid.set_margin_bottom(12)
-        grid.set_margin_start(12)
-        grid.set_margin_end(12)
 
-        fields = [
-            ("node_code", "节点代码", "USA-IAD-A1"),
-            ("role", "节点角色", "新增节点"),
-            ("label", "国家城市", "美国 阿什本"),
-            ("ip", "公网 IP", ""),
-            ("remote_port", "Reality 端口", "443"),
-            ("socks", "本地 SOCKS", ""),
-            ("http", "本地 HTTP", ""),
-            ("provider", "服务商/机房", ""),
-            ("panel", "3x-ui 面板 URL", ""),
-            ("subscription", "订阅 URL", ""),
-            ("note", "运维备注", ""),
-        ]
-        entries = {}
-        for row, (key, label, default) in enumerate(fields):
-            lab = Gtk.Label(label=label)
-            lab.set_xalign(0)
-            entry = Gtk.Entry()
-            entry.set_text(default)
-            entry.set_hexpand(True)
-            grid.attach(lab, 0, row, 1, 1)
-            grid.attach(entry, 1, row, 1, 1)
-            entries[key] = entry
 
-        link_label = Gtk.Label(label="VLESS 链接")
-        link_label.set_xalign(0)
-        link_view = Gtk.TextView()
-        link_view.set_wrap_mode(Gtk.WrapMode.WORD_CHAR)
-        link_view.set_monospace(True)
-        link_view.set_size_request(-1, 96)
-        link_scroll = Gtk.ScrolledWindow()
-        link_scroll.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
-        link_scroll.add(link_view)
-        grid.attach(link_label, 0, len(fields), 1, 1)
-        grid.attach(link_scroll, 1, len(fields), 1, 1)
 
-        hint = Gtk.Label()
-        hint.set_xalign(0)
-        hint.set_line_wrap(True)
-        hint.set_text("说明：默认会导出本地 HTML，并把填写的 VLESS 链接接入本机 Xray 以支持托盘切换；不会自动切换生产节点，除非勾选“立即切换”。节点代码按 ISO 国家三字码 + IATA 城市码 + A 序号，例如 USA-LAX-A1、NLD-AMS-A1、SGP-SIN-A1。")
-        grid.attach(hint, 0, len(fields) + 1, 2, 1)
 
-        register_check = Gtk.CheckButton(label="导出后接入本机 Xray，并加入托盘节点列表")
-        register_check.set_active(True)
-        switch_check = Gtk.CheckButton(label="接入成功后立即切换到该节点")
-        switch_check.set_active(False)
-        grid.attach(register_check, 1, len(fields) + 2, 1, 1)
-        grid.attach(switch_check, 1, len(fields) + 3, 1, 1)
 
-        template_paths = [path for path in DEFAULT_TEMPLATE_PATHS if path.exists()]
-        template_check = Gtk.CheckButton(label="基于本地 HTML 模板生成新版文档")
-        template_check.set_active(bool(template_paths))
-        template_label = Gtk.Label()
-        template_label.set_xalign(0)
-        template_label.set_line_wrap(True)
 
-        def refresh_template_label():
-            if template_paths:
-                template_label.set_text("\n".join(str(path) for path in template_paths))
-            else:
-                template_label.set_text("未选择模板。将只导出独立新增节点台账。")
 
-        def choose_templates(_button):
-            chooser = Gtk.FileChooserDialog(
-                title="选择 PanAI-FreeVPN HTML 模板",
-                parent=dialog,
-                action=Gtk.FileChooserAction.OPEN,
-            )
-            chooser.add_buttons("取消", Gtk.ResponseType.CANCEL, "选择", Gtk.ResponseType.OK)
-            chooser.set_select_multiple(True)
-            chooser.set_current_folder(str(DOWNLOAD_DIR))
-            html_filter = Gtk.FileFilter()
-            html_filter.set_name("HTML 文件")
-            html_filter.add_pattern("*.html")
-            html_filter.add_pattern("*.htm")
-            chooser.add_filter(html_filter)
-            if chooser.run() == Gtk.ResponseType.OK:
-                selected = [Path(name) for name in chooser.get_filenames()]
-                for path in selected:
-                    if path not in template_paths:
-                        template_paths.append(path)
-                template_check.set_active(True)
-                refresh_template_label()
-            chooser.destroy()
 
-        def clear_templates(_button):
-            template_paths.clear()
-            template_check.set_active(False)
-            refresh_template_label()
 
-        template_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        choose_btn = Gtk.Button(label="选择模板 HTML")
-        clear_btn = Gtk.Button(label="清空模板")
-        choose_btn.connect("clicked", choose_templates)
-        clear_btn.connect("clicked", clear_templates)
-        template_box.pack_start(choose_btn, False, False, 0)
-        template_box.pack_start(clear_btn, False, False, 0)
-        grid.attach(template_check, 1, len(fields) + 4, 1, 1)
-        grid.attach(template_box, 1, len(fields) + 5, 1, 1)
-        grid.attach(template_label, 1, len(fields) + 6, 1, 1)
-        refresh_template_label()
 
-        dialog.get_content_area().pack_start(grid, True, True, 0)
-        dialog.show_all()
-        response = dialog.run()
-        if response == Gtk.ResponseType.OK:
-            data = {key: entry.get_text().strip() for key, entry in entries.items()}
-            buffer = link_view.get_buffer()
-            data["vless"] = buffer.get_text(buffer.get_start_iter(), buffer.get_end_iter(), True).strip()
-            try:
-                output_path = self.export_node_html(data)
-                status_lines = [f"已导出本地节点文档：\n{output_path}"]
-                if template_check.get_active() and template_paths:
-                    template_outputs = self.export_node_templates(data, template_paths)
-                    if template_outputs:
-                        status_lines.append(
-                            "已基于模板生成新版 HTML：\n" + "\n".join(str(path) for path in template_outputs)
-                        )
-                if register_check.get_active():
-                    self.register_node_for_switch(data)
-                    status_lines.append("已写入节点注册表，并已注入 Xray outbound。")
-                    if switch_check.get_active():
-                        self.switch_registered_node(data["node_code"].upper())
-                        status_lines.append("已切换到新增节点。")
-            except Exception as exc:
-                GLib.idle_add(self.show_dialog, "Arch-GPT-VPN ·导出失败", str(exc))
-            else:
-                self.notify(f"节点 HTML 已导出: {output_path.name}")
-                refresh_node_globals()
-                GLib.idle_add(self.rebuild_menu)
-                GLib.idle_add(
-                    self.show_dialog,
-                    "Arch-GPT-VPN ·导出完成",
-                    "\n\n".join(status_lines),
-                )
-        dialog.destroy()
 
-    def registry_payload(self, data):
-        code = data.get("node_code", "").upper()
-        return {
-            "label": data.get("label", ""),
-            "ip": data.get("ip", ""),
-            "socks": int(data["socks"]) if str(data.get("socks", "")).isdigit() else "",
-            "http": int(data["http"]) if str(data.get("http", "")).isdigit() else "",
-            "panel": data.get("panel", ""),
-            "enabled": True,
-            "note": data.get("note", ""),
-            "role": data.get("role", ""),
-            "remote_port": int(data["remote_port"]) if str(data.get("remote_port", "")).isdigit() else 443,
-            "provider": data.get("provider", ""),
-            "subscription": data.get("subscription", ""),
-            "vless": data.get("vless", ""),
-            "outbound": node_outbound_tag(code),
-        }
 
-    def register_node_for_switch(self, data):
-        code = data.get("node_code", "").upper()
-        if not data.get("vless"):
-            raise ValueError("要接入 Xray 并支持托盘切换，必须填写 VLESS 链接。")
-        payload = {"node_code": code, **self.registry_payload(data)}
-        fd, payload_path = tempfile.mkstemp(prefix="panai-freevpn-node-", suffix=".json", dir="/tmp")
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as f:
-                json.dump(payload, f, ensure_ascii=False, indent=2)
-                f.write("\n")
-            result = subprocess.run(
-                ["pkexec", "/usr/bin/python3", REGISTER_SCRIPT, payload_path],
-                capture_output=True,
-                text=True,
-                timeout=120,
-            )
-            if result.returncode != 0:
-                detail = result.stderr.strip() or result.stdout.strip() or "注册节点失败"
-                raise RuntimeError(detail)
-        finally:
-            try:
-                os.unlink(payload_path)
-            except OSError:
-                pass
-        save_registry_node(code, self.registry_payload(data))
 
-    def switch_registered_node(self, code):
-        result = subprocess.run(
-            ["pkexec", "/usr/bin/python3", SWITCH_SCRIPT, code],
-            capture_output=True,
-            text=True,
-            timeout=60,
-        )
-        if result.returncode != 0:
-            detail = result.stderr.strip() or result.stdout.strip() or "切换新增节点失败"
-            raise RuntimeError(detail)
-        self.update_status()
 
-    def export_node_html(self, data):
-        node_code = data.get("node_code", "").upper()
-        ip = data.get("ip", "")
-        remote_port = data.get("remote_port", "443") or "443"
-        self.validate_node_form(node_code, ip, remote_port)
-
-        stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-        output_path = DOWNLOAD_DIR / f"PanAI-FreeVPN-新增节点-{node_code}-{stamp}.html"
-        output_path.write_text(self.render_node_html(data, stamp), encoding="utf-8")
-        return output_path
-
-    def validate_node_form(self, node_code, ip, remote_port):
-        if not re.match(r"^[A-Z]{3}-[A-Z0-9]{3}-A[0-9]+$", node_code):
-            raise ValueError("节点代码格式应为 ISO国家三字码-IATA城市码-A序号，例如 USA-LAX-A1。")
-        if not re_match_ip(ip):
-            raise ValueError("公网 IP 格式不正确。")
-        if not str(remote_port).isdigit():
-            raise ValueError("Reality 端口必须是数字。")
-
-    def export_node_templates(self, data, template_paths):
-        node_code = data.get("node_code", "").upper()
-        self.validate_node_form(node_code, data.get("ip", ""), data.get("remote_port", "443") or "443")
-        stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-        outputs = []
-        for template_path in template_paths:
-            path = Path(template_path)
-            if not path.exists():
-                continue
-            text = path.read_text(encoding="utf-8")
-            updated = self.render_template_with_node(text, data, stamp, path.name)
-            output_name = f"{path.stem}-新增{node_code}-{stamp}{path.suffix or '.html'}"
-            output_path = DOWNLOAD_DIR / output_name
-            output_path.write_text(updated, encoding="utf-8")
-            outputs.append(output_path)
-        return outputs
-
-    def render_template_with_node(self, text, data, stamp, template_name):
-        node_code = data.get("node_code", "").upper()
-        section = self.render_template_node_section(data, stamp)
-        marker = f"NODE-{node_code}"
-        if self.has_marker(text, marker):
-            return self.replace_marker(text, marker, section)
-
-        if "Arch-GPT-VPN ·运维管理文档" in text or "节点与二维码" in text:
-            text = self.insert_after_section_heading(text, "节点与二维码", self.marked_block(marker, section))
-            if data.get("subscription"):
-                text = self.insert_marked_row(
-                    text,
-                    "订阅状态",
-                    f"SUB-{node_code}",
-                    f'<tr><td>{html.escape(node_code)}</td><td><code>{html.escape(data.get("subscription", ""))}</code></td><td>新增节点订阅入口；接入生产前需验证 HTTP 状态、内容格式和客户端导入效果</td></tr>',
-                )
-            if data.get("panel"):
-                text = self.insert_marked_row(
-                    text,
-                    "3x-ui 面板",
-                    f"PANEL-{node_code}",
-                    f'<tr><th>{html.escape(node_code)}</th><td><code>{html.escape(data.get("panel", ""))}</code> · 新增节点面板；接入生产后复测出口。</td></tr>',
-                    close_tag="</table>",
-                )
-            return text
-
-        insert_at = text.rfind("</main>")
-        if insert_at == -1:
-            insert_at = text.rfind("</body>")
-        if insert_at == -1:
-            insert_at = len(text)
-        return text[:insert_at] + self.marked_block(marker, section) + "\n" + text[insert_at:]
-
-    def render_template_node_section(self, data, stamp):
-        esc = lambda value: html.escape(str(value or ""), quote=True)
-        node_code = data.get("node_code", "").upper()
-        subscription = data.get("subscription", "")
-        panel = data.get("panel", "")
-        vless = data.get("vless", "")
-        vless_block = (
-            f"<details><summary>VLESS 直连链接</summary><textarea readonly>{esc(vless)}</textarea></details>"
-            if vless
-            else '<p class="note muted">未填写 VLESS 链接。可后续从 3x-ui 或客户端导出后补充。</p>'
-        )
-        subscription_row = f'<tr><th>订阅 URL</th><td><code>{esc(subscription)}</code></td></tr>' if subscription else ""
-        panel_row = f'<tr><th>3x-ui 面板</th><td><code>{esc(panel)}</code></td></tr>' if panel else ""
-        return f"""
-  <section>
-    <h2>新增节点：{esc(node_code)}</h2>
-    <p><span class="pill warn">新增节点</span> <span class="pill ok">{esc(data.get("label"))}</span> <span class="pill warn">待验证后纳入生产</span></p>
-    <table>
-      <tr><th>节点代码</th><td><code>{esc(node_code)}</code></td></tr>
-      <tr><th>国家城市</th><td>{esc(data.get("label"))}</td></tr>
-      <tr><th>公网 IP</th><td><code>{esc(data.get("ip"))}</code></td></tr>
-      <tr><th>Reality 端口</th><td><code>{esc(data.get("remote_port") or "443")}</code></td></tr>
-      <tr><th>本地入口</th><td>SOCKS <code>{esc(data.get("socks"))}</code> · HTTP <code>{esc(data.get("http"))}</code></td></tr>
-      <tr><th>服务商/机房</th><td>{esc(data.get("provider"))}</td></tr>
-      {subscription_row}
-      {panel_row}
-      <tr><th>托盘切换</th><td>若已勾选接入本机 Xray，本节点会写入托盘节点列表；点击节点即可切换 10808/10809 自动入口。</td></tr>
-      <tr><th>导出时间</th><td><code>{esc(stamp)}</code></td></tr>
-      <tr><th>备注</th><td>{esc(data.get("note"))}</td></tr>
-    </table>
-    {vless_block}
-    <p class="note muted">校验建议：先用 <code>vpn-status</code> 和 <code>curl -4 --socks5-hostname 127.0.0.1:10808 https://api.ipify.org</code> 验证出口，再发放给团队。</p>
-  </section>
-"""
-
-    def marked_block(self, key, content):
-        return f"\n<!-- ARCHITOKEN:{key}:BEGIN -->\n{content.strip()}\n<!-- ARCHITOKEN:{key}:END -->\n"
-
-    def has_marker(self, text, key):
-        return f"<!-- ARCHITOKEN:{key}:BEGIN -->" in text and f"<!-- ARCHITOKEN:{key}:END -->" in text
-
-    def replace_marker(self, text, key, content):
-        begin = f"<!-- ARCHITOKEN:{key}:BEGIN -->"
-        end = f"<!-- ARCHITOKEN:{key}:END -->"
-        start = text.find(begin)
-        finish = text.find(end, start)
-        if start == -1 or finish == -1:
-            return text
-        finish += len(end)
-        return text[:start] + self.marked_block(key, content) + text[finish:]
-
-    def section_end_after_heading(self, text, heading):
-        marker = f"<h2>{heading}</h2>"
-        pos = text.find(marker)
-        if pos == -1:
-            return -1
-        end = text.find("</section>", pos)
-        if end == -1:
-            return -1
-        return end + len("</section>")
-
-    def insert_after_section_heading(self, text, heading, content):
-        end = self.section_end_after_heading(text, heading)
-        if end == -1:
-            insert_at = text.rfind("</main>")
-            if insert_at == -1:
-                insert_at = len(text)
-            return text[:insert_at] + content + text[insert_at:]
-        return text[:end] + content + text[end:]
-
-    def insert_marked_row(self, text, heading, key, row, close_tag="</tbody>"):
-        if self.has_marker(text, key):
-            return self.replace_marker(text, key, row)
-        marker = f"<h2>{heading}</h2>"
-        pos = text.find(marker)
-        if pos == -1:
-            return text
-        insert_at = text.find(close_tag, pos)
-        if insert_at == -1:
-            return text
-        return text[:insert_at] + self.marked_block(key, row) + text[insert_at:]
-
-    def render_node_html(self, data, stamp):
-        esc = lambda value: html.escape(str(value or ""), quote=True)
-        node_code = data.get("node_code", "").upper()
-        title = f"Arch-GPT-VPN ·新增节点台账 · {node_code}"
-        rows = [
-            ("节点代码", node_code),
-            ("节点角色", data.get("role")),
-            ("国家城市", data.get("label")),
-            ("公网 IP", data.get("ip")),
-            ("Reality 端口", data.get("remote_port") or "443"),
-            ("本地 SOCKS", data.get("socks")),
-            ("本地 HTTP", data.get("http")),
-            ("服务商/机房", data.get("provider")),
-            ("3x-ui 面板", data.get("panel")),
-            ("订阅 URL", data.get("subscription")),
-            ("运维备注", data.get("note")),
-            ("导出时间", stamp),
-        ]
-        table_rows = "\n".join(
-            f"<tr><th>{esc(k)}</th><td>{esc(v) if not str(v).startswith(('http://', 'https://')) else '<code>' + esc(v) + '</code>'}</td></tr>"
-            for k, v in rows
-        )
-        vless = data.get("vless", "")
-        vless_block = (
-            f"<textarea readonly>{esc(vless)}</textarea>"
-            if vless
-            else "<p class=\"muted\">未填写 VLESS 链接。可后续从 3x-ui 或客户端导出后补充。</p>"
-        )
-        return f"""<!doctype html>
-<html lang="zh-CN">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="referrer" content="no-referrer">
-<title>{esc(title)}</title>
-<style>
-:root {{ color-scheme: dark; --bg:#0d0f14; --panel:#171a22; --panel2:#202430; --text:#f2efe7; --muted:#a8a095; --line:#303746; --gold:#d5a94f; --green:#75c77a; --red:#e06b5f; --blue:#78a6d9; font-family: Inter, "Noto Sans SC", system-ui, sans-serif; }}
-* {{ box-sizing:border-box; }}
-body {{ margin:0; background:var(--bg); color:var(--text); line-height:1.65; }}
-header {{ padding:32px 42px; border-bottom:1px solid var(--line); background:#11141b; }}
-main {{ max-width:1040px; margin:0 auto; padding:28px 22px 70px; }}
-section {{ margin:0 0 24px; padding:22px; background:var(--panel); border:1px solid var(--line); border-radius:8px; }}
-h1 {{ margin:0 0 8px; font-size:30px; letter-spacing:0; }}
-h2 {{ margin:0 0 14px; font-size:22px; }}
-table {{ width:100%; border-collapse:collapse; }}
-th, td {{ text-align:left; vertical-align:top; border-bottom:1px solid var(--line); padding:9px 8px; }}
-th {{ width:160px; color:var(--muted); font-weight:600; }}
-code, textarea {{ font-family:"JetBrains Mono","SF Mono",Consolas,monospace; }}
-textarea {{ width:100%; min-height:120px; padding:12px; background:#0f1118; color:var(--text); border:1px solid var(--line); border-radius:6px; resize:vertical; }}
-.pill {{ display:inline-flex; align-items:center; border:1px solid var(--line); border-radius:999px; padding:3px 9px; white-space:nowrap; font-size:13px; margin-right:8px; }}
-.ok {{ color:var(--green); border-color:rgba(117,199,122,.35); }}
-.warn {{ color:var(--gold); border-color:rgba(213,169,79,.35); }}
-.bad {{ color:var(--red); border-color:rgba(224,107,95,.35); }}
-.muted {{ color:var(--muted); }}
-</style>
-</head>
-<body>
-<header>
-  <h1>{esc(title)}</h1>
-  <div class="muted">本文件由 PanAI-FreeVPN 托盘本地导出，仅用于新增节点运维台账；不会修改生产 Xray 配置。</div>
-</header>
-<main>
-  <section>
-    <h2>节点信息</h2>
-    <p><span class="pill ok">{esc(node_code)}</span><span class="pill warn">待接入生产配置</span></p>
-    <table>{table_rows}</table>
-  </section>
-  <section>
-    <h2>连接链接</h2>
-    {vless_block}
-    <p class="muted">跨平台导入优先使用剪贴板。二维码可由客户端或 3x-ui 基于同一链接生成。</p>
-  </section>
-  <section>
-    <h2>接入检查清单</h2>
-    <table>
-      <tr><th>命名规范</th><td>ISO 国家三字码 + IATA 城市码 + A 序号，例如 USA-LAX-A1、NLD-AMS-A1。</td></tr>
-      <tr><th>Reality 入口</th><td>新增 VPS 的公网入站端口以实际生产配置为准；不要在未验证前替换当前 443 生产入口。</td></tr>
-      <tr><th>托盘模式</th><td>全局代理用于隐私一致性和排障；国内直连用于日常访问，国内流量直连、国外流量走 Xray。</td></tr>
-      <tr><th>状态灯</th><td>绿色正常，黄色预警或可切换，红色异常。</td></tr>
-      <tr><th>验收命令</th><td><code>curl -4 --socks5-hostname 127.0.0.1:10808 https://api.ipify.org</code></td></tr>
-    </table>
-  </section>
-</main>
-</body>
-</html>
-"""
     
+    # 这一层已退役:TUN 接管全部流量后,gsettings 系统代理不再参与转发。
+    # 实测清空代理环境变量后 TUN 单独跑通 google/github/ipify,出口 IP 一致。
+    GSETTINGS_PROXY_RETIRED = True
+
     def set_manual_proxy(self):
+        """已退役,不再启用 gsettings 系统代理。
+
+        保留函数而不是删掉:调用点消失会让人以为是漏改。真要恢复这一层,
+        把下面这行 return 去掉即可 —— 但先想清楚为什么需要三套并存。
+        """
+        return
+
+    def _set_manual_proxy_legacy(self):
         """系统代理 -> 手动 10809/10808(本机浏览器命根子;纯本地,离线可用)。"""
         for c in (
             "gsettings set org.gnome.system.proxy mode manual",
@@ -1195,7 +963,9 @@ textarea {{ width:100%; min-height:120px; padding:12px; background:#0f1118; colo
                  self.check_port(10809), self.check_port(10808), proxy_mode())
 
             # —— 修复(全本地,无网络)——
-            self.set_manual_proxy()  # 1) 系统代理 -> 手动(浏览器命根子)
+            # 原先这里会把 gsettings 系统代理重设为手动,注释写着"浏览器命根子"。
+            # 那是 TUN 之前的写法:如今浏览器走 TUN,不读 gsettings,这一步只会
+            # 把一个已退役的层悄悄打开,让"我明明关了"变成一个查不明白的现象。
             # 2) 默认出口回 LA1 + 双重启(免密助手,无需密码框)
             self.run_cmd("sudo -n /usr/local/bin/panai-freevpn-repair-root", timeout=60)
             _t.sleep(3)
@@ -1213,9 +983,11 @@ textarea {{ width:100%; min-height:120px; padding:12px; background:#0f1118; colo
                 f"TUN 网卡    : {mk(b[2])} → {mk(a[2])}\n"
                 f"代理口10809 : {mk(b[3])} → {mk(a[3])}\n"
                 f"代理口10808 : {mk(b[4])} → {mk(a[4])}\n"
-                f"系统代理    : {b[5]} → {a[5]}（应为 manual）\n\n"
-                "已执行:系统代理→手动10809/10808、默认出口→LA1、xray+TUN 双重启。\n"
-                "若仍打不开:确认浏览器设为「使用系统代理设置」。"
+                f"系统代理    : {b[5]} → {a[5]}（已退役，none 属正常）\n\n"
+                "已执行:默认出口→LA1、xray+TUN 双重启。\n"
+                "本次不再改动 gsettings 系统代理 —— TUN 已接管全部流量,\n"
+                "浏览器不读它;重设只会把一个已退役的层悄悄打开。\n"
+                "若仍打不开:先看「诊断与修复 → 详细连接测试」。"
             )
             ok = a[0] and a[1] and a[5] == "manual"
             self.notify("排查修复完成" + ("，关键项全绿 ✅" if ok else "，请看详情弹窗"))
@@ -1233,6 +1005,100 @@ textarea {{ width:100%; min-height:120px; padding:12px; background:#0f1118; colo
             self.notify("Xray 服务已重启")
         threading.Thread(target=self.update_status, daemon=True).start()
     
+    def local_uuid(self):
+        """本机当前用哪个 uuid 出网。"""
+        try:
+            with open("/etc/xray-client/config.json", "r", encoding="utf-8") as f:
+                cfg = json.load(f)
+            for o in cfg.get("outbounds", []):
+                if o.get("protocol") == "vless":
+                    for v in (o.get("settings") or {}).get("vnext") or []:
+                        for u in v.get("users") or []:
+                            if u.get("id"):
+                                return u["id"]
+        except Exception:
+            pass
+        return None
+
+    def resolve_identity(self):
+        """uuid -> 账号名。只在后台线程里调用。
+
+        缓存以 uuid 为键:身份一变缓存自然失效,不必手动清理;
+        命中缓存就完全不走网络,菜单每次弹出都不会因此变慢。
+        """
+        uid = self.local_uuid()
+        if not uid:
+            return None
+        cache = {}
+        try:
+            cache = json.loads(IDENTITY_CACHE.read_text(encoding="utf-8"))
+        except Exception:
+            pass
+        if uid in cache:
+            return cache[uid]
+        name = None
+        try:
+            r = subprocess.run(
+                ["ssh", "-i", str(Path.home() / ".ssh/id_ed25519"),
+                 "-o", "IdentitiesOnly=yes", "-o", "BatchMode=yes",
+                 "-o", "ConnectTimeout=6",
+                 "-o", f"UserKnownHostsFile={Path.home()}/.ssh/known_hosts",
+                 "root@93.179.112.188",
+                 "python3 -c \"import json,sys;r=json.load("
+                 "open('/etc/panai-panel/roster.json'));"
+                 "print((r.get(sys.argv[1]) or {}).get('name') or '')\" " + uid],
+                capture_output=True, text=True, timeout=20)
+            name = (r.stdout or "").strip() or None
+        except Exception:
+            name = None
+        if name:
+            cache[uid] = name
+            try:
+                IDENTITY_CACHE.parent.mkdir(parents=True, exist_ok=True)
+                IDENTITY_CACHE.write_text(json.dumps(cache, ensure_ascii=False),
+                                          encoding="utf-8")
+            except Exception:
+                pass
+        return name
+
+    @property
+    def identity(self):
+        """菜单里显示的身份。解析不到就回落到 uuid 前 8 位 ——
+        那仍然能拿去面板搜到,比显示"未知"有用。"""
+        if self.identity_name:
+            return self.identity_name
+        uid = self.local_uuid()
+        return uid[:8] if uid else None
+
+    def copy_both(self, widget):
+        text = (f"SOCKS5  127.0.0.1:{AUTO_SOCKS_PORT}\n"
+                f"HTTP    127.0.0.1:{AUTO_HTTP_PORT}")
+        self.run_cmd(f"printf %s {shlex.quote(text)} | xclip -selection clipboard")
+        self.notify("已复制 SOCKS5 与 HTTP 代理地址")
+
+    def show_node_ports(self, widget):
+        """四个节点各自的专用端口。走这些端口可以绕开自动选路,直连指定节点 ——
+        排查"某个节点是不是坏了"时最直接的办法。"""
+        lines = ["自动选路(受配额守护与手动钉住影响):",
+                 f"    SOCKS5  127.0.0.1:{AUTO_SOCKS_PORT}",
+                 f"    HTTP    127.0.0.1:{AUTO_HTTP_PORT}",
+                 "",
+                 "节点专用端口(固定直连该节点,不受选路影响):"]
+        for code, node in NODES.items():
+            s, h = node.get("socks"), node.get("http")
+            if s:
+                lines.append(f"    {code:12} SOCKS5 {s}   HTTP {h or '-'}   → {node.get('ip','')}")
+        lines += ["", "用法示例:",
+                  f"    curl --socks5-hostname 127.0.0.1:{AUTO_SOCKS_PORT} https://api.ipify.org"]
+        self.show_dialog("Arch-GPT-VPN · 代理端口一览", "\n".join(lines))
+
+    def open_ops_doc(self, widget):
+        for p in DEFAULT_TEMPLATE_PATHS:
+            if p.is_file():
+                subprocess.Popen(["xdg-open", str(p)])
+                return
+        self.notify("未找到运维文档(~/下载/PanAI-FreeVPN-运维管理文档.html)")
+
     def copy_socks(self, widget):
         socks_port, _ = self.get_active_ports()
         text = f"127.0.0.1:{socks_port}"
@@ -1261,21 +1127,6 @@ textarea {{ width:100%; min-height:120px; padding:12px; background:#0f1118; colo
         except OSError:
             return False
     
-    def open_panel(self, widget):
-        code = self.get_active_node_code()
-        node = NODES.get(code, NODES[DEFAULT_NODE])
-        self.active_node = code
-        if not self.check_remote_port(node["ip"], 2053):
-            msg = (
-                f"当前节点 {code} · {node['ip']} 的 3x-ui 面板端口 2053 不可达。\n\n"
-                "不会自动打开 USA-LAX-A1 面板，以免把当前节点误判成美国节点。\n"
-                "这通常表示该 VPS 没有部署 3x-ui 面板，或防火墙没有开放 2053。"
-            )
-            self.notify(f"当前节点面板不可达 → {code}")
-            GLib.idle_add(self.show_dialog, "Arch-GPT-VPN ·面板不可达", msg)
-            return
-        self.notify(f"打开 3x-ui 面板 → {code} · {node['ip']}")
-        subprocess.Popen(["xdg-open", node["panel"]])
 
     def open_webrtc_check(self, widget):
         if not WEBRTC_CHECK.exists():

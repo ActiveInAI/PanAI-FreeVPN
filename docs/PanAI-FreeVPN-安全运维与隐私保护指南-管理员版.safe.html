@@ -134,7 +134,7 @@ td.okc{color:var(--signal)} td.warnc{color:var(--warn)} td.noc{color:var(--dange
 
 <section id="o00" class="block">
   <div class="sect-head"><div class="sect-num">00</div><div><div class="sect-title">管理员安全基线</div><div class="sect-en">Security Baseline</div></div></div>
-  <div class="critical"><div class="box-title">核心原则</div><p>管理员不能把真实节点凭证写入任何“可群发文档”。所有 HTML、Markdown、PPT、截图、工单、AI 对话都视为可能被转发。真实凭证只存在于服务端配置、密码管理器、成员专属加密消息中；当前生产覆盖主/备三个出口节点。</p></div>
+  <div class="critical"><div class="box-title">核心原则</div><p>管理员不能把真实节点凭证写入任何“可群发文档”。所有 HTML、Markdown、PPT、截图、工单、AI 对话都视为可能被转发。真实凭证只存在于服务端配置、密码管理器、成员专属加密消息中；当前生产覆盖主/备四个出口节点。</p></div>
   <h3>当前生产节点清单</h3>
   <table>
     <thead><tr><th>角色</th><th>出口 / 服务器 IP</th><th>用途</th><th>发放规则</th></tr></thead>
@@ -142,6 +142,7 @@ td.okc{color:var(--signal)} td.warnc{color:var(--warn)} td.noc{color:var(--dange
       <tr><td>USA-LAX-A1 · 美国 洛杉矶</td><td class="m">203.0.113.10</td><td>主节点、二维码主链接、首选出口验证</td><td>美国 VPS 续费或流量恢复后继续作为主出口，禁止复用 Owner 凭证</td></tr>
       <tr><td>NLD-AMS-A1 · 荷兰 阿姆斯特丹</td><td class="m">198.51.100.20</td><td>备用节点、漫游切换、主节点维护兜底</td><td>443 已验证可连接；主节点维护期间可优先发放备用入口</td></tr>
       <tr><td>USA-LAX-A2 · 美国 洛杉矶</td><td class="m">192.0.2.30</td><td>备用节点;节点由 Xray-core 承载 443,3x-ui 仅提供订阅</td><td>同城第二台(LAX-A2);已纳入统一 HTTPS 合并订阅,完整订阅 URL/token 仅经加密渠道发放</td></tr>
+      <tr><td>NZL-AKL-A1 · 新西兰 奥克兰</td><td class="m">203.0.113.40</td><td>备用节点、南太平洋出口、订阅静态副本</td><td>限量账号不发布该节点，不限量账号发布四节点；完整订阅 URL/token 仅经加密渠道发放</td></tr>
     </tbody>
   </table>
   <div class="warn"><div class="box-title">用户版处理</div><p>用户安全版文档仍使用占位符；真实 VLESS、订阅 URL、二维码和 UUID 只通过成员专属加密渠道发放。</p></div>
@@ -300,7 +301,7 @@ shred -u /tmp/panai-freevpn-*.env 2&gt;/dev/null || rm -f /tmp/panai-freevpn-*.e
     <thead><tr><th>监控项</th><th>类型</th><th>目标模板</th><th>隐私注意</th></tr></thead>
     <tbody>
       <tr><td>VPN 端口</td><td>TCP</td><td class="m">{PRIMARY_SERVER_IP}:{VPN_PORT} / {SECONDARY_SERVER_IP}:{VPN_PORT}</td><td>只探活，不记录用户流量</td></tr>
-      <tr><td>出口验证</td><td>HTTP via proxy</td><td class="m">https://ifconfig.me</td><td>按当前选中节点比对出口 IP：USA-LAX-A1=203.0.113.10，NLD-AMS-A1=198.51.100.20，USA-LAX-A2=192.0.2.30</td></tr>
+      <tr><td>出口验证</td><td>HTTP via proxy</td><td class="m">https://ifconfig.me</td><td>按当前选中节点比对出口 IP：USA-LAX-A1=203.0.113.10，NLD-AMS-A1=198.51.100.20，USA-LAX-A2=192.0.2.30，NZL-AKL-A1=203.0.113.40</td></tr>
       <tr><td>面板 HTTPS</td><td>HTTPS</td><td class="m">{PANEL_URL}</td><td>仅管理员监控，不给用户</td></tr>
       <tr><td>磁盘空间</td><td>SSH / Agent</td><td class="m">df -h /</td><td>防日志占满</td></tr>
     </tbody>

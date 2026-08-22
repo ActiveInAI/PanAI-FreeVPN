@@ -183,7 +183,7 @@ td.okc{color:var(--signal)} td.warnc{color:var(--warn)} td.noc{color:var(--dange
   <table>
     <thead><tr><th>平台</th><th>首选方式</th><th>备用方式</th><th>给用户的提示</th></tr></thead>
     <tbody>
-      <tr><td>Windows 10/11 x64/ARM64</td><td>v2rayN 7.21.3 / Hiddify / NekoRay</td><td>Xray CLI + 系统代理</td><td>导入链接后只开启一个代理入口；不要同时开启其他代理软件的系统代理。</td></tr>
+      <tr><td>Windows 10/11 x64/ARM64</td><td>v2rayN 7.21.3+ / Hiddify / NekoRay</td><td>Xray CLI + 系统代理</td><td>优先用 v2rayN「订阅设置」粘贴成员订阅链接并更新订阅；不要把订阅 URL 当作单节点二维码扫码。</td></tr>
       <tr><td>macOS Apple Silicon / Intel</td><td>V2RayTun / v2rayN 7.21.3 / Hiddify</td><td>Xray CLI + launchd</td><td>若导入后缺字段，改用剪贴板导入，不用扫码。</td></tr>
       <tr><td>Linux Desktop</td><td>v2rayN 7.21.3 / Hiddify / NekoRay</td><td>Xray CLI + systemd</td><td>桌面用户优先 GUI；服务器用户用 CLI。</td></tr>
       <tr><td>Linux Server / DGX / ARM64</td><td>Xray-core v26.3.27 + systemd</td><td>Docker sidecar</td><td>只监听本机 <code>127.0.0.1</code> 的 SOCKS/HTTP 端口。</td></tr>
@@ -201,8 +201,8 @@ td.okc{color:var(--signal)} td.warnc{color:var(--warn)} td.noc{color:var(--dange
   <table>
     <thead><tr><th>平台/用途</th><th>固定版本</th><th>下载源</th><th>推荐文件</th></tr></thead>
     <tbody>
-      <tr><td>Windows x64</td><td>v2rayN 7.21.3</td><td><a href="https://github.com/2dust/v2rayN/releases/tag/7.21.3" target="_blank">2dust/v2rayN</a></td><td class="m">v2rayN-windows-64-desktop.zip</td></tr>
-      <tr><td>Windows ARM64</td><td>v2rayN 7.21.3</td><td><a href="https://github.com/2dust/v2rayN/releases/tag/7.21.3" target="_blank">2dust/v2rayN</a></td><td class="m">v2rayN-windows-arm64-desktop.zip</td></tr>
+      <tr><td>Windows x64</td><td>v2rayN 7.21.3+</td><td><a href="https://github.com/2dust/v2rayN/releases" target="_blank">2dust/v2rayN Releases</a></td><td class="m">v2rayN-windows-64-desktop.zip；安装后更新 Xray core</td></tr>
+      <tr><td>Windows ARM64</td><td>v2rayN 7.21.3+</td><td><a href="https://github.com/2dust/v2rayN/releases" target="_blank">2dust/v2rayN Releases</a></td><td class="m">v2rayN-windows-arm64-desktop.zip；安装后更新 Xray core</td></tr>
       <tr><td>macOS Intel</td><td>v2rayN 7.21.3 / V2RayTun</td><td><a href="https://github.com/2dust/v2rayN/releases/tag/7.21.3" target="_blank">v2rayN macOS</a> · <a href="https://v2raytun.com/" target="_blank">v2RayTun</a></td><td class="m">v2rayN-macos-64.dmg</td></tr>
       <tr><td>macOS Apple Silicon</td><td>v2rayN 7.21.3 / V2RayTun</td><td><a href="https://github.com/2dust/v2rayN/releases/tag/7.21.3" target="_blank">v2rayN macOS</a> · <a href="https://v2raytun.com/" target="_blank">v2RayTun</a></td><td class="m">v2rayN-macos-arm64.dmg</td></tr>
       <tr><td>Android</td><td>v2rayNG 2.1.7</td><td><a href="https://github.com/2dust/v2rayNG/releases/tag/2.1.7" target="_blank">2dust/v2rayNG</a></td><td class="m">v2rayNG_2.1.7_arm64-v8a.apk</td></tr>
@@ -212,7 +212,7 @@ td.okc{color:var(--signal)} td.warnc{color:var(--warn)} td.noc{color:var(--dange
       <tr><td>Linux ARM64</td><td>Xray-core v26.3.27</td><td><a href="https://github.com/XTLS/Xray-core/releases/tag/v26.3.27" target="_blank">XTLS/Xray-core</a></td><td class="m">Xray-linux-arm64-v8a.zip</td></tr>
     </tbody>
   </table>
-  <div class="info"><div class="box-title">剪贴板优先</div><p>跨平台导入时，剪贴板导入比扫码更可靠。二维码有时会丢 query 参数，导致 Reality、Flow、加密字段缺失。</p></div>
+  <div class="info"><div class="box-title">剪贴板优先</div><p>Windows 不建议用 V2RayTUN 扫成员二维码；该二维码是订阅 URL，不是单条节点配置。请复制订阅链接到 v2rayN 的订阅设置里更新订阅。跨平台导入时，剪贴板导入比扫码更可靠，二维码有时会丢 query 参数，导致 Reality、Flow、加密字段缺失。</p></div>
 </section>
 
 <section id="s03" class="block">

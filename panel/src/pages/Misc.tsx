@@ -2,12 +2,14 @@ import { useState } from 'react';
 import {
   Box, Card, CardContent, Typography, Stack, Chip, Grid, Avatar, Button, Alert,
   TextField, FormControlLabel, Checkbox, Divider, CircularProgress, Link,
+  ToggleButton, ToggleButtonGroup,
 } from '@mui/material';
 import RouterRoundedIcon from '@mui/icons-material/RouterRounded';
 import ShieldRoundedIcon from '@mui/icons-material/ShieldRounded';
 import ShoppingCartRoundedIcon from '@mui/icons-material/ShoppingCartRounded';
 import RocketLaunchRoundedIcon from '@mui/icons-material/RocketLaunchRounded';
-import { useAdmins, useStartDeploy, useDeployStatus, useNodeTraffic } from '../lib/api';
+import { useAdmins, useStartDeploy, useDeployStatus, useNodeTraffic,
+  useAlertConfig, useSetWatch } from '../lib/api';
 import { GOLD_GRADIENT } from '../theme';
 
 // 搬瓦工返佣链接：买机器走此链接（free-VPN 靠 VPS 返佣变现）
@@ -43,11 +45,22 @@ export function Admins() {
   );
 }
 
-const NODES = [
-  { name: '美国LAX-A1', ip: '93.179.112.188', flag: '🇺🇸' },
-  { name: '荷兰AMS-A1', ip: '185.239.69.219', flag: '🇳🇱' },
-  { name: '美国LAX-A2', ip: '104.194.83.102', flag: '🇺🇸' },
-];
+// 节点一律由 /nodes/traffic/ 实时下发,不再在前端写死 —— 曾因写死而漏掉
+// 2026-08-03 新增的 NZL-AKL-A1(面板上看不见,等于运维盲区)。
+const FLAG: Record<string, string> = {
+  USA: '🇺🇸', NLD: '🇳🇱', NZL: '🇳🇿', SGP: '🇸🇬', JPN: '🇯🇵',
+  HKG: '🇭🇰', GBR: '🇬🇧', DEU: '🇩🇪', KOR: '🇰🇷', TWN: '🇹🇼',
+};
+const flagOf = (code?: string) => FLAG[(code ?? '').slice(0, 3)] ?? '🌐';
+const PROVIDER_LABEL: Record<string, string> = {
+  kiwivm: '搬瓦工 · 有厂商 API',
+  kuroit: 'Kuroit · 仅网页控制台',
+};
+const SOURCE_LABEL: Record<string, string> = {
+  kiwivm: '用量来自厂商 API',
+  vnstat: '用量来自节点自计量(vnstat)',
+  none: '用量未接',
+};
 
 function AutoDeployCard() {
   const start = useStartDeploy();
@@ -186,45 +199,63 @@ function AutoDeployCard() {
 
 export function Nodes() {
   const traffic = useNodeTraffic();
-  const tmap = new Map((traffic.data?.nodes ?? []).map((t) => [t.address, t]));
+  const nodes = traffic.data?.nodes ?? [];
   return (
     <Box>
       <Typography variant="h5" sx={{ mb: 1 }}>节点 / 加密</Typography>
-      <Alert severity="success" icon={<ShieldRoundedIcon />} sx={{ mb: 2 }}>
-        全部节点已启用 <b>ML-KEM-768 后量子加密</b> + REALITY(伪装 www.apple.com) + Xray-core，端口 443。
+      <Alert severity="info" icon={<ShieldRoundedIcon />} sx={{ mb: 2 }}>
+        节点清单来自服务端配置；本页的“已配置”不等同于在线探活，实时连接请到「设备与连接」查看。
       </Alert>
+      {traffic.isError && <Alert severity="error" sx={{ mb: 2 }}>节点数据读取失败：{(traffic.error as Error).message}</Alert>}
       <AutoDeployCard />
       <Grid container spacing={2}>
-        {NODES.map((n) => {
-          const t = tmap.get(n.ip);
-          const rem = t?.remaining_gb;
-          const low = !!t?.low;
+        {nodes.map((t) => {
+          const rem = t.remaining_gb;
+          const low = !!t.low;
+          const pct = t.quota_gb && t.used_gb != null
+            ? Math.min(100, Math.round((t.used_gb / t.quota_gb) * 100)) : null;
           return (
-          <Grid size={{ xs: 12, sm: 6, md: 4 }} key={n.ip}>
+          <Grid size={{ xs: 12, sm: 6, md: 4 }} key={t.address}>
             <Card sx={low ? { border: '1px solid', borderColor: 'warning.main' } : undefined}><CardContent>
               <Stack direction="row" spacing={2} sx={{ alignItems: 'center', mb: 1 }}>
                 <Avatar variant="rounded" sx={{ background: GOLD_GRADIENT, color: '#1a1205' }}>
                   <RouterRoundedIcon />
                 </Avatar>
                 <Box>
-                  <Typography sx={{ fontWeight: 700 }}>{n.flag} {n.name}</Typography>
-                  <Typography variant="caption" color="text.secondary">{n.ip}:443</Typography>
+                  <Typography sx={{ fontWeight: 700 }}>{flagOf(t.code)} {t.code}</Typography>
+                  <Typography variant="caption" color="text.secondary">
+                    {t.label} · {t.address}:443
+                  </Typography>
                 </Box>
               </Stack>
               <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap' }}>
-                <Chip size="small" color="success" variant="outlined" label="● 在线" />
-                <Chip size="small" color="primary" variant="outlined" label="后量子" />
-                <Chip size="small" variant="outlined" label="REALITY" />
+                <Chip size="small" color="info" variant="outlined" label="已配置" />
+                <Chip size="small" color={t.vless_encryption ? 'primary' : 'error'} variant="outlined"
+                  label={t.vless_encryption ? 'VLESS Encryption' : '加密参数缺失'} />
+                <Chip size="small" variant="outlined"
+                  label={t.transport_security === 'reality' ? 'REALITY' : '传输安全未标注'} />
                 {rem != null && (
                   <Chip size="small" color={low ? 'warning' : 'default'}
                     variant={low ? 'filled' : 'outlined'}
-                    label={`剩余 ${rem}GB${t?.quota_gb ? ` / ${t.quota_gb}GB` : ''}`} />
+                    label={`剩余 ${rem}GB${t.quota_gb ? ` / ${t.quota_gb}GB` : ''}${pct != null ? ` · 已用 ${pct}%` : ''}`} />
                 )}
-                {rem == null && <Chip size="small" variant="outlined" label="流量未接(需 KiwiVM 凭据)" />}
+                {rem == null && <Chip size="small" color="warning" variant="outlined"
+                  label={t.error ? '用量查询失败' : '用量未接'} />}
+              </Stack>
+              <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap', mt: 1 }}>
+                <Chip size="small" variant="outlined" sx={{ opacity: 0.75 }}
+                  label={PROVIDER_LABEL[t.provider ?? ''] ?? `供应商:${t.provider ?? '未标注'}`} />
+                <Chip size="small" variant="outlined" sx={{ opacity: 0.75 }}
+                  label={SOURCE_LABEL[t.source ?? 'none'] ?? t.source} />
               </Stack>
             </CardContent></Card>
           </Grid>
         );})}
+        {!traffic.isLoading && !traffic.isError && !nodes.length && (
+          <Grid size={12}>
+            <Alert severity="warning">服务端没有返回任何节点配置。</Alert>
+          </Grid>
+        )}
       </Grid>
     </Box>
   );
@@ -240,15 +271,73 @@ function KV({ k, v, hot }: { k: string; v: string; hot?: boolean }) {
 }
 
 export function Settings() {
+  // 节点列表实时取自 /nodes/traffic/,不再写死 —— 写死会漏掉后来新增的节点
+  const nodes = useNodeTraffic().data?.nodes ?? [];
+  const nodeList = nodes.length ? nodes.map((n) => n.code).join(' / ') : '读取中…';
+  const cfg = useAlertConfig();
+  const setWatch = useSetWatch();
+  const w = cfg.data?.network_watch;
   return (
     <Box>
       <Typography variant="h5" sx={{ mb: 2 }}>设置</Typography>
       <Grid container spacing={2}>
+        <Grid size={{ xs: 12 }}>
+          <Card sx={{ borderLeft: 6, borderColor: w?.action === 'kick' ? 'error.main' : 'warning.main' }}>
+            <CardContent>
+              <Typography variant="h6" sx={{ mb: 0.5 }}>入网策略 · 违规处置</Typography>
+              <Typography variant="body2" color="text.secondary" sx={{ mb: 1.5 }}>
+                作用范围与判据是策略本身，只能在服务端配置里改；这里只调
+                <strong>抓到之后怎么处置</strong>——运营节奏该随时可调，谁受约束不该在下拉框里被改掉。
+              </Typography>
+              <Stack direction="row" spacing={1} sx={{ mb: 2, flexWrap: 'wrap' }} useFlexGap>
+                <Chip size="small" label={`作用范围 ${w?.groups ?? '—'} 个职能组`} />
+                <Chip size="small" label={`判据 ${w?.require?.cc ?? '—'} · ${w?.require?.region ?? '—'} · ${(w?.require?.isp_keywords ?? []).join('/') || '—'}`} />
+                <Chip size="small" label={`群内 @ ${w?.at_count ?? 0} 人 · 私发 ${w?.dm_count ?? 0} 人`} />
+              </Stack>
+
+              <Stack direction="row" spacing={2} sx={{ mb: 1.5, flexWrap: 'wrap', alignItems: 'center' }} useFlexGap>
+                <ToggleButtonGroup size="small" exclusive value={w?.action ?? 'alert'}
+                  onChange={(_, v) => v && setWatch.mutate({ action: v })}
+                  disabled={setWatch.isPending || cfg.isLoading}>
+                  <ToggleButton value="alert">只告警 · 不断线</ToggleButton>
+                  <ToggleButton value="kick">告警并断开连接</ToggleButton>
+                </ToggleButtonGroup>
+
+                <TextField size="small" type="number" label="连续几次后处置"
+                  sx={{ width: 150 }}
+                  value={w?.strikes ?? 3}
+                  onChange={(e) => {
+                    const n = Number(e.target.value);
+                    if (n >= 1 && n <= 20) setWatch.mutate({ strikes: n });
+                  }}
+                  slotProps={{ htmlInput: { min: 1, max: 20 } }}
+                  disabled={setWatch.isPending || cfg.isLoading} />
+              </Stack>
+
+              {w?.action === 'kick' ? (
+                <Alert severity="error">
+                  当前会<strong>断开连接</strong>：同一账号同一 IP 连续 {w?.strikes ?? 3} 次违规即被踢下线。
+                  被踢的人不会知道原因，改用合规网络后可自行重连。开启前请先通知到人。
+                </Alert>
+              ) : (
+                <Alert severity="info">
+                  当前<strong>只告警不断线</strong>：违规照常记录并推送飞书，但不影响任何人上网。
+                  适合刚调整判据、还没通知到人的阶段。
+                </Alert>
+              )}
+              {setWatch.isError && (
+                <Alert severity="error" sx={{ mt: 1 }}>
+                  提交失败：{String((setWatch.error as Error)?.message ?? setWatch.error)}
+                </Alert>
+              )}
+            </CardContent>
+          </Card>
+        </Grid>
         <Grid size={{ xs: 12, md: 6 }}>
           <Card><CardContent>
             <Typography variant="h6" sx={{ mb: 1 }}>品牌 / 部署</Typography>
             <Stack spacing={0.5}>
-              <KV k="产品" v="Arch-GPT-VPN" />
+              <KV k="产品" v="Arch-GPT VPN" />
               <KV k="管理引擎" v="自研后端 · 直管 Xray" hot />
               <KV k="代理核心" v="Xray-core (latest)" />
               <KV k="数据加密" v="ML-KEM-768 后量子" hot />
@@ -262,19 +351,21 @@ export function Settings() {
             <Typography variant="h6" sx={{ mb: 1 }}>订阅 / 接入</Typography>
             <Stack spacing={0.5}>
               <KV k="订阅域名" v="sub.ko.tw.cn" />
-              <KV k="推荐客户端" v="V2RayTUN（支持后量子）" />
-              <KV k="节点" v="美国LAX-A1 / 荷兰AMS-A1 / 美国LAX-A2" />
+              <KV k="Windows 客户端" v="v2rayN（更新 Xray core 后导入订阅）" />
+              <KV k="移动/macOS 客户端" v="V2RayTUN（扫码或剪贴板导入）" />
+              <KV k="节点" v={nodeList} />
             </Stack>
             <Alert severity="info" sx={{ mt: 2 }}>
-              在「用户管理」新增成员后,点该用户的<b>复制订阅链接</b>发给对方,用 V2RayTUN 导入即可。
+              在「用户管理」新增成员后,点该用户的<b>复制订阅链接</b>发给对方；Windows 粘到 v2rayN 订阅设置，移动端/macOS 可扫码。
             </Alert>
           </CardContent></Card>
         </Grid>
         <Grid size={{ xs: 12 }}>
           <Card><CardContent>
-            <Typography variant="h6" sx={{ mb: 1 }}>规划中</Typography>
+            <Typography variant="h6" sx={{ mb: 1 }}>后续增强</Typography>
             <Typography variant="body2" color="text.secondary">
-              品牌定制、自定义订阅模板、黑白名单 / IP 策略、审计日志、流量统计(接 Xray Stats API)将逐步上线。
+              自定义订阅模板、节点级主动探活和更细粒度的账号策略仍在规划中；
+              连接画像、IP 黑名单、订阅审计与流量统计已在左侧导航提供。
             </Typography>
           </CardContent></Card>
         </Grid>

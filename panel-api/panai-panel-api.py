@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 PanAI
 # Arch-GPT-VPN 面板后端 —— 替代 Hiddify,直管本机 raw xray(VLESS Reality + mlkem768)。
 # 把原 8770(user-manage.py)的用户管理逻辑,以 Hiddify-v2 兼容形状暴露给 React 面板(8443)。
 # 零第三方依赖(标准库 http.server),部署在 CA 节点本地,直接读写本机 xray 配置。
 #
-# 鉴权:请求头 Hiddify-API-Key 必须等于 ADMIN_KEY(也即登录链接里的 <admin_uuid> 段)。
+# 鉴权:请求头 Hiddify-API-Key 必须匹配 legacy admin_key 或 admins[].key。
 # 端点(nginx 把 /api/v2/ 剥到 /):
 #   GET    /panel/info/            -> {version}
 #   GET    /admin/me/              -> 管理员
@@ -13,7 +15,10 @@
 #   PATCH  /admin/user/<uuid>/     -> 改用户(名/备注/启停/限额/天数)
 #   DELETE /admin/user/<uuid>/     -> 删用户
 #   GET    /admin/server_status/   -> CPU/内存/连接
+#   GET    /admin/kernel/          -> 四台 Xray 内核事实(配置面+内核计量)
 import json
+import concurrent.futures
+import shlex
 import os
 import re
 import secrets
@@ -24,12 +29,17 @@ import uuid as uuidlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+from node_policy import all_nodes as policy_all_nodes
+from node_policy import nodes_for_subscription
+from node_policy import nodes_for_user
+
 # ---------------- 配置(部署时由 /etc/panai-panel/config.json 覆盖) ----------------
 DEFAULTS = {
     "listen_host": "127.0.0.1",
     "listen_port": 9009,
     "admin_key": "",                       # 必填:登录用的密钥(也是 admin link 里的段)
     "admin_name": "Arch-GPT-VPN Admin",
+    "admins": [],                           # 可选:独立可撤销的额外管理员
     "version": "1.0.0-arch-gpt-vpn",
     "xray_config": "/usr/local/etc/xray/config.json",
     "xray_bin": "/usr/local/bin/xray",
@@ -108,6 +118,12 @@ try:
 except Exception:
     panai_alert = None
 
+# 内核视图(四台 Xray 的入站/传输/REALITY/后量子/路由/内核计量);缺文件优雅降级。
+try:
+    import panai_kernel  # noqa: E402
+except Exception:
+    panai_kernel = None
+
 
 # ---------------- 名册(uuid -> 元数据,xray 只存 uuid) ----------------
 def load_roster():
@@ -122,6 +138,7 @@ def save_roster(r):
     p.parent.mkdir(parents=True, exist_ok=True)
     tmp = p.with_suffix(".json.tmp")
     tmp.write_text(json.dumps(r, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    os.chmod(tmp, 0o600)
     os.replace(tmp, p)
 
 
@@ -185,12 +202,7 @@ def xray_api_remove(email):
 
 def all_nodes():
     """全部节点(用于生成订阅 + 多机加删)。优先 CFG['nodes'];回退单 CFG['node']。"""
-    ns = CFG.get("nodes")
-    if ns:
-        return ns
-    n = dict(CFG.get("node", {}))
-    n.setdefault("local", True)
-    return [n]
+    return policy_all_nodes(CFG)
 
 
 def vless_link_for(uid, name, n, marker=""):
@@ -203,9 +215,10 @@ def vless_link_for(uid, name, n, marker=""):
     return f"vless://{uid}@{n['address']}:{n['port']}?{q}#{quote(tag)}-{quote(name)}"
 
 
-def ordered_nodes_for_role(role):
+def ordered_nodes_for_role(role, meta=None):
     """按角色排序节点:该角色默认节点排第一(客户端默认选它),备用节点(104)排末尾。"""
-    nodes = [x for x in all_nodes() if x.get("encryption")]
+    allowed = nodes_for_subscription(CFG, meta) if meta is not None else all_nodes()
+    nodes = [x for x in allowed if x.get("encryption")]
     roles = CFG.get("roles", {})
     order = roles.get(role) or roles.get(CFG.get("default_role", "business"))
     if not order:
@@ -216,18 +229,41 @@ def ordered_nodes_for_role(role):
     return out
 
 
-def vless_link(uid, name):
+def vless_link(uid, name, meta=None):
     """主节点(第一个)的单条链接,用于 subscription 字段回退。"""
-    ns = [x for x in all_nodes() if x.get("encryption")]
+    ns = [x for x in nodes_for_subscription(CFG, meta or {}) if x.get("encryption")]
     return vless_link_for(uid, name, ns[0]) if ns else ""
 
 
-def _sync_user_to_nodes(uid, op):
-    """op=add/del:在所有节点(93 本地 + 104/185 远程)用 panai-node-user 加删。返回成功节点数。"""
+def _sync_user_to_node(uid, code, op, meta=None):
+    """只对单个节点执行加/删。用于落点差量同步,避免波及无关节点。"""
+    key = CFG.get("node_ssh_key", "/root/.ssh/id_ed25519")
+    helper = CFG.get("node_user_helper", "/usr/local/bin/panai-node-user")
+    for n in all_nodes():
+        if (n.get("code") or "") != code:
+            continue
+        try:
+            if n.get("local"):
+                subprocess.run([helper, op, uid], capture_output=True, text=True, timeout=20)
+            else:
+                subprocess.run(
+                    ["ssh", "-i", key, "-o", "StrictHostKeyChecking=no",
+                     "-o", "BatchMode=yes", "-o", "ConnectTimeout=8",
+                     f"root@{n['address']}", f"{helper} {op} {uid}"],
+                    capture_output=True, text=True, timeout=30)
+        except Exception:
+            pass
+        return True
+    return False
+
+
+def _sync_user_to_nodes(uid, op, meta=None):
+    """Apply a user operation to its policy nodes; delete always covers every node."""
     key = CFG.get("node_ssh_key", "/root/.ssh/id_ed25519")
     helper = CFG.get("node_user_helper", "/usr/local/bin/panai-node-user")
     ok = 0
-    for n in all_nodes():
+    targets = all_nodes() if op == "del" else nodes_for_user(CFG, meta or {})
+    for n in targets:
         try:
             if n.get("local"):
                 r = subprocess.run([helper, op, uid], capture_output=True, text=True, timeout=20)
@@ -241,7 +277,7 @@ def _sync_user_to_nodes(uid, op):
                 ok += 1
         except Exception:
             pass
-    return ok
+    return ok, len(targets)
 
 
 # ---------------- 业务:用户 CRUD ----------------
@@ -273,6 +309,9 @@ def to_api_user(uid, meta, online=None):
         "comment": comment,
         "current_usage_GB": meta.get("current_usage_GB", 0),
         "usage_limit_GB": meta.get("usage_limit_GB", 0),
+        "sub_urls": sub_urls(meta),                          # 两种取用地址
+        "nodes": meta.get("nodes") or [],                    # 管理员白名单(空=不限)
+        "nodes_blocked": meta.get("nodes_blocked") or [],    # 配额用尽被临时封锁
         "package_days": days,
         "remaining_days": remaining,
         "last_online": meta.get("last_online"),
@@ -283,12 +322,196 @@ def to_api_user(uid, meta, online=None):
         "mode": "no_reset",
         "added_by_uuid": "admin",
         "role": meta.get("role", CFG.get("default_role", "business")),
-        "subscription": vless_link(uid, meta.get("name", uid[:8])),
+        "owner": meta.get("owner", ""),               # 归属人(空=未分组)
+        "device": meta.get("device", ""),             # 设备标签
+        "kind": meta.get("kind", "shared"),           # device=独立设备号 / shared=旧共用号(可拆)
+        "max_ips": int(meta.get("max_ips") or 0),     # 该号允许的并发 IP 上限(0=用全局阈值)
+        "subscription": vless_link(uid, meta.get("name", uid[:8]), meta),
         # 订阅短链(=扫码内容;客户端扫这个导入订阅,拿全部节点)。无 subid 则回退 vless 链接
         "sub_url": (f"{CFG['sub_base'].rstrip('/')}/{meta['subid']}"
                     if meta.get("subid") and CFG.get("sub_base")
-                    else vless_link(uid, meta.get("name", uid[:8]))),
+                    else vless_link(uid, meta.get("name", uid[:8]), meta)),
     }
+
+
+def _clean_string_list(value, upper=False):
+    """把外部传入的数组洗成干净的字符串列表;非数组抛错而不是静默吞掉。"""
+    if value is None:
+        return []
+    if not isinstance(value, list):
+        raise ValueError("期望数组")
+    out = []
+    for item in value:
+        s = str(item).strip()
+        if not s:
+            continue
+        out.append(s.upper() if upper else s)
+    return out
+
+
+def _parse_max_ips(value, default=0):
+    """并发 IP 上限:非法值回退默认,不让 roster 里出现 'abc' 这种脏数据。"""
+    try:
+        n = int(value)
+    except (TypeError, ValueError):
+        return default
+    return max(0, n)
+
+
+def _valid_subid(sid):
+    """订阅 ID 形态校验(u + 十六进制),防止路径穿越与畸形文件名。"""
+    return bool(sid) and bool(re.fullmatch(r"u[0-9a-f]{8,32}", str(sid)))
+
+
+def _record_subid_history(uid, old_sid, new_sid, reason="rotate"):
+    """订阅轮换留痕:谁、什么时候、从哪个 subid 换到哪个、因为什么。
+
+    只记 subid(本就是要作废的标识),不记任何凭据内容。滚动保留最近 500 条。
+    """
+    path = Path(CFG.get("state_dir", "/etc/panai-panel")) / "subid-history.json"
+    try:
+        hist = json.loads(path.read_text(encoding="utf-8")) if path.exists() else []
+    except Exception:
+        hist = []
+    hist.append({"uuid": uid, "old": old_sid, "new": new_sid,
+                 "reason": reason, "ts": int(time.time())})
+    hist = hist[-500:]
+    tmp = path.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(hist, ensure_ascii=False), encoding="utf-8")
+    try:
+        tmp.chmod(0o600)
+    except Exception:
+        pass
+    tmp.replace(path)
+
+
+def sub_urls(meta):
+    """一条订阅的两种取用地址:老客户端用 base64 链接列表,支持完整配置的用 .json。"""
+    base = (CFG.get("sub_base") or "").rstrip("/")
+    sid = meta.get("subid")
+    if not (base and sid):
+        return {}
+    return {"links": f"{base}/{sid}", "xray_config": f"{base}/{sid}.json"}
+
+
+def rotate_sub(uid):
+    """换发订阅:生成新 subid、写新文件并同步四台、删除旧文件。用于泄露处置。"""
+    roster = load_roster()
+    meta = roster.get(uid)
+    if not meta:
+        raise ValueError("未知用户")
+    old = meta.get("subid")
+    meta["subid"] = "u" + secrets.token_hex(8)
+    save_roster(roster)
+    _record_subid_history(uid, old, meta["subid"])   # 轮换留痕,供事后审计
+    write_sub(uid, meta)          # 新文件 + 同步对端
+    failed = []
+    targets = 1 + len(CFG.get("sub_peers") or [])      # 本机 + 各副本
+    if old:
+        remove_sub(old)           # 旧文件四台一起删
+        # 逐台核实旧订阅确实不可读 —— 删不掉却报成功等于假止损
+        sub_dir = CFG.get("sub_dir", "/var/www/sub")
+        if (Path(sub_dir) / old).exists():
+            failed.append("local")
+        key = CFG.get("sub_ssh_key")
+        for ip in CFG.get("sub_peers") or []:
+            try:
+                r = subprocess.run(
+                    ["ssh", "-i", key, "-o", "StrictHostKeyChecking=no",
+                     "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", f"root@{ip}",
+                     f"test -f {sub_dir}/{old} && echo EXISTS || echo GONE"],
+                    capture_output=True, text=True, timeout=20)
+                if "GONE" not in (r.stdout or ""):
+                    failed.append(ip)
+            except Exception:
+                failed.append(ip)                      # 核实不了就当作未撤销,宁严勿松
+    return {"uuid": uid, "name": meta.get("name"), "old_subid": old,
+            "subid": meta["subid"], "urls": sub_urls(meta),
+            "sync": {"targets": targets, "old_revoked": not failed,
+                     "failed_nodes": failed},
+            "rotated_at": int(time.time())}
+
+
+def sub_audit(limit=200, uuid=None):
+    """订阅拉取审计。事件由 panai_conn 从四台 nginx 日志增量采集。"""
+    if panai_conn is None:
+        raise RuntimeError("连接画像模块未就绪")
+    data = panai_conn._load("sub-audit.json", {"events": []})
+    geo = panai_conn._load("geo-cache.json", {})
+    evs = data.get("events", [])
+    if uuid:
+        evs = [e for e in evs if e.get("uuid") == uuid]
+    evs = evs[-int(limit):][::-1]          # 最近的排前面
+    roster = load_roster()
+    for e in evs:
+        g = geo.get(e.get("ip")) or {}
+        e["city"] = g.get("city")
+        e["isp"] = g.get("isp")
+        e["asn"] = g.get("as")
+        e["user_name"] = (roster.get(e.get("uuid")) or {}).get("name")
+    blocked = sum(1 for e in data.get("events", []) if e.get("blocked"))
+    return {"events": evs, "total": len(data.get("events", [])), "blocked_total": blocked}
+
+
+def sub_bindings():
+    """各订阅的首用画像(基线国家/客户端)与违规记录。"""
+    if panai_conn is None:
+        raise RuntimeError("连接画像模块未就绪")
+    b = panai_conn._load("sub-binding.json", {})
+    roster = load_roster()
+    out = []
+    for uid, rec in b.items():
+        meta = roster.get(uid) or {}
+        vio = rec.get("violations", [])
+        out.append({
+            "uuid": uid, "name": meta.get("name"), "owner": meta.get("owner"),
+            "first_ts": rec.get("first_ts"),
+            "countries": rec.get("countries", {}), "apps": rec.get("apps", {}),
+            "violations": vio[-10:][::-1],
+            "violation_count": len(vio),
+            "worst": ("high" if any(r.get("level") == "high"
+                                    for v in vio for r in v.get("reasons", []))
+                      else ("medium" if vio else None)),
+        })
+    out.sort(key=lambda x: (x["worst"] != "high", x["worst"] != "medium",
+                            -x["violation_count"]))
+    return {"bindings": out}
+
+
+def node_usage():
+    """每用户 × 每节点 当期用量(GB)与所适用的每节点配额。"""
+    store = {}
+    try:
+        with open("/etc/panai-panel/node-user-traffic.json", encoding="utf-8") as f:
+            store = json.load(f)
+    except Exception:
+        pass
+    policies = CFG.get("node_quota_policies") or []
+    roster = load_roster()
+
+    def limit_for(name):
+        for pol in policies:
+            if any(name.startswith(p) for p in (pol.get("patterns") or [])):
+                return pol.get("limit_gb"), list(pol.get("nodes") or [])
+        return None, []
+
+    rows = []
+    for uid, meta in roster.items():
+        name = meta.get("name") or uid[:8]
+        limit, metered = limit_for(name)
+        used = {}
+        for code, book in (store.get("nodes") or {}).items():
+            v = (book.get(uid) or {}).get("used", 0)
+            if v:
+                used[code] = round(v / 10 ** 9, 3)
+        if not used and limit is None:
+            continue
+        rows.append({"uuid": uid, "name": name, "used_gb": used,
+                     "limit_gb": limit, "metered_nodes": metered,
+                     "blocked": meta.get("nodes_blocked") or []})
+    rows.sort(key=lambda r: -sum(r["used_gb"].values()))
+    return {"period": store.get("period"), "rows": rows,
+            "policies": policies}
 
 
 def list_users():
@@ -309,11 +532,12 @@ def add_user(body):
     name = (body.get("name") or "").strip() or f"user-{secrets.token_hex(3)}"
     if not re.match(r"^[\w.\- 一-鿿]{1,40}$", name):
         raise ValueError("用户名仅限字母数字中文 . _ - 空格,≤40")
+    roster = load_roster()
+    if any((meta.get("name") or "").strip() == name for meta in roster.values()):
+        raise ValueError("用户名已存在")
     uid = str(uuidlib.uuid4())
     role = body.get("role") if body.get("role") in (CFG.get("roles") or {}) else CFG.get("default_role", "business")
-    _sync_user_to_nodes(uid, "add")      # 三节点一起加(本地+远程,免重启)
-    roster = load_roster()
-    roster[uid] = {
+    meta = {
         "name": name,
         "comment": body.get("comment", ""),
         "role": role,
@@ -323,8 +547,24 @@ def add_user(body):
         "enable": True,
         "subid": "u" + secrets.token_hex(8),
     }
-    save_roster(roster)
-    write_sub(uid, roster[uid])
+    # 精准管理维度:一设备一号(kind=device)+ owner 归组;设备号默认限 2 个并发 IP
+    if (body.get("owner") or "").strip():
+        meta["owner"] = body["owner"].strip()
+    if (body.get("device") or "").strip():
+        meta["device"] = body["device"].strip()
+    meta["kind"] = body.get("kind") if body.get("kind") in ("device", "shared") else "device"
+    meta["max_ips"] = int(body["max_ips"]) if body.get("max_ips") else (2 if meta["kind"] == "device" else 0)
+    ok, expected = _sync_user_to_nodes(uid, "add", meta)
+    if ok != expected:
+        _sync_user_to_nodes(uid, "del")
+        raise RuntimeError(f"节点同步失败({ok}/{expected}),已执行回滚")
+    try:
+        roster[uid] = meta
+        save_roster(roster)
+        write_sub(uid, roster[uid])
+    except Exception:
+        _sync_user_to_nodes(uid, "del")
+        raise
     return to_api_user(uid, roster[uid])
 
 
@@ -333,21 +573,67 @@ def update_user(uid, body):
     meta = roster.get(uid)
     if meta is None:
         meta = {"name": uid[:8], "created": now_ts(), "enable": True}
+    previous = dict(meta)
     role_changed = "role" in body and body["role"] in (CFG.get("roles") or {}) and body["role"] != meta.get("role")
-    for k in ("name", "comment", "usage_limit_GB", "package_days", "enable", "role", "max_ips"):
+    for k in ("name", "comment", "usage_limit_GB", "package_days", "enable", "role", "max_ips",
+              "expire_at",
+              "owner", "device", "kind"):
         if k in body:
             meta[k] = body[k]
+    if "nodes" in body:                     # 按用户的节点白名单;空=不限制
+        wanted = body.get("nodes") or []
+        if not isinstance(wanted, list):
+            raise ValueError("nodes 必须是节点码数组")
+        known = {str(n.get("code", "")).upper() for n in all_nodes()}
+        codes = [str(c).upper() for c in wanted if str(c).strip()]
+        bad = [c for c in codes if c not in known]
+        if bad:
+            raise ValueError("未知节点码:%s(现有:%s)" % (", ".join(bad), ", ".join(sorted(known))))
+        if codes:
+            meta["nodes"] = codes
+        else:
+            meta.pop("nodes", None)
+    if "nodes_blocked" in body:             # 配额用尽被临时封锁的节点(系统维护)
+        wanted = body.get("nodes_blocked") or []
+        if not isinstance(wanted, list):
+            raise ValueError("nodes_blocked 必须是节点码数组")
+        known = {str(n.get("code", "")).upper() for n in all_nodes()}
+        codes = [str(c).upper() for c in wanted if str(c).strip()]
+        bad = [c for c in codes if c not in known]
+        if bad:
+            raise ValueError("未知节点码:%s" % ", ".join(bad))
+        if codes:
+            meta["nodes_blocked"] = codes
+        else:
+            meta.pop("nodes_blocked", None)
     roster[uid] = meta
     save_roster(roster)
-    # enable -> 三节点确保存在;disable -> 三节点移除。全程免重启
-    _sync_user_to_nodes(uid, "add" if meta.get("enable", True) else "del")
-    if role_changed:                       # 角色变了,订阅节点顺序要重排
-        write_sub(uid, meta)
+    # 停用/改额度时先清理旧落点，再按最新节点策略恢复；普通资料更新只补缺。
+    placement_changed = (previous.get("enable", True) != meta.get("enable", True)
+                         or previous.get("usage_limit_GB", 0) != meta.get("usage_limit_GB", 0)
+                         or previous.get("nodes") != meta.get("nodes")
+                         or previous.get("nodes_blocked") != meta.get("nodes_blocked"))
+    if not meta.get("enable", True):
+        _sync_user_to_nodes(uid, "del")          # 停用:全节点摘除,本意如此
+    elif placement_changed:
+        # 差量同步:只动真正变化的节点,避免"先全删再全加"造成的可感知断线
+        before = {n.get("code") for n in nodes_for_user(CFG, previous)}
+        after = {n.get("code") for n in nodes_for_user(CFG, meta)}
+        for code in sorted(before - after):
+            _sync_user_to_node(uid, code, "del")
+        # add 是幂等的,无条件执行:差量只能反映"配置算出来的落点变化",
+        # 反映不了"节点上实际缺了这个用户"(例如作用域放开前只下发过两个节点)。
+        _sync_user_to_nodes(uid, "add", meta)
+    else:
+        _sync_user_to_nodes(uid, "add", meta)
+    if (role_changed or previous.get("nodes") != meta.get("nodes")
+            or previous.get("nodes_blocked") != meta.get("nodes_blocked")):
+        write_sub(uid, meta)               # 角色或节点白名单变了,订阅要重写
     return to_api_user(uid, meta)
 
 
 def del_user(uid):
-    _sync_user_to_nodes(uid, "del")      # 三节点一起删
+    _sync_user_to_nodes(uid, "del")      # 全部节点一起删
     roster = load_roster()
     meta = roster.pop(uid, None)
     save_roster(roster)
@@ -385,7 +671,7 @@ def write_sub(uid, meta):
         d.mkdir(parents=True, exist_ok=True)
         name = meta.get("name", uid[:8])
         # 订阅含全部节点,按角色排序:默认节点排第一,备用(104)末尾
-        ordered = ordered_nodes_for_role(meta.get("role"))
+        ordered = ordered_nodes_for_role(meta.get("role"), meta)
         links = []
         for i, n in enumerate(ordered):
             marker = "默认" if i == 0 else ("备用" if i == len(ordered) - 1 else "")
@@ -393,6 +679,15 @@ def write_sub(uid, meta):
         b64 = base64.b64encode("\n".join(links).encode()).decode()
         (d / f"{meta['subid']}").write_text(b64, encoding="utf-8")
         _sub_sync_to_peers(meta["subid"], b64)   # 订阅文件同步到 104/185
+        # 追加:完整 Xray 配置(observatory + leastPing 自动选路),供 Xray 系客户端订阅
+        try:
+            from panai_xray_sub import xray_config_for
+            full = xray_config_for(uid, name, ordered)
+            if full:
+                (d / f"{meta['subid']}.json").write_text(full, encoding="utf-8")
+                _sub_sync_to_peers(f"{meta['subid']}.json", full)
+        except Exception:
+            pass   # 自动选路配置生成失败不得影响主订阅
     except Exception:
         pass
 
@@ -401,6 +696,8 @@ def remove_sub(subid):
     try:
         (Path(CFG["sub_dir"]) / subid).unlink(missing_ok=True)
         _sub_sync_to_peers(subid, None)           # 三台一起删
+        (Path(CFG["sub_dir"]) / f"{subid}.json").unlink(missing_ok=True)
+        _sub_sync_to_peers(f"{subid}.json", None)
     except Exception:
         pass
 
@@ -439,25 +736,71 @@ def online_map():
     now = time.time()
     if now - _ONLINE_CACHE["ts"] < 20 and _ONLINE_CACHE["data"]:
         return _ONLINE_CACHE["data"]
-    m = {}
-    for n in all_nodes():
+    def one_node(n):
+        """单节点:两次调用拿全 —— 一次要在线名单,一次批量要所有人的 IP。
+
+        原实现是每个在线用户单独开一次 SSH,建连本身就要一秒多,
+        实测 13 次调用花掉 15.2 秒,而真正的数据量微不足道。
+        """
+        out = []
         try:
             data = json.loads(_run_xray_api(n, ["statsgetallonlineusers"]) or "{}")
-            for s in data.get("users", []):
-                # s = "user>>><email>>>online"
-                parts = str(s).split(">>>")
-                email = parts[1] if len(parts) >= 2 else str(s)
-                e = m.setdefault(email, {"nodes": [], "ips": []})
-                if n.get("code") not in e["nodes"]:
-                    e["nodes"].append(n.get("code"))
-                # 查该用户在本节点的在线 IP 列表
-                try:
-                    od = json.loads(_run_xray_api(n, ["statsonline", "-email", email]) or "{}")
-                    e["ips"].extend(_extract_ips(od.get("ips", od)))
-                except Exception:
-                    pass
+        except Exception:
+            return out
+        emails = []
+        for s in data.get("users", []):
+            parts = str(s).split(">>>")
+            emails.append(parts[1] if len(parts) >= 2 else str(s))
+        if not emails:
+            return out
+        ips_by_email = {}
+        try:
+            xbin = CFG.get("xray_bin", "/usr/local/bin/xray")
+            api = CFG.get("xray_api", "127.0.0.1:10085")
+            key = CFG.get("node_ssh_key", "/root/.ssh/id_ed25519")
+            script = "; ".join(
+                f'echo "@@@{e}"; {xbin} api statsonline -email {shlex.quote(e)} -s {api} 2>/dev/null'
+                for e in emails)
+            if n.get("local"):
+                r = subprocess.run(["bash", "-c", script], capture_output=True,
+                                   text=True, timeout=40)
+            else:
+                r = subprocess.run(
+                    ["ssh", "-i", key, "-o", "StrictHostKeyChecking=no",
+                     "-o", "ConnectTimeout=8", "-o", "BatchMode=yes",
+                     f"root@{n['address']}", script],
+                    capture_output=True, text=True, timeout=60)
+            cur = None
+            buf = []
+            for line in (r.stdout or "").splitlines():
+                if line.startswith("@@@"):
+                    if cur is not None:
+                        ips_by_email[cur] = "\n".join(buf)
+                    cur, buf = line[3:], []
+                else:
+                    buf.append(line)
+            if cur is not None:
+                ips_by_email[cur] = "\n".join(buf)
         except Exception:
             pass
+        for email in emails:
+            ips = []
+            try:
+                od = json.loads(ips_by_email.get(email) or "{}")
+                ips = _extract_ips(od.get("ips", od))
+            except Exception:
+                pass
+            out.append((email, n.get("code"), ips))
+        return out
+
+    m = {}
+    with concurrent.futures.ThreadPoolExecutor(max_workers=8) as ex:
+        for rows in ex.map(one_node, all_nodes()):
+            for email, code, ips in rows:
+                e = m.setdefault(email, {"nodes": [], "ips": []})
+                if code and code not in e["nodes"]:
+                    e["nodes"].append(code)
+                e["ips"].extend(ips)
     _ONLINE_CACHE["ts"] = now
     _ONLINE_CACHE["data"] = m
     return m
@@ -465,6 +808,32 @@ def online_map():
 
 # ---------------- 节点剩余流量(KiwiVM)+ 低流量告警 ----------------
 _TRAFFIC_CACHE = {"ts": 0.0, "data": []}
+
+
+def _vnstat_traffic(node):
+    """无厂商 API 的节点:SSH 读 vnstat 当期用量(GB,rx+tx 合计)+ 基线补偿。"""
+    conf = node.get("vnstat") or {}
+    quota = conf.get("quota_gb")
+    if not quota:
+        return None
+    key = CFG.get("node_ssh_key", "/root/.ssh/id_ed25519")
+    iface = conf.get("iface", "ens3")
+    try:
+        r = subprocess.run(
+            ["ssh", "-i", key, "-o", "StrictHostKeyChecking=no", "-o", "BatchMode=yes",
+             "-o", "ConnectTimeout=8", f"root@{node['address']}",
+             f"vnstat -i {iface} --json m"],
+            capture_output=True, text=True, timeout=30)
+        data = json.loads(r.stdout)
+        cur = data["interfaces"][0]["traffic"]["month"][-1]
+    except Exception:
+        return None
+    period = f"{cur['date']['year']}-{cur['date']['month']:02d}"
+    used = (cur.get("rx", 0) + cur.get("tx", 0)) / 1e9
+    if conf.get("baseline_period") == period:
+        used += conf.get("baseline_gb", 0)
+    return {"used_gb": round(used, 1), "quota_gb": round(float(quota), 1),
+            "remaining_gb": round(float(quota) - used, 1)}
 
 
 def node_traffic():
@@ -481,9 +850,19 @@ def node_traffic():
     for n in all_nodes():
         item = {"code": n.get("code"), "label": n.get("label"), "address": n.get("address"),
                 "remaining_gb": None, "used_gb": None, "quota_gb": None,
-                "low": False, "threshold_gb": threshold}
+                "low": False, "threshold_gb": threshold,
+                "provider": n.get("provider") or ("kiwivm" if n.get("veid") else "other"),
+                "source": "none"}
+        vn = _vnstat_traffic(n)
+        if vn:
+            item.update(vn)
+            item["low"] = item["remaining_gb"] is not None and item["remaining_gb"] <= threshold
+            item["source"] = "vnstat"
+            out.append(item)
+            continue
         veid, key = n.get("veid"), n.get("kiwivm_api_key")
         if providers and veid and key:
+            item["source"] = "kiwivm"
             try:
                 info = providers.KiwiVMProvider(veid=str(veid), api_key=str(key)).service_info()
                 quota = float(info.get("plan_monthly_data", 0) or 0)
@@ -547,6 +926,27 @@ def server_status():
 
 
 # ---------------- HTTP ----------------
+def admin_records():
+    records = []
+    legacy_key = str(CFG.get("admin_key") or "")
+    if legacy_key:
+        records.append({"name": CFG.get("admin_name", "Arch-GPT-VPN Admin"),
+                        "key": legacy_key, "mode": "super_admin",
+                        "can_add_admin": True, "comment": "Arch-GPT-VPN"})
+    seen = {legacy_key} if legacy_key else set()
+    for item in CFG.get("admins") or []:
+        key = str(item.get("key") or "")
+        if not key or key in seen:
+            continue
+        seen.add(key)
+        records.append({"name": item.get("name") or "admin",
+                        "key": key,
+                        "mode": item.get("mode") or "super_admin",
+                        "can_add_admin": bool(item.get("can_add_admin", True)),
+                        "comment": item.get("comment") or "Arch-GPT-VPN"})
+    return records
+
+
 class H(BaseHTTPRequestHandler):
     server_version = "ArchGptVpnPanelAPI"
 
@@ -558,9 +958,15 @@ class H(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def _auth(self):
+    def _admin(self):
         key = self.headers.get("Hiddify-API-Key", "")
-        return CFG.get("admin_key") and key == CFG["admin_key"]
+        for admin in admin_records():
+            if secrets.compare_digest(key, admin["key"]):
+                return admin
+        return None
+
+    def _auth(self):
+        return self._admin() is not None
 
     def _body(self):
         n = int(self.headers.get("Content-Length", 0) or 0)
@@ -584,11 +990,14 @@ class H(BaseHTTPRequestHandler):
         if not self._auth():
             return self._send(401, {"detail": "unauthorized"})
         if p == "/admin/me/":
-            return self._send(200, {"name": CFG["admin_name"], "mode": "super_admin",
-                                    "can_add_admin": True, "comment": "Arch-GPT-VPN"})
+            admin = dict(self._admin())
+            admin.pop("key", None)
+            return self._send(200, admin)
         if p == "/admin/admin_user/":
-            return self._send(200, [{"name": CFG["admin_name"], "mode": "super_admin",
-                                     "can_add_admin": True}])
+            return self._send(200, [
+                {k: value for k, value in admin.items() if k != "key"}
+                for admin in admin_records()
+            ])
         if p == "/admin/user/":
             return self._send(200, list_users())
         if p == "/admin/server_status/":
@@ -615,6 +1024,34 @@ class H(BaseHTTPRequestHandler):
                 pass
             try:
                 return self._send(200, panai_conn.traffic_report(days))
+            except Exception as e:
+                return self._send(500, {"detail": str(e)})
+        if p == "/admin/node_usage/":
+            try:
+                return self._send(200, node_usage())
+            except Exception as e:
+                return self._send(500, {"detail": str(e)})
+        if p == "/admin/sub_audit/":
+            try:
+                from urllib.parse import parse_qs, urlparse as _up
+                q = parse_qs(_up(self.path).query)
+                return self._send(200, sub_audit(int(q.get("limit", ["200"])[0]),
+                                                 (q.get("uuid") or [None])[0]))
+            except Exception as e:
+                return self._send(500, {"detail": str(e)})
+        if p == "/admin/sub_bindings/":
+            try:
+                return self._send(200, sub_bindings())
+            except Exception as e:
+                return self._send(500, {"detail": str(e)})
+        if p == "/admin/kernel/":
+            if panai_kernel is None:
+                return self._send(503, {"detail": "内核视图模块未就绪(缺 panai_kernel.py)"})
+            try:
+                from urllib.parse import parse_qs, urlparse as _up
+                force = parse_qs(_up(self.path).query).get("force", ["0"])[0] == "1"
+                panai_kernel.init(CFG)
+                return self._send(200, panai_kernel.kernel_view(force=force))
             except Exception as e:
                 return self._send(500, {"detail": str(e)})
         if p == "/nodes/traffic/":
@@ -655,6 +1092,12 @@ class H(BaseHTTPRequestHandler):
                 return self._send(503, {"detail": "管理层未就绪"})
             try:
                 return self._send(200, panai_admin.kick(m.group(1)))
+            except Exception as e:
+                return self._send(400, {"detail": str(e)})
+        m = re.match(r"^/admin/rotate_sub/([0-9a-fA-F-]{36})/$", p)
+        if m:
+            try:
+                return self._send(200, rotate_sub(m.group(1)))
             except Exception as e:
                 return self._send(400, {"detail": str(e)})
         if p == "/admin/alert_test/":
@@ -713,8 +1156,8 @@ class H(BaseHTTPRequestHandler):
 
 
 def main():
-    if not CFG.get("admin_key"):
-        raise SystemExit("config 缺 admin_key")
+    if not admin_records():
+        raise SystemExit("config 缺管理员密钥")
     if not any(n.get("encryption") for n in all_nodes()):
         raise SystemExit("config 缺节点 encryption(nodes[].encryption 或 node.encryption)")
     if panai_admin is not None:

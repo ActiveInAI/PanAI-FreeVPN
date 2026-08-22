@@ -46,8 +46,16 @@ export interface ApiUser {
   subscription?: string;
   sub_url?: string;
   role?: string;
+  owner?: string;
+  device?: string;
+  kind?: 'device' | 'shared';
+  max_ips?: number;
+  allow_cities?: string[];
+  allow_isp?: string[];
+  allow_enforce?: boolean;
   online_nodes?: string[];
   online_ips?: number;
+  sub_urls?: { links?: string; xray_config?: string };
 }
 
 export interface AdminUser {
@@ -121,6 +129,12 @@ export interface NodeTraffic {
   code: string; label: string; address: string;
   remaining_gb: number | null; used_gb: number | null; quota_gb: number | null;
   low: boolean; threshold_gb: number; error?: string;
+  /** 供应商:kiwivm=搬瓦工(有厂商 API) / kuroit=只有网页控制台 / other */
+  provider?: string;
+  /** 用量来源:kiwivm=厂商 API / vnstat=节点自计量 / none=无数据 */
+  source?: string;
+  vless_encryption?: boolean;
+  transport_security?: string;
 }
 
 export function useNodeTraffic() {
@@ -215,6 +229,249 @@ export function useDeployStatus(jobId: string | null) {
       return data;
     },
     refetchInterval: (q) => (q.state.data?.status === 'done' ? false : 4000),
+  });
+}
+
+// ============================================================================
+// 运维:设备与连接 / 安全审计 / 订阅治理
+// ============================================================================
+
+// 连接画像要 SSH 四个节点采集,实测约 19s,远超默认 15s 超时 —— 单独放宽。
+function slowClient() {
+  const cfg = loadConfig();
+  return axios.create({
+    baseURL: cfg?.apiBase ?? '',
+    headers: { 'Hiddify-API-Key': cfg?.apiKey ?? '', Accept: 'application/json' },
+    timeout: 90_000,
+  });
+}
+
+export interface ConnClient {
+  ua: string; app: string; os: string; version?: string;
+  kind: string; first: number; last: number; count: number; ips: string[];
+}
+
+export interface ConnIp {
+  ip: string; node?: string; first?: number; last?: number; count?: number;
+  nodes?: string[]; src?: string[]; online?: boolean; blocked?: boolean;
+  traffic?: { up?: number; down?: number } | null;
+  client?: { app?: string; os?: string; version?: string } | null;
+  geo?: { cc?: string; country?: string; city?: string; isp?: string; as?: string } | null;
+}
+
+export interface ConnUser {
+  uuid: string; name: string; role?: string; comment?: string;
+  owner?: string; device?: string; kind?: string;
+  online: boolean; online_count: number; online_nodes: string[];
+  enable: boolean; max_ips: number;
+  current: ConnIp[]; history: ConnIp[]; clients: ConnClient[];
+  ip_total: number; device_count: number;
+}
+
+export interface ConnectionsView {
+  generated: number;
+  users: ConnUser[];
+  blocks: Record<string, { reason?: string; ts?: number; uuid?: string }>;
+  alerts: unknown[];
+  // 后端如实标注的采集边界(MAC/设备型号等物理上取不到的项)
+  unavailable?: Record<string, string>;
+}
+
+export function useConnections() {
+  return useQuery({
+    queryKey: ['connections'],
+    queryFn: async () => (await slowClient().get('/admin/connections/')).data as ConnectionsView,
+    refetchInterval: 60_000,
+  });
+}
+
+/** 一键下线:断开该账号当前全部连接(不改启用状态)。 */
+export function useKick() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async (uuid: string) => (await client().post(`/admin/kick/${uuid}/`)).data,
+    onSuccess: () => qc.invalidateQueries({ queryKey: ['connections'] }),
+  });
+}
+
+/** 停用 / 恢复:enable=false 后该账号无法再建立连接。 */
+export function useSetEnable() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async (v: { uuid: string; enable: boolean }) =>
+      (await client().patch(`/admin/user/${v.uuid}/`, { enable: v.enable })).data,
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['connections'] });
+      qc.invalidateQueries({ queryKey: ['users'] });
+    },
+  });
+}
+
+export function useBlockIp() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async (v: { ip: string; reason?: string; uuid?: string }) =>
+      (await client().post('/admin/block_ip/', v)).data,
+    onSuccess: () => qc.invalidateQueries({ queryKey: ['connections'] }),
+  });
+}
+
+export function useUnblockIp() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async (ip: string) => (await client().post('/admin/unblock_ip/', { ip })).data,
+    onSuccess: () => qc.invalidateQueries({ queryKey: ['connections'] }),
+  });
+}
+
+// ---- 订阅拉取审计 ----
+export interface AuditEvent {
+  ts: number; sub: string; uuid: string; user_name?: string;
+  ip: string; cc?: string; city?: string; isp?: string; asn?: string;
+  ua: string; app: string; os?: string; kind?: string;
+  node?: string; status: number; fmt: string;
+  blocked?: boolean;
+  violations?: { level: string; text: string }[];
+}
+
+export function useSubAudit(limit = 300, uuid?: string) {
+  return useQuery({
+    queryKey: ['sub_audit', limit, uuid ?? ''],
+    queryFn: async () => {
+      const q = new URLSearchParams({ limit: String(limit) });
+      if (uuid) q.set('uuid', uuid);
+      return (await client().get(`/admin/sub_audit/?${q}`)).data as
+        { events: AuditEvent[]; total: number; blocked_total: number };
+    },
+    refetchInterval: 60_000,
+  });
+}
+
+// ---- 首用绑定画像 ----
+export interface Binding {
+  uuid: string; name?: string; owner?: string; first_ts?: number;
+  countries: Record<string, number>;
+  apps: Record<string, number>;
+  violations: { ts: number; ip: string; cc?: string; app?: string;
+                reasons: { level: string; text: string }[] }[];
+  violation_count: number;
+  worst: 'high' | 'medium' | null;
+}
+
+export function useSubBindings() {
+  return useQuery({
+    queryKey: ['sub_bindings'],
+    queryFn: async () => (await client().get('/admin/sub_bindings/')).data as { bindings: Binding[] },
+    refetchInterval: 60_000,
+  });
+}
+
+/** 一键换发订阅:旧链接在四台机器上同步失效,泄露即刻止损。 */
+export interface RotateResult {
+  uuid: string; name?: string; subid: string;
+  urls: { links?: string; xray_config?: string }; rotated_at: number;
+  sync: { targets: number; old_revoked: boolean; failed_nodes: string[] };
+}
+
+export function useRotateSub() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async (uuid: string) =>
+      (await client().post(`/admin/rotate_sub/${uuid}/`)).data as RotateResult,
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['users'] });
+      qc.invalidateQueries({ queryKey: ['sub_audit'] });
+      qc.invalidateQueries({ queryKey: ['sub_bindings'] });
+      qc.invalidateQueries({ queryKey: ['connections'] });
+    },
+  });
+}
+
+// ---- 每节点配额:每用户 × 每节点当期用量 ----
+export interface NodeUsageRow {
+  uuid: string; name: string;
+  used_gb: Record<string, number>;
+  limit_gb: number | null;
+  metered_nodes: string[];
+  blocked: string[];
+}
+
+export function useNodeUsage() {
+  return useQuery({
+    queryKey: ['node_usage'],
+    queryFn: async () => (await client().get('/admin/node_usage/')).data as {
+      period?: string;
+      rows: NodeUsageRow[];
+      policies: { patterns: string[]; nodes: string[]; limit_gb: number }[];
+    },
+    refetchInterval: 120_000,
+  });
+}
+
+/** 内核视图:四台 Xray 的配置面与内核计量。采集要逐台 SSH,给足超时。 */
+export type KernelInbound = {
+  tag?: string; protocol?: string; port?: number; network?: string; security?: string;
+  clients?: number; sniffing?: boolean;
+  encryption?: { scheme?: string; key_fp?: string | null; post_quantum?: boolean };
+  reality?: {
+    dest?: string; serverNames?: string[]; shortIds?: number;
+    privateKey_fp?: string | null; mldsa65Seed_fp?: string | null;
+  };
+};
+export type KernelNode = {
+  code: string; address?: string; ok?: boolean; error?: string;
+  version?: string; active?: string; started?: string;
+  log?: { loglevel?: string };
+  inbounds?: KernelInbound[];
+  outbounds?: { tag?: string; protocol?: string }[];
+  routing?: { domainStrategy?: string; rules?: unknown[]; balancers?: unknown[] };
+  policy?: { levels?: Record<string, { statsUserUplink?: boolean; statsUserOnline?: boolean }> };
+  stats?: {
+    inbound?: Record<string, { uplink?: number; downlink?: number }>;
+    outbound?: Record<string, { uplink?: number; downlink?: number }>;
+    users_counted?: number; established?: number; client_ips?: number;
+  };
+};
+export function useKernel() {
+  return useQuery({
+    queryKey: ['kernel'],
+    queryFn: async () => (await slowClient().get('/admin/kernel/')).data as {
+      generated: number;
+      nodes: KernelNode[];
+      assurance: {
+        keys_distinct: boolean;
+        shared_keys: Record<string, string[]>;
+        post_quantum_nodes: string[];
+        nodes_total: number; nodes_ok: number;
+      };
+    },
+    refetchInterval: 120_000,
+  });
+}
+
+/** 入网策略:读当前处置方式与作用范围。 */
+export type WatchView = {
+  patterns?: string[]; groups?: number; strikes?: number; action?: string;
+  enabled?: boolean; at_count?: number; dm_count?: number;
+  require?: { cc?: string; region?: string; isp_keywords?: string[] };
+};
+export function useAlertConfig() {
+  return useQuery({
+    queryKey: ['alert_config'],
+    queryFn: async () => (await client().get('/admin/alert_config/')).data as {
+      enabled?: boolean; network_watch?: WatchView; offsite_watch?: WatchView;
+    },
+    refetchInterval: 60_000,
+  });
+}
+/** 只提交处置方式与阈值。作用范围(patterns)与判据(require)不在此提交 ——
+ *  后端也只接受这几个键,界面上改不了"对谁生效"。 */
+export function useSetWatch() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async (body: { action?: string; strikes?: number; enabled?: boolean }) =>
+      (await client().post('/admin/alert_config/', { network_watch: body })).data,
+    onSuccess: () => { qc.invalidateQueries({ queryKey: ['alert_config'] }); },
   });
 }
 

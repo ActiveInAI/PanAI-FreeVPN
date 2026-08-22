@@ -228,12 +228,13 @@ TUN 层用于接管系统流量。生产环境可以使用 sing-box 作为外围
 
 ### Windows
 
-推荐兼容 v2rayN：
+推荐兼容 v2rayN。Windows 不把成员二维码作为 V2RayTUN 单节点二维码使用；成员二维码是订阅 URL。
 
-- 版本参考：`v2rayN 7.21.3`
-- 发布页：<https://github.com/2dust/v2rayN/releases/tag/7.21.3>
-- 支持 VLESS 分享链接、订阅、二维码导入。
-- v2rayN 7.21.3 发布说明包含 Windows Xray TUN 支持。
+- 版本参考：`v2rayN 7.21.3+`
+- 发布页：<https://github.com/2dust/v2rayN/releases>
+- 导入方式：`订阅` → `订阅设置` → 添加成员订阅链接 → `更新订阅`。
+- 导入后更新内置 Xray core，再做延迟测试和出口 IP 检查。
+- V2RayTUN Windows 若扫码后连接失败，先切到 v2rayN；不要为兼容旧客户端降低服务端加密。
 
 ### Android
 

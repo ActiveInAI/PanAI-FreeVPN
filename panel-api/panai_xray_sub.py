@@ -1,0 +1,111 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# PanAI-FreeVPN — Xray 完整配置订阅(observatory + leastPing 自动选路)
+# Copyright (C) 2026 PanAI
+#
+# This program is free software: you can redistribute it and/or modify it under
+# the terms of the GNU Affero General Public License as published by the Free
+# Software Foundation, either version 3 of the License, or (at your option) any
+# later version. See <https://www.gnu.org/licenses/agpl-3.0.html>.
+"""为每个用户生成一份完整 Xray 配置,让客户端内核自行在多节点间自动选路。
+
+路线约束:节点使用 VLESS + ML-KEM-768 后量子加密(encryption=mlkem768x25519plus...),
+只有 Xray 内核支持该参数 —— 因此不生成 Clash/sing-box 格式(sing-box 的 VLESS
+outbound 根本没有 encryption 字段,mihomo 虽支持但不在本项目路线内)。
+
+自动切换机制:
+    observatory 周期性探测各出口延迟 → routing.balancers 以 leastPing 选路。
+    节点失效或变慢时,客户端内核自动改走下一个,无需人工、无需换订阅。
+
+已规避的已知陷阱:
+    observatory 探测需解析域名 → 若 DNS 请求也走 balancer,则 balancer 等 observatory、
+    observatory 等 DNS,形成死锁。故把 DNS 服务器 IP 放在路由规则最前面直连。
+"""
+import json
+
+PROBE_URL = "https://www.gstatic.com/generate_204"
+PROBE_INTERVAL = "5m"
+BALANCER_TAG = "auto"
+# 规避 observatory/balancer/DNS 死锁:这些 DNS 服务器一律直连
+DNS_SERVERS = ["223.5.5.5", "119.29.29.29", "8.8.8.8", "1.1.1.1"]
+SOCKS_PORT = 10808
+HTTP_PORT = 10809
+
+
+def outbound_for(uid: str, node: dict) -> dict:
+    """单个 VLESS + REALITY + 后量子加密出口。tag 即规范节点码。"""
+    return {
+        "tag": node["code"],
+        "protocol": "vless",
+        "settings": {
+            "vnext": [{
+                "address": node["address"],
+                "port": int(node["port"]),
+                "users": [{
+                    "id": uid,
+                    "encryption": node["encryption"],   # ML-KEM-768 后量子参数
+                }],
+            }]
+        },
+        "streamSettings": {
+            "network": "tcp",
+            "security": "reality",
+            "realitySettings": {
+                "serverName": node["sni"],
+                "fingerprint": node.get("fp", "chrome"),
+                "publicKey": node["pbk"],
+                "shortId": node["sid"],
+            },
+        },
+    }
+
+
+def xray_config_for(uid: str, name: str, ordered_nodes: list) -> str:
+    nodes = [n for n in ordered_nodes if n.get("encryption")]
+    if not nodes:
+        return ""
+    tags = [n["code"] for n in nodes]
+
+    config = {
+        "_说明": f"PanAI-FreeVPN · {name} · 多节点自动选路(leastPing),节点失效自动切换",
+        "log": {"loglevel": "warning"},
+        "dns": {"servers": DNS_SERVERS},
+        "inbounds": [
+            {"tag": "socks-in", "protocol": "socks", "listen": "127.0.0.1",
+             "port": SOCKS_PORT, "settings": {"udp": True}},
+            {"tag": "http-in", "protocol": "http", "listen": "127.0.0.1",
+             "port": HTTP_PORT, "settings": {}},
+        ],
+        "outbounds": [outbound_for(uid, n) for n in nodes] + [
+            {"tag": "direct", "protocol": "freedom", "settings": {}},
+            {"tag": "block", "protocol": "blackhole", "settings": {}},
+        ],
+        "observatory": {
+            "subjectSelector": tags,          # 逐个列出,节点码之间无公共前缀
+            "probeUrl": PROBE_URL,
+            "probeInterval": PROBE_INTERVAL,
+            "enableConcurrency": True,
+        },
+        "routing": {
+            "domainStrategy": "IPIfNonMatch",
+            "balancers": [{
+                "tag": BALANCER_TAG,
+                "selector": tags,
+                "strategy": {"type": "leastPing"},
+            }],
+            "rules": [
+                # ① 死锁规避:DNS 直连,绝不经过 balancer
+                {"type": "field", "ip": DNS_SERVERS, "outboundTag": "direct"},
+                {"type": "field", "port": 53, "outboundTag": "direct"},
+                # ② 私有地址直连
+                {"type": "field", "ip": ["geoip:private"], "outboundTag": "direct"},
+                # ③ 国内直连
+                {"type": "field", "ip": ["geoip:cn"], "outboundTag": "direct"},
+                {"type": "field", "domain": ["geosite:cn"], "outboundTag": "direct"},
+                # ④ 其余交给 balancer 自动选最快的活节点
+                {"type": "field", "network": "tcp,udp", "balancerTag": BALANCER_TAG},
+            ],
+        },
+        "stats": {},
+    }
+    return json.dumps(config, ensure_ascii=False, indent=2) + "\n"

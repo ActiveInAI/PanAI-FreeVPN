@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 PanAI
 # Arch-GPT-VPN 异常告警引擎。检测 → 去重/冷却 → 多渠道推送(飞书App / 企业微信webhook)+ 落库。
 # 触发(用户全选):多国IP同现 / 在线IP超阈值 / 出现全新IP / 异地登陆 / 每次自动封。
 # 渠道配置在 /etc/panai-panel/config.json 的 "alerts" 块;缺凭证则只落库+面板红条,不报错。
@@ -17,6 +19,8 @@ TYPE_LABEL = {
     "multi_country": "🌍 多国IP同现", "over_limit": "🔢 在线IP超阈值",
     "new_ip": "🆕 出现全新IP", "impossible_travel": "✈️ 不可能旅行(异地)",
     "geo_anomaly": "✈️ 异地登陆", "auto_block": "🚫 自动封禁",
+    "offsite_login": "🛂 异地登录(受监控账号)",
+    "network_violation": "🚧 非授权网络登录",
 }
 
 SEV_RANK = {"low": 0, "medium": 1, "high": 2}
@@ -28,10 +32,13 @@ DEFAULTS = {
     "impossible_speed_kmh": 1000,  # 超过商用客机巡航(~900)才算"不可能旅行"
     "impossible_min_km": 300,       # 两地至少相距这么远才判断(避免同城 IP 抖动)
     "types": {"multi_country": True, "over_limit": True, "new_ip": True,
-              "impossible_travel": True, "auto_block": True},
+              "impossible_travel": True, "auto_block": True,
+              "sub_leak": True, "offsite_login": True, "network_violation": True},
     "high_at_all": False,           # 高危告警是否 @所有人(飞书/企业微信)
     "severity": {"impossible_travel": "high", "multi_country": "high",
-                 "over_limit": "medium", "auto_block": "medium", "new_ip": "low"},
+                 "over_limit": "medium", "auto_block": "medium", "new_ip": "low",
+                 "sub_leak": "high", "offsite_login": "high",
+                 "network_violation": "high"},
     # 多群/分级路由(可选,不配则合成单飞书主群);每条 {channel, chat_id|webhook, min_severity, at:[open_id|"all"]}
     "routes": [],
 }
@@ -71,8 +78,14 @@ def _acfg():
     a["severity"] = dict(DEFAULTS["severity"])
     for src in (CFG.get("alerts", {}) or {}, _load("alert-settings.json", {})):
         for k, v in src.items():
-            if k in ("types", "severity") and isinstance(v, dict):
-                a[k].update(v)
+            # network_watch / offsite_watch 必须按嵌套合并。整体覆盖的话,
+            # 面板只写一个 action 就会把 patterns 与 require 冲掉 ——
+            # 策略范围被清空,而界面上看不出任何异常。
+            if k in ("types", "severity", "network_watch", "offsite_watch") \
+                    and isinstance(v, dict):
+                base = dict(a.get(k) or {})
+                base.update(v)
+                a[k] = base
             else:
                 a[k] = v
     return a
@@ -90,7 +103,33 @@ def get_settings():
         "feishu_configured": bool((a.get("feishu") or {}).get("app_secret") and (a.get("feishu") or {}).get("chat_id")),
         "wecom_configured": bool(a.get("wecom_webhook")),
         "routes_count": len(a.get("routes") or []),
+        # 作用范围与判据要可见,否则没人能复核"仅电信"究竟管着谁。
+        # 只回配置本身,飞书 open_id 之类的收件人只回个数。
+        "network_watch": _watch_view(a.get("network_watch")),
+        "offsite_watch": _watch_view(a.get("offsite_watch")),
     }
+
+
+def _watch_view(w):
+    if not isinstance(w, dict):
+        return None
+    return {
+        "patterns": list(w.get("patterns") or []),
+        "groups": len(w.get("patterns") or []),
+        "require": w.get("require"),
+        "warn_if": w.get("warn_if"),
+        "strikes": w.get("strikes"),
+        "action": w.get("action"),
+        "enabled": w.get("enabled", True),
+        "at_count": len(w.get("at") or []),
+        "dm_count": len(w.get("dm") or []),
+    }
+
+
+# 面板可改的只有这三项:抓到之后怎么处置、连续几次才处置、这条监控开不开。
+# patterns(管哪些组)与 require(判据是什么)不在其中 —— 那是策略本身,
+# 改它意味着改变"谁受约束",不该混在运营开关里。
+WATCH_WRITABLE = ("action", "strikes", "enabled")
 
 
 def set_settings(body):
@@ -104,6 +143,26 @@ def set_settings(body):
             t = save.get(nested, {})
             t.update(body[nested])
             save[nested] = t
+    for watch in ("network_watch", "offsite_watch"):
+        v = body.get(watch)
+        if not isinstance(v, dict):
+            continue
+        cur = dict(save.get(watch) or {})
+        for k in WATCH_WRITABLE:
+            if k not in v:
+                continue
+            if k == "action":
+                if v[k] not in ("kick", "alert"):
+                    raise ValueError(f"{watch}.action 只能是 kick 或 alert")
+                cur[k] = v[k]
+            elif k == "strikes":
+                n = int(v[k])
+                if not 1 <= n <= 20:
+                    raise ValueError(f"{watch}.strikes 应在 1~20 之间")
+                cur[k] = n
+            else:
+                cur[k] = bool(v[k])
+        save[watch] = cur
     _save("alert-settings.json", save)
     return get_settings()
 
@@ -150,6 +209,129 @@ def _ev(typ, uuid, name, msg, ips, key):
             "ips": ips, "key": key, "ts": int(time.time())}
 
 
+
+# ---------- 入网网络限制(受监控账号只准从指定网络登录) ----------
+# 深圳各区在公开 geo 库里常被单列为"城市",一并视为深圳。
+SHENZHEN_ALIASES = {
+    "shenzhen", "xixiang", "baoan", "bao'an", "nanshan", "futian", "luohu",
+    "yantian", "longgang", "longhua", "pingshan", "guangming", "dapeng", "shekou",
+}
+
+
+def _net_ok(g, rule):
+    """geo 记录是否满足网络要求;数据不足一律判 True(无证据不处置)。"""
+    if not g:
+        return True
+    cc = (g.get("cc") or "").upper()
+    city = (g.get("city") or "").strip().lower()
+    region = (g.get("region") or "").strip().lower()
+    blob = ((g.get("isp") or "") + " " + (g.get("as") or "")).lower()
+    if not (cc and (city or blob)):
+        return True
+    if rule.get("cc") and cc != rule["cc"].upper():
+        return False
+    if rule.get("region") and region and region != rule["region"].strip().lower():
+        return False
+    cities = {c.strip().lower() for c in (rule.get("cities") or [])}
+    if cities and city and city not in cities and not any(c in blob for c in cities):
+        return False
+    kws = [k.lower() for k in (rule.get("isp_keywords") or [])]
+    if kws and not any(k in blob for k in kws):
+        return False
+    return True
+
+
+def _own_node_ips():
+    """我方全部节点的公网 IP。来源 IP 命中即说明客户端已经过了一层我方节点。"""
+    return {str(n.get("address")) for n in (CFG.get("nodes") or []) if n.get("address")}
+
+
+def network_violations(online, geo, roster):
+    """受监控账号的入网检查。
+
+    返回 [{uuid,name,ip,geo,level,strikes,kick}],level:
+        violation —— 不满足 require(网络非电信):计数到阈值即断线;
+        warn      —— 满足 require 但不满足 warn_if(如不在深圳):只告警,永不断线。
+    """
+    a = _acfg()
+    watch = a.get("network_watch") or {}
+    patterns = watch.get("patterns") or []
+    require = watch.get("require") or {}
+    warn_if = watch.get("warn_if") or {}
+    if not (patterns and (require or warn_if)
+            and a.get("types", {}).get("network_violation", True)):
+        return []
+    strikes_need = int(watch.get("strikes", 3))
+    state = _load("alert-state.json", {})
+    strikes = state.setdefault("net_strikes", {})
+    out = []
+    live = set()
+    for uuid, on in (online or {}).items():
+        name = (roster.get(uuid, {}) or {}).get("name") or uuid[:8]
+        if not any(name.startswith(p) for p in patterns):
+            continue
+        for ip in (on.get("ips") or {}):
+            g = geo.get(ip) or {}
+            k = f"{uuid}:{ip}"
+            if ip in _own_node_ips():          # 来源是我方节点 = 二次代理
+                live.add(k)
+                strikes[k] = int(strikes.get(k, 0)) + 1
+                out.append({"uuid": uuid, "name": name, "ip": ip, "geo": g,
+                            "level": "violation", "chain": True, "strikes": strikes[k],
+                            "kick": watch.get("action") == "kick" and strikes[k] >= strikes_need})
+                continue
+            if require and not _net_ok(g, require):
+                live.add(k)
+                strikes[k] = int(strikes.get(k, 0)) + 1
+                out.append({"uuid": uuid, "name": name, "ip": ip, "geo": g,
+                            "level": "violation", "strikes": strikes[k],
+                            "kick": watch.get("action") == "kick" and strikes[k] >= strikes_need})
+                continue
+            strikes.pop(k, None)
+            if warn_if and not _net_ok(g, warn_if):
+                out.append({"uuid": uuid, "name": name, "ip": ip, "geo": g,
+                            "level": "warn", "strikes": 0, "kick": False})
+    for k in [k for k in strikes if k not in live]:
+        strikes.pop(k, None)
+    state["net_strikes"] = strikes
+    _save("alert-state.json", state)
+    return out
+
+
+def network_events(violations):
+    """把入网检查结果转成告警事件(自带 @ 与私发名单),交给 dispatch 投递。"""
+    watch = _acfg().get("network_watch") or {}
+    at = list(watch.get("at") or [])
+    dm = list(watch.get("dm") or [])
+    evs = []
+    for v in violations:
+        g = v["geo"] or {}
+        where = "、".join(x for x in (g.get("cc"), g.get("city"), g.get("isp")) if x) or "未知归属"
+        if v.get("chain"):
+            msg = (f"账号「{v['name']}」检测到二次代理:来源 {v['ip']} 是我方节点地址,"
+                   f"说明该设备先连了一层节点再接入;这会架空入网限制、断开审计链并使流量"
+                   f"重复计费。第 {v['strikes']} 次"
+                   f"{',已断开该账号连接' if v['kick'] else ''}")
+            e = _ev("network_violation", v["uuid"], v["name"], msg, [v["ip"]],
+                    f"chain:{v['ip']}")
+            e["at"] = at
+            e["dm"] = dm
+            evs.append(e)
+            continue
+        if v.get("level") == "warn":
+            msg = (f"账号「{v['name']}」在非常用地点登录:{v['ip']}({where});"
+                   f"网络合规,仅提示,不断线")
+            key = f"netwarn:{v['ip']}"
+        else:
+            msg = (f"账号「{v['name']}」从非授权网络登录:{v['ip']}({where});"
+                   f"第 {v['strikes']} 次{',已断开该账号连接' if v['kick'] else ''}")
+            key = f"net:{v['ip']}"
+        e = _ev("network_violation", v["uuid"], v["name"], msg, [v["ip"]], key)
+        e["at"] = at
+        e["dm"] = dm
+        evs.append(e)
+    return evs
+
 # ---------- 检测 ----------
 def detect(online, history, geo, roster, auto_blocked=None):
     a = _acfg()
@@ -178,6 +360,22 @@ def detect(online, history, geo, roster, auto_blocked=None):
             events.append(_ev("multi_country", uuid, name,
                               f"账号「{name}」同时在 {len(countries)} 个国家/地区在线: " + "、".join(countries),
                               ips, "|".join(sorted(countries))))
+        # 异地登录:受监控账号出现"非常驻国家"的登录即报,并 @ 指定负责人
+        watch = a.get("offsite_watch") or {}
+        patterns = watch.get("patterns") or []
+        if T.get("offsite_login", True) and patterns and any(name.startswith(p) for p in patterns):
+            home = _home_country(uuid, history, geo)
+            if home:
+                for cc, cips in countries.items():
+                    if cc == home:
+                        continue
+                    ev = _ev("offsite_login", uuid, name,
+                             f"账号「{name}」在非常驻地登录:{cc}(常驻 {home}),IP " + "、".join(cips[:3]),
+                             cips, f"offsite:{cc}")
+                    ev["at"] = list(watch.get("at") or [])
+                    ev["dm"] = list(watch.get("dm") or watch.get("at") or [])
+                    events.append(ev)
+
         umx = int((roster.get(uuid, {}) or {}).get("max_ips") or 0) or thr
         if T.get("over_limit", True) and len(ips) > umx:
             events.append(_ev("over_limit", uuid, name,
@@ -324,6 +522,27 @@ def _send_wecom(e, url, at):
 
 
 # 按路由分发:只发严重度 ≥ 路由 min_severity 的;高危且(路由 at 或 high_at_all)则 @人。
+
+def _send_feishu_dm(e, open_id):
+    """私发给个人(receive_id_type=open_id)。与群发共用应用凭据。"""
+    f = _acfg().get("feishu") or {}
+    if not (f.get("app_id") and f.get("app_secret") and open_id):
+        return False
+    tok = _feishu_token(f)
+    if not tok:
+        return False
+    base = f.get("base", "https://open.feishu.cn")
+    try:
+        r = _http_json(
+            base + "/open-apis/im/v1/messages?receive_id_type=open_id",
+            {"receive_id": open_id, "msg_type": "text",
+             "content": json.dumps({"text": _msg_text(e)}, ensure_ascii=False)},
+            headers={"Authorization": "Bearer " + tok})
+        return r.get("code") == 0
+    except Exception:
+        return False
+
+
 def _push_event(e):
     a = _acfg()
     rank = SEV_RANK.get(e.get("severity", "medium"), 1)
@@ -333,6 +552,9 @@ def _push_event(e):
         if rank < SEV_RANK.get(rt.get("min_severity", "low"), 0):
             continue
         at = list(rt.get("at") or [])
+        for who in (e.get("at") or []):          # 事件自带的 @ 名单(如异地登录的负责人)
+            if who not in at:
+                at.append(who)
         if e.get("severity") == "high" and high_at_all and "all" not in at:
             at.append("all")
         if e.get("severity") != "high":
@@ -341,6 +563,9 @@ def _push_event(e):
             channels.append("feishu")
         elif rt.get("channel") == "wecom" and _send_wecom(e, rt.get("webhook"), at):
             channels.append("wecom")
+    for who in (e.get("dm") or []):          # 关键告警同时私发本人,避免被群消息淹没
+        if _send_feishu_dm(e, who):
+            channels.append("feishu-dm")
     return channels
 
 

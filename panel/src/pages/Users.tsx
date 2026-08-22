@@ -210,7 +210,7 @@ export default function Users() {
                   sx={{ width: 280, height: 280, borderRadius: 2, background: '#fff', p: 1 }} />
               : <Typography color="text.secondary">生成中…</Typography>}
             <Alert severity="info" sx={{ width: '100%' }}>
-              用 <b>V2RayTUN</b> 扫此码即可导入订阅(含全部节点),无需复制粘贴。
+              Windows 用 <b>v2rayN</b> 复制订阅链接导入；macOS / iOS / Android 可用 V2RayTUN 扫码或剪贴板导入。
             </Alert>
             <TextField fullWidth size="small" label="订阅链接" value={qrUser?.sub_url || qrUser?.subscription || ''}
               slotProps={{ input: { readOnly: true } }} />

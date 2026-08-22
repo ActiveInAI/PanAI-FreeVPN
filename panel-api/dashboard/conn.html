@@ -143,7 +143,7 @@ function fmtTime(ts){
 function fmtFull(ts){ if(!ts) return '—'; return new Date(ts*1000).toLocaleString('zh-CN',{hour12:false}); }
 function flag(cc){ if(!cc||cc.length!=2) return '🏳️'; return String.fromCodePoint(...[...cc.toUpperCase()].map(c=>0x1F1E6+c.charCodeAt(0)-65)); }
 function geoStr(g){ if(!g||!g.country) return '<span class="muted">归属地未知</span>'; return flag(g.cc)+'<span class="flag"></span>'+[g.country,g.region,g.city].filter(Boolean).join(' · '); }
-function esc(s){ return (s==null?'':String(s)).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
+function esc(s){ return (s==null?'':String(s)).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
 function srcLabel(src){ src=src||[]; const x=src.includes('xray'),s=src.includes('sub');
   if(x&&s) return '<span class="chip green">代理+订阅</span>';
   if(x) return '<span class="chip green">代理连接</span>';
@@ -234,6 +234,8 @@ function userCard(u){
       <span class="caret">▶</span>
       <span class="odot ${u.online?'on':'off'}"></span>
       <span class="uname">${esc(u.name)}</span>
+      ${u.device?`<span class="chip">📱 ${esc(u.device)}</span>`:''}
+      ${u.kind==='shared'?'<span class="chip amber" title="旧共用号:多设备挤一个身份,IP 分不到具体设备。建议发独立设备号后拆分">共用·可拆</span>':''}
       ${u.role?`<span class="chip role">${esc(u.role)}</span>`:''}
       ${u.online?'<span class="chip green">在线 '+u.online_count+' IP</span>':'<span class="chip">离线</span>'}
       ${u.enable===false?'<span class="chip disabled-chip">已禁用</span>':''}
@@ -257,6 +259,51 @@ function userCard(u){
     </div></div>`;
 }
 
+// 按 owner 归组渲染:同一人名下多台设备聚为一组;未分组(旧共用号)排最后。
+function ownerSummary(list){
+  const on=list.filter(u=>u.online).length;
+  const ips=list.reduce((a,u)=>a+(u.online_count||0),0);
+  const dis=list.filter(u=>u.enable===false).length;
+  return `${list.length} 设备 · ${on} 在线 · ${ips} 个在线 IP${dis?` · ${dis} 已停用`:''}`;
+}
+const OWNER_ACTIONS=new Map();
+function renderGroups(users){
+  const groups=new Map(); OWNER_ACTIONS.clear();
+  users.forEach(u=>{ const k=u.owner||'（未分组）'; if(!groups.has(k))groups.set(k,[]); groups.get(k).push(u); });
+  const keys=[...groups.keys()].sort((a,b)=>a==='（未分组）'?1:b==='（未分组）'?-1:a.localeCompare(b,'zh'));
+  return keys.map((k,index)=>{
+    const list=groups.get(k), un=(k==='（未分组）'), actionId='owner-'+index;
+    if(!un)OWNER_ACTIONS.set(actionId,k);
+    return `<div class="owner-group">
+      <div style="margin:16px 0 4px;padding:8px 12px;background:#161616;border-left:3px solid ${un?'#444':'var(--amber)'};border-radius:4px;display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+        <span style="font-weight:700;font-size:15px">👤 ${esc(k)}</span>
+        <span class="muted" style="font-size:12px">${ownerSummary(list)}</span>
+        ${un?'<span class="muted" style="font-size:11px">← 这些号未归属到人,建议发设备号后拆分</span>'
+             :`<button class="ubtn danger" style="margin-left:auto" onclick="stopOwnerById('${actionId}')">🚫 停用该用户全部设备</button>`}
+      </div>
+      ${list.map(userCard).join('')}
+    </div>`;
+  }).join('');
+}
+function stopOwnerById(actionId){ const owner=OWNER_ACTIONS.get(actionId); if(owner!==undefined)stopOwner(owner); }
+async function newDevice(){
+  const name=prompt('设备号名称(如 张三-iPhone):'); if(!name)return;
+  const owner=(prompt('归属人 owner(同一人多台设备填同一个,便于归组):','')||'').trim();
+  const device=(prompt('设备标签(如 iPhone15 / 办公Win):','')||'').trim();
+  const mx=parseInt(prompt('最大并发 IP 数(设备号建议 1-2):','2'))||2;
+  try{
+    const u=await post('/admin/user/',{name,owner,device,kind:'device',max_ips:mx});
+    prompt('已发号 ✅ 复制订阅给该设备导入(独立身份,限 '+mx+' IP):', u.sub_url||u.subscription||u.uuid);
+    load();
+  }catch(e){ alert('发号失败: '+e.message); }
+}
+async function stopOwner(owner){
+  const list=((window.LAST&&window.LAST.users)||[]).filter(u=>(u.owner||'')===owner && u.enable!==false);
+  if(!list.length){ alert('该用户名下无启用中的设备'); return; }
+  if(!confirm('确认停用「'+owner+'」名下 '+list.length+' 台设备?(可随时逐个重新启用)')) return;
+  try{ for(const u of list){ await patchUser(u.uuid,{enable:false}); } load(); }catch(e){ alert('批量停用失败: '+e.message); }
+}
+
 function render(data){
   const totU=data.users.length, onU=data.users.filter(u=>u.online).length;
   const totIP=data.users.reduce((a,u)=>a+u.ip_total,0), onIP=data.users.reduce((a,u)=>a+u.online_count,0);
@@ -277,9 +324,13 @@ function render(data){
       <div class="stat"><b>${totIP}</b><span>历史 IP 总数</span></div>
       <div class="stat"><b style="color:${blk.length?'var(--red)':'var(--amber)'}">${blk.length}</b><span>已拉黑 IP</span></div>
     </div>
+    <div style="margin:10px 0;display:flex;align-items:center;gap:10px">
+      <button class="btn" onclick="newDevice()">＋ 发设备号</button>
+      <span class="muted" style="font-size:12px">一设备一号:填归属人 + 设备名 → 自动独立订阅、默认限 2 IP;按人归组、可逐设备停用/限额/踢线/封 IP</span>
+    </div>
     ${alertpanel}
     ${blockpanel}
-    ${data.users.map(userCard).join('')}
+    ${renderGroups(data.users)}
     <div class="na"><h4>⚠️ 关于 MAC 地址 / 设备型号 / 系统精确版本（诚实说明）</h4>
       <ul>
         <li><b>MAC 地址</b>：${esc(na.mac||'')}</li>
@@ -308,7 +359,7 @@ async function load(){
     const r=await fetch(API,{headers:{'Hiddify-API-Key':key}});
     if(r.status===401){ localStorage.removeItem(KEYNAME); loginView('密钥无效或无权限，请重试'); return; }
     if(!r.ok){ throw new Error('HTTP '+r.status); }
-    render(await r.json());
+    const d=await r.json(); window.LAST=d; render(d);
   }catch(e){ document.getElementById('app').innerHTML='<div class="login"><h2>加载失败</h2><p>'+esc(e.message)+'</p><button class="btn" onclick="load()">重试</button></div>'; }
 }
 function setAuto(){ if(TIMER){clearInterval(TIMER);TIMER=null;} if(document.getElementById('auto').checked) TIMER=setInterval(load,20000); }

@@ -40,6 +40,19 @@
       "subscription": "https://{SUB_DOMAIN}:2096/sub/{SUBSCRIPTION_TOKEN}",
       "enabled": true,
       "note": "备用节点示例。节点由 Xray-core 承载 443,3x-ui 仅提供订阅。生产使用前替换为真实节点。"
+    },
+    "NZL-AKL-A1": {
+      "label": "新西兰 奥克兰",
+      "country": "NZ",
+      "ip": "203.0.113.40",
+      "remote_port": 443,
+      "socks": 10848,
+      "http": 10849,
+      "outbound": "proxy-nzl-akl-a1",
+      "panel": "https://203.0.113.40:2053/{PANEL_PATH}/panel/",
+      "subscription": "https://{SUB_DOMAIN}:2096/sub/{SUBSCRIPTION_TOKEN}",
+      "enabled": true,
+      "note": "奥克兰备用节点示例。生产使用前替换为真实节点；限量账号的订阅仅发布 AMS。"
     }
   }
 }

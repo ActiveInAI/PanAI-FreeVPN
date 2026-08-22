@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 PanAI
 # Arch-GPT-VPN 连接画像采集器 —— 给面板补「每用户·每 IP·设备/客户端」精准视图。
 # 数据来源(全部真实、无伪造):
 #   1) 实时在线 IP + 末次时间  ← xray api statsonlineiplist(每节点)
@@ -35,11 +37,31 @@ def _p(name):
     return _store_dir() / name
 
 
+_LOAD_CACHE = {}
+
+
 def _load(name, default):
+    """按文件 mtime+size 缓存:文件没变就不重复解析。
+
+    ip_summary() 每个用户都要读同样三个 JSON,229 个用户等于解析 687 遍 ——
+    实测这一项占 list_users 的 4.7 秒。这里不用定时失效,因为面板里存在
+    load→改→save 的写路径,定时缓存会把别人刚写进去的改动读丢。
+    """
+    p = _p(name)
     try:
-        return json.loads(_p(name).read_text(encoding="utf-8"))
+        st = p.stat()
+        sig = (st.st_mtime_ns, st.st_size)
+    except OSError:
+        return default
+    hit = _LOAD_CACHE.get(name)
+    if hit and hit[0] == sig:
+        return hit[1]
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
     except Exception:
         return default
+    _LOAD_CACHE[name] = (sig, data)
+    return data
 
 
 def _save(name, obj):
@@ -213,8 +235,56 @@ def _ingest_xray(text, code, hist):
 # ---- 解析 nginx combined 日志中的订阅抓取(含 UA)----
 _RE_NGINX = re.compile(
     r'^(?P<ip>\S+) \S+ \S+ \[(?P<t>[^\]]+)\] '
-    r'"(?:GET|HEAD) /(?P<sub>[0-9a-zA-Z_]+)(?:\?[^ ]*)? HTTP[^"]*" '
+    r'"(?:GET|HEAD) /(?P<sub>[0-9a-zA-Z_]+)(?P<fmt>\.json)?(?:\?[^ ]*)? HTTP[^"]*" '
     r'(?P<st>\d{3}) \d+ "[^"]*" "(?P<ua>[^"]*)"')
+
+AUDIT_MAX = 4000          # 审计事件保留条数(滚动)
+VIOLATION_MAX = 50        # 每订阅保留的违规记录条数
+
+
+def _audit_add(audit, ev):
+    """追加一条订阅拉取事件(滚动保留最近 AUDIT_MAX 条)。"""
+    if audit is None:
+        return
+    evs = audit.setdefault("events", [])
+    evs.append(ev)
+    if len(evs) > AUDIT_MAX:
+        del evs[:len(evs) - AUDIT_MAX]
+
+
+LEARN_WINDOW = 86400      # 首次拉取后 24 小时为学习期,期间出现的国家/客户端计入基线
+
+
+def _binding_check(binding, uid, ts, ip, app, cc):
+    """首用绑定:学习期内建立画像,学习期后偏离画像的拉取记为违规。
+
+    按国家与客户端家族判定,不按 IP —— 手机在 4G/5G/WiFi 间漫游时 IP 时刻变化,
+    按 IP 硬绑会天天误杀真实用户,与"绝不断流"直接冲突。
+    严重度:换国家=high(订阅疑似落到他人手中);换客户端=medium(多为本人换设备)。
+    """
+    if binding is None:
+        return []
+    b = binding.setdefault(uid, {"first_ts": ts, "countries": {}, "apps": {},
+                                 "violations": []})
+    b.setdefault("first_ts", ts)
+    learning = (ts - b["first_ts"]) <= LEARN_WINDOW or not b["countries"]
+    reasons = []
+    if not learning:
+        if cc and cc not in b["countries"]:
+            reasons.append({"level": "high", "text":
+                            f"异地拉取:{cc}(基线 {'/'.join(sorted(b['countries']))})"})
+        if app and app not in b["apps"]:
+            reasons.append({"level": "medium", "text":
+                            f"客户端变更:{app}(基线 {'/'.join(sorted(b['apps']))})"})
+    if cc:
+        b["countries"][cc] = b["countries"].get(cc, 0) + 1
+    if app:
+        b["apps"][app] = b["apps"].get(app, 0) + 1
+    if reasons:
+        b["violations"].append({"ts": ts, "ip": ip, "cc": cc, "app": app,
+                                "reasons": reasons})
+        b["violations"] = b["violations"][-VIOLATION_MAX:]
+    return reasons
 
 
 def _nginx_ts(s):
@@ -224,7 +294,7 @@ def _nginx_ts(s):
         return int(time.time())
 
 
-def _ingest_nginx(text, submap, hist, code=""):
+def _ingest_nginx(text, submap, hist, code="", audit=None, binding=None, geo=None):
     for line in text.splitlines():
         m = _RE_NGINX.search(line)
         if not m:
@@ -240,6 +310,22 @@ def _ingest_nginx(text, submap, hist, code=""):
         ts = _nginx_ts(m.group("t"))
         info = parse_ua(ua)
         shared = len(uuids) > 1
+        status = int(m.group("st") or 0)
+        fmt = "xray-config" if m.group("fmt") else "vless-links"
+        cc = ((geo or {}).get(ip) or {}).get("cc")
+        for uid in uuids:
+            ev = {"ts": ts, "sub": sub, "uuid": uid, "ip": ip, "cc": cc,
+                  "ua": ua, "app": info["app"], "os": info["os"],
+                  "kind": info["kind"], "node": code, "status": status, "fmt": fmt}
+            if status != 200:
+                # 白名单拦截(404)等:记为拦截事件,不计入该用户的客户端画像
+                ev["blocked"] = True
+                _audit_add(audit, ev)
+            else:
+                ev["violations"] = _binding_check(binding, uid, ts, ip, info["app"], cc)
+                _audit_add(audit, ev)
+        if status != 200:
+            continue
         for uid in uuids:
             u = hist.setdefault(uid, {"ips": {}, "clients": {}})
             c = u["clients"].setdefault(ua, {
@@ -390,7 +476,36 @@ def _is_public(ip):
     return True
 
 
+# 本地离线归属地库:ip2region(中国大陆省市) + IPtoASN(ASN/机构) +
+# DB-IP City Lite(境外城市)。缺文件时优雅降级为不补全 —— 不回落到
+# 外部接口,那正是要停掉的东西。
+try:
+    import panai_geo as _GEO
+except Exception:
+    _GEO = None
+
+
 def _geo_enrich(ips, geo):
+    """用本地库补全归属地。
+
+    原实现走 http://ip-api.com/batch:明文 HTTP、把同事真实 IP 全量外发、
+    有速率限制、字段随时可能变。本地库把这四件事一次解决,代价是三个
+    离线文件(共 64MB)和每月/每日一次更新。
+    """
+    if _GEO is None:
+        return
+    todo = [ip for ip in ips if _is_public(ip) and ip not in geo]
+    for ip in todo:
+        try:
+            g = _GEO.lookup(ip)
+        except Exception:
+            g = None
+        # 查不到就写空壳标记"已尝试",避免每轮重查;字段留 None 不猜
+        geo[ip] = g or {"country": None, "cc": None, "region": None,
+                        "city": None, "isp": None, "as": None}
+
+
+def _geo_enrich_remote_disabled(ips, geo):
     # 未缓存 或 旧缓存缺 lat(不可能旅行判断需要经纬度)→ 补/回填
     todo = [ip for ip in ips if _is_public(ip) and (ip not in geo or "lat" not in (geo.get(ip) or {}))]
     if not todo:
@@ -419,12 +534,48 @@ def _geo_enrich(ips, geo):
             break  # 限流/网络问题:下轮再补
 
 
+def _alert_sub_violations(binding, audit):
+    """把本轮新出现的绑定违规推给告警引擎(冷却与路由沿用引擎既有策略)。"""
+    try:
+        import panai_alert as _AL
+    except Exception:
+        return 0
+    since = int(audit.get("last_alert_scan") or 0)
+    newest = since
+    roster = _load_roster()
+    events = []
+    for uid, rec in (binding or {}).items():
+        for v in rec.get("violations", []):
+            ts = int(v.get("ts") or 0)
+            if ts <= since:
+                continue
+            newest = max(newest, ts)
+            texts = [r.get("text", "") for r in v.get("reasons", [])]
+            high = any(r.get("level") == "high" for r in v.get("reasons", []))
+            if not high:
+                continue                      # 中危(换客户端)只入库不打扰,避免告警疲劳
+            name = (roster.get(uid) or {}).get("name", uid[:8])
+            events.append(_AL._ev(
+                "sub_leak", uid, name,
+                f"订阅疑似外泄:{'；'.join(texts)};来源 {v.get('ip')}",
+                [v.get("ip")], f"{v.get('cc')}:{v.get('app')}"))
+    audit["last_alert_scan"] = max(newest, since)
+    if not events:
+        return 0
+    try:
+        return _AL.dispatch(events)
+    except Exception:
+        return 0
+
+
 # ---- 采集一轮 ----
 def collect_once():
     with _LOCK:
         hist = _load("conn-history.json", {})
         offs = _load("conn-offsets.json", {})
         geo = _load("geo-cache.json", {})
+        audit = _load("sub-audit.json", {"events": []})
+        binding = _load("sub-binding.json", {})
     submap = _subid_map()
     for n in _nodes():
         code = _node_code(n)
@@ -434,7 +585,7 @@ def collect_once():
         offs[f"{code}:xray"] = xo
         nt, no = _read_incremental(n, CFG["nginx_access_log"], f"{code}:nginx", offs)
         if nt:
-            _ingest_nginx(nt, submap, hist, code)
+            _ingest_nginx(nt, submap, hist, code, audit, binding, geo)
         offs[f"{code}:nginx"] = no
     # geo 补全(所有已知 IP)
     allips = set()
@@ -447,6 +598,9 @@ def collect_once():
         _save("conn-history.json", hist)
         _save("conn-offsets.json", offs)
         _save("geo-cache.json", geo)
+        _save("sub-audit.json", audit)
+        _save("sub-binding.json", binding)
+    _alert_sub_violations(binding, audit)
     # 管理层:每账号最大IP自动封 + 防火墙建表/同步黑名单/读每IP流量(三节点)+ 异常告警
     try:
         import panai_admin as _A
@@ -457,6 +611,19 @@ def collect_once():
         try:
             import panai_alert as _AL
             _AL.tick(online, hist, geo, roster, auto_blocked)
+            # 入网网络限制:非授权网络登录 → 告警;命中次数达阈值且配置为 kick → 断开
+            try:
+                vio = _AL.network_violations(online, geo, roster)
+                if vio:
+                    _AL.dispatch(_AL.network_events(vio))
+                    for v in vio:
+                        if v.get("kick"):
+                            try:
+                                _A.kick(v["uuid"])
+                            except Exception:
+                                pass
+            except Exception:
+                pass
         except Exception:
             pass
     except Exception:
@@ -572,6 +739,11 @@ def connections_view():
     roster = _load_roster()
     online = online_ip_map()
     users = _server_users()
+    # 台账补全:roster 有、但本地 xray 无的号(如只发到其他节点的设备号)也纳入,避免在面板"隐身"
+    for _uid, _m in roster.items():
+        if _uid not in users:
+            users[_uid] = {"name": _m.get("name", _uid[:8]),
+                           "role": _m.get("role", ""), "comment": _m.get("comment", "")}
 
     def enrich(ip):
         return {"traffic": traf.get(ip), "blocked": ip in blocks, "block": blocks.get(ip)}
@@ -608,6 +780,9 @@ def connections_view():
         rmeta = roster.get(uid, {})
         out.append({
             "uuid": uid, "name": su["name"], "role": su["role"], "comment": su["comment"],
+            "owner": rmeta.get("owner", ""),           # 归属人(空=未分组)
+            "device": rmeta.get("device", ""),         # 设备标签
+            "kind": rmeta.get("kind", "shared"),       # device / shared(旧共用号)
             "online": bool(on.get("ips")) or bool(on.get("nodes")),
             "online_count": len(on.get("ips", {})),
             "online_nodes": on.get("nodes", []),

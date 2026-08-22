@@ -22,6 +22,8 @@
 Xray 出站
   ├─ proxy-la  -> USA-LAX-A1
   ├─ proxy-ams -> NLD-AMS-A1
+  ├─ proxy-la2 -> USA-LAX-A2
+  ├─ proxy-nzl-akl-a1 -> NZL-AKL-A1
   └─ proxy-{node-code} -> 动态新增节点
         │
         ▼
@@ -36,6 +38,7 @@ VPS 入站
 - TUN 模式只负责系统流量接管、DNS 捕获、国内直连和国外代理分流。
 - 生产 Reality 入站端口由 VPS 配置决定，公开仓库不保存真实参数。
 - 动态节点通过 `nodes.json` 和 Xray routing/outbound 更新接入。
+- 订阅发布按账号权限裁剪：限量账号只发布 `NLD-AMS-A1`，不限量账号发布全部生产节点。
 
 ## 关键文件
 

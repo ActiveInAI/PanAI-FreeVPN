@@ -1,0 +1,149 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 PanAI
+"""Per-user monthly traffic quota across every configured node."""
+
+import json
+import os
+import shlex
+import subprocess
+import time
+
+from node_policy import all_nodes, is_local, node_code, nodes_for_user
+
+D = "/etc/panai-panel/"
+DRY = os.environ.get("DRY")
+APIPORT = "10085"
+
+
+def load(name, default):
+    try:
+        return json.load(open(D + name, encoding="utf-8"))
+    except Exception:
+        return default
+
+
+def save(name, value):
+    if DRY:
+        return
+    path = D + name
+    with open(path + ".tmp", "w", encoding="utf-8") as stream:
+        json.dump(value, stream, ensure_ascii=False)
+    os.chmod(path + ".tmp", 0o600)
+    os.replace(path + ".tmp", path)
+
+
+cfg = load("config.json", {})
+roster = load("roster.json", {})
+nodes = all_nodes(cfg)
+key = cfg.get("node_ssh_key", "/root/.ssh/id_ed25519")
+raw_snapshot = load("userstats-snapshot.json", {})
+monthly = load("monthly-usage.json", {})
+
+
+def run(node, argv, timeout=25):
+    if is_local(node):
+        return subprocess.run(argv, capture_output=True, text=True, timeout=timeout)
+    return subprocess.run(
+        ["ssh", "-i", key, "-o", "StrictHostKeyChecking=no",
+         "-o", "ConnectTimeout=12", "-o", "BatchMode=yes",
+         "root@" + node["address"], shlex.join(argv)],
+        capture_output=True, text=True, timeout=timeout,
+    )
+
+
+def node_stats(node):
+    cmd = ["/usr/local/bin/xray", "api", "statsquery",
+           "--server=127.0.0.1:" + APIPORT]
+    try:
+        result = run(node, cmd)
+        if result.returncode != 0:
+            return None
+        payload = json.loads(result.stdout)
+    except Exception:
+        return None
+    stats = {}
+    for stat in payload.get("stat", []) or []:
+        name = stat.get("name", "")
+        if name.startswith("user>>>"):
+            uid = name.split(">>>")[1]
+            stats[uid] = stats.get(uid, 0) + int(stat.get("value", 0))
+    return stats
+
+
+def node_op(op, uid, meta):
+    if DRY:
+        return
+    targets = nodes if op == "del" else nodes_for_user(cfg, meta)
+    for node in targets:
+        try:
+            run(node, ["/usr/local/bin/panai-node-user", op, uid])
+        except Exception:
+            pass
+
+
+probed = {node_code(node): node_stats(node) for node in nodes}
+current_by_node = {code: stats for code, stats in probed.items() if stats is not None}
+new_schema = isinstance(raw_snapshot, dict) and raw_snapshot.get("_schema") == 2
+previous_by_node = raw_snapshot.get("nodes", {}) if new_schema else {}
+migrating = not new_schema
+
+delta_by_user = {}
+for code, current in current_by_node.items():
+    previous = previous_by_node.get(code)
+    if previous is None:
+        # A newly added node establishes a baseline instead of charging all
+        # traffic accumulated before quota tracking knew about it.
+        continue
+    for uid, value in current.items():
+        old = int(previous.get(uid, 0))
+        delta = value - old if value >= old else value
+        delta_by_user[uid] = delta_by_user.get(uid, 0) + delta
+
+if not migrating:
+    for uid, delta in delta_by_user.items():
+        monthly[uid] = round(monthly.get(uid, 0) + delta / 1e9, 3)
+
+snapshot_nodes = dict(previous_by_node)
+snapshot_nodes.update(current_by_node)
+snapshot = {"_schema": 2, "nodes": snapshot_nodes,
+            "node_codes": [node_code(node) for node in nodes]}
+is_month_start = time.strftime("%d") == "01"
+acted = []
+if is_month_start:
+    for uid, meta in roster.items():
+        if meta.get("quota_disabled"):
+            meta["enable"] = True
+            meta["quota_disabled"] = False
+            node_op("add", uid, meta)
+            acted.append("恢复 " + str(meta.get("name")))
+    monthly = {}
+
+for uid, meta in roster.items():
+    used = round(monthly.get(uid, 0), 2)
+    meta["current_usage_GB"] = used
+    limit = meta.get("usage_limit_GB", 0)
+    if (limit and used > limit and meta.get("enable", True)
+            and not meta.get("quota_disabled") and not is_month_start):
+        meta["enable"] = False
+        meta["quota_disabled"] = True
+        node_op("del", uid, meta)
+        acted.append("%s 停用(本月%.2fGB>%dGB)" % (meta.get("name"), used, limit))
+
+save("userstats-snapshot.json", snapshot)
+save("monthly-usage.json", monthly)
+save("roster.json", roster)
+
+names = {uid: (meta.get("name") or uid[:8]) for uid, meta in roster.items()}
+online_ids = set().union(*(set(stats) for stats in current_by_node.values())) if current_by_node else set()
+state = "迁移四节点快照,本轮不计增量" if migrating else "按节点增量"
+print("[%s]%s 按uuid计费: 节点%d 在线uuid=%d (%s) | 停用/恢复%d" %
+      (time.strftime("%Y-%m-%d %H:%M"), " [DRY]" if DRY else "",
+       len(current_by_node), len(online_ids), state, len(acted)))
+top = sorted(((names[uid], monthly.get(uid, 0), roster.get(uid, {}).get("usage_limit_GB", 0))
+              for uid in roster if monthly.get(uid, 0) > 0), key=lambda item: -item[1])[:12]
+for name, used, limit in top:
+    print("   %-16s 本月%.2fGB / %s" %
+          (name, used, ("%dGB" % limit if limit else "不限")))
+for item in acted:
+    print("   " + item)

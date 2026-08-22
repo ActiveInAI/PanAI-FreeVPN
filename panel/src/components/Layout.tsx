@@ -10,6 +10,12 @@ import AdminPanelSettingsRoundedIcon from '@mui/icons-material/AdminPanelSetting
 import RouterRoundedIcon from '@mui/icons-material/RouterRounded';
 import SettingsRoundedIcon from '@mui/icons-material/SettingsRounded';
 import LogoutRoundedIcon from '@mui/icons-material/LogoutRounded';
+import DevicesRoundedIcon from '@mui/icons-material/DevicesRounded';
+import SecurityRoundedIcon from '@mui/icons-material/SecurityRounded';
+import QrCode2RoundedIcon from '@mui/icons-material/QrCode2Rounded';
+import SpeedRoundedIcon from '@mui/icons-material/SpeedRounded';
+import MemoryRoundedIcon from '@mui/icons-material/MemoryRounded';
+import { ListSubheader } from '@mui/material';
 import { BrandWordmark } from './Brand';
 import { clearConfig } from '../lib/config';
 import { useMe, usePanelInfo, useNodeTraffic } from '../lib/api';
@@ -34,13 +40,42 @@ function TrafficAlert() {
 }
 
 const WIDTH = 256;
-const nav = [
-  { to: '/', label: '仪表板', icon: <DashboardRoundedIcon /> },
-  { to: '/users', label: '用户管理', icon: <PeopleRoundedIcon /> },
-  { to: '/admins', label: '管理员', icon: <AdminPanelSettingsRoundedIcon /> },
-  { to: '/nodes', label: '节点 / 加密', icon: <RouterRoundedIcon /> },
-  { to: '/settings', label: '设置', icon: <SettingsRoundedIcon /> },
+
+// 导航按职责分组:运营(日常处置)/ 安全(审计与止损)/ 基础设施 / 系统。
+// 分组是为了让值班的人一眼知道去哪一屏,而不是把功能堆在一张长列表里。
+const groups: { title: string; items: { to: string; label: string; icon: React.ReactNode }[] }[] = [
+  {
+    title: '运营',
+    items: [
+      { to: '/', label: '仪表板', icon: <DashboardRoundedIcon /> },
+      { to: '/devices', label: '设备与连接', icon: <DevicesRoundedIcon /> },
+      { to: '/users', label: '用户管理', icon: <PeopleRoundedIcon /> },
+      { to: '/subs', label: '订阅治理', icon: <QrCode2RoundedIcon /> },
+    ],
+  },
+  {
+    title: '安全',
+    items: [
+      { to: '/audit', label: '安全审计', icon: <SecurityRoundedIcon /> },
+    ],
+  },
+  {
+    title: '基础设施',
+    items: [
+      { to: '/nodes', label: '节点 / 加密', icon: <RouterRoundedIcon /> },
+      { to: '/quota', label: '每节点配额', icon: <SpeedRoundedIcon /> },
+      { to: '/kernel', label: '内核 / 协议', icon: <MemoryRoundedIcon /> },
+    ],
+  },
+  {
+    title: '系统',
+    items: [
+      { to: '/admins', label: '管理员', icon: <AdminPanelSettingsRoundedIcon /> },
+      { to: '/settings', label: '设置', icon: <SettingsRoundedIcon /> },
+    ],
+  },
 ];
+const nav = groups.flatMap((g) => g.items);
 
 export default function Layout({ children }: { children: React.ReactNode }) {
   const loc = useLocation();
@@ -56,7 +91,13 @@ export default function Layout({ children }: { children: React.ReactNode }) {
       </Box>
       <Divider sx={{ mb: 1 }} />
       <List sx={{ px: 1.5, flex: 1 }}>
-        {nav.map((n) => {
+        {groups.map((g) => [
+          <ListSubheader key={`h-${g.title}`} disableSticky
+            sx={{ bgcolor: 'transparent', color: 'text.secondary', fontSize: '.68rem',
+                  letterSpacing: '.16em', lineHeight: 2.4, px: 1.5, mt: 1 }}>
+            {g.title.toUpperCase()}
+          </ListSubheader>,
+          ...g.items.map((n) => {
           const active = n.to === '/' ? loc.pathname === '/' : loc.pathname.startsWith(n.to);
           return (
             <ListItemButton
@@ -82,10 +123,11 @@ export default function Layout({ children }: { children: React.ReactNode }) {
               <ListItemText slotProps={{ primary: { sx: { fontWeight: active ? 700 : 500 } } }} primary={n.label} />
             </ListItemButton>
           );
-        })}
+          }),
+        ])}
       </List>
       <Box sx={{ p: 2 }}>
-        <Chip size="small" label={`Arch-GPT-VPN core v${info.data?.version ?? '—'}`}
+        <Chip size="small" label={`Arch-GPT VPN core v${info.data?.version ?? '—'}`}
           sx={{ width: '100%', justifyContent: 'flex-start', bgcolor: 'rgba(255,255,255,.05)' }} />
       </Box>
     </Box>
@@ -100,7 +142,7 @@ export default function Layout({ children }: { children: React.ReactNode }) {
             <RouterRoundedIcon />
           </IconButton>
           <Typography variant="h6" sx={{ flex: 1 }}>
-            {nav.find((n) => (n.to === '/' ? loc.pathname === '/' : loc.pathname.startsWith(n.to)))?.label ?? 'Arch-GPT-VPN'}
+            {nav.find((n) => (n.to === '/' ? loc.pathname === '/' : loc.pathname.startsWith(n.to)))?.label ?? 'Arch-GPT VPN'}
           </Typography>
           <Chip size="small" color="success" variant="outlined" label="● 在线" sx={{ fontWeight: 600 }} />
           <Tooltip title={me.data?.name ?? 'Admin'}>

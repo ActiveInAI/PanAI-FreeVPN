@@ -18,6 +18,13 @@ key.pem
 # 远程自动部署:厂商 API 凭据、节点 payload(含真实 vless 凭据)、运行时产物 —— 一律不入库
 .runtime/
 *.node.json
+!panel/tsconfig.node.json
 *.creds.json
 kiwivm*.json
 !examples/*.example.json
+
+# 临时进程号文件,每次测试都变
+balancer-test.pid
+
+# 仓库与生产对账时的暂存区,不是源码
+panel-api/_pending-merge/
