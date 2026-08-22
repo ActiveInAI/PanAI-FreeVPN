@@ -85,7 +85,7 @@ transition:opacity .16s,transform .16s;z-index:99}
 @media print{nav.toc,.cp-btn,#toast{display:none}body{background:#fff;color:#000}}
 </style></head><body>
 <header><h1>PanAI-FreeVPN · 运维管理文档</h1>
-<div class="sub">四节点 · ML-KEM-768 后量子加密 · 229 个账号 · 生成时间 2026-08-22 23:15
+<div class="sub">四节点 · ML-KEM-768 后量子加密 · 229 个账号 · 生成时间 2026-08-22 23:21
 · 由 <code>scripts/gen-ops-doc.py</code> 从生产数据生成,请勿手工编辑</div></header>
 <div class="wrap"><nav class="toc"><div class="t">目录</div><a href="#s-conclusion">当前生产结论</a><a href="#s-nodes">节点</a><a href="#s-policy">编制与策略</a><a href="#s-clients">客户端</a><a href="#s-enforce">违规处置分级</a><a href="#s-subs">订阅地址与二维码</a><a href="#s-panel">管理面板</a><a href="#s-ops">运维基线</a><a href="#s-cert">证书与续期</a><a href="#s-accept">验收自检</a><a href="#s-runbook">排查与日常运维</a><details><summary><span>按故障场景</span><span class="n">10 节 <span class="caret">▾</span></span></summary><a class="sub2" href="#rb-6c1fbc">0. 一条命令看全局</a><a class="sub2" href="#rb-d211cc">1. 同事说&quot;连不上/取不到订阅&quot;</a><a class="sub2" href="#rb-e2a75d">2. 某个节点的 xray 挂了</a><a class="sub2" href="#rb-6efe2c">3. 订阅取不到（nginx）</a><a class="sub2" href="#rb-14d5bd">4. 证书快到期 / 续期失败</a><a class="sub2" href="#rb-89654a">5. 磁盘要满了</a><a class="sub2" href="#rb-e165b3">6. 面板打不开或很慢</a><a class="sub2" href="#rb-62f9bb">7. 某个账号被限速或封号了</a><a class="sub2" href="#rb-e8d22a">8. 例行检查</a><a class="sub2" href="#rb-0e7728">9. 改动生产时的两条纪律</a></details><a href="#s-source">数据来源与署名</a></nav><main>
 
@@ -128,7 +128,7 @@ NZL-AKL-A1 <code class="cp" data-copy="10848" title="单击复制">10848</code>/
 <div class="box alert"><p style="margin:0 0 6px"><strong style="color:var(--red)">
 🔒 客户端内核版本要求</strong></p>
 <p class="note" style="margin:0">四台节点均运行 Xray-core
-<strong>26.7.28</strong>,启用
+<strong><span data-live="xray_version">26.7.28</span></strong>,启用
 <strong>VLESS Encryption(ML-KEM-768 后量子密钥封装)+ REALITY</strong>。
 服务端启动时给出的硬性下限是:客户端 Xray 核心 <strong>≥ 26.3.27</strong>,
 低于此版本可能被拒绝握手。

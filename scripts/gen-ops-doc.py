@@ -395,6 +395,87 @@ def runbook_html(md_path):
     return "".join(out), toc
 
 
+
+# ---- 就地更新 ------------------------------------------------------------
+# 默认**在原文档上改**,不是每次重建整篇。
+#
+# 为什么:整篇重写意味着任何人在文档里手工补的一句话、调的一处措辞,
+# 都会被下一次生成静默抹掉 —— 而这份文档是要给人看、也会被人改的。
+# 一个"你改了也白改"的产物,人就不会再改它,也就不会再维护它。
+#
+# 只重写**取自生产的活数据**那几节;叙述性章节一旦存在就原样保留。
+# 想要整篇重来(改版式、加新章节)用 --rebuild。
+LIVE_SECTIONS = {
+    "s-conclusion",   # 账号数、节点数、每节点额度 —— 全部现取
+    "s-nodes",        # 版本、地址、配额
+    "s-policy",       # 编制与各组策略
+    "s-subs",         # 229 个订阅与二维码
+    "s-cert",         # 证书到期与轮转
+    "s-runbook",      # 渲染自 docs/RUNBOOK.md
+}
+_SEC = re.compile(r'<section id="([^"]+)">.*?</section>', re.S)
+_NAV = re.compile(r'<nav class="toc">.*?</nav>', re.S)
+_STYLE = re.compile(r"<style>.*?</style>", re.S)
+_SUBLINE = re.compile(r'<div class="sub">.*?</div>', re.S)
+
+
+def update_in_place(old_text, new_text):
+    """把新文档里的活数据节搬进旧文档,其余原样保留。
+
+    同时更新样式、目录与页头那行时间戳 —— 它们是骨架不是内容,
+    留着旧的会让新章节没有样式、目录里没有入口。
+    返回 (结果文本, 变更说明列表)。
+    """
+    fresh = {m.group(1): m.group(0) for m in _SEC.finditer(new_text)}
+    seen, notes = set(), []
+
+    def swap(m):
+        sid = m.group(1)
+        seen.add(sid)
+        if sid in LIVE_SECTIONS and sid in fresh:
+            if fresh[sid] != m.group(0):
+                notes.append(f"更新 {sid}")
+            return fresh[sid]
+        return m.group(0)
+
+    out = _SEC.sub(swap, old_text)
+
+    # 新增的章节(旧文档里没有)追加到「数据来源与署名」之前 ——
+    # 那一节按惯例收尾,新内容插在它前面。
+    added = [s for s in fresh if s not in seen]
+    if added:
+        order = [m.group(1) for m in _SEC.finditer(new_text)]
+        for sid in sorted(added, key=order.index):
+            anchor = '<section id="s-source">'
+            block = fresh[sid] + "\n\n"
+            out = out.replace(anchor, block + anchor, 1) if anchor in out else out + block
+            notes.append(f"新增 {sid}")
+
+    # 叙述性章节里也会内嵌活值(例如客户端要求里的 xray 版本)。
+    # 整节替换会连人改过的措辞一起冲掉,所以只刷新打了标记的那一处 ——
+    # 与两份指南用的是同一套办法:散文归人,数字归生产。
+    live_vals = {}
+    for m in re.finditer(r'<span data-live="([a-z_]+)"[^>]*>(.*?)</span>', new_text, re.S):
+        live_vals.setdefault(m.group(1), m.group(2))
+
+    def refresh(m):
+        key, cur = m.group(1), m.group(2)
+        want = live_vals.get(key)
+        if want is not None and want != cur:
+            notes.append(f"刷新 {key}: {cur} → {want}")
+            return m.group(0).replace(">" + cur + "<", ">" + want + "<", 1)
+        return m.group(0)
+
+    out = re.sub(r'<span data-live="([a-z_]+)"[^>]*>(.*?)</span>', refresh, out, flags=re.S)
+
+    for rx, what in ((_STYLE, "样式"), (_NAV, "目录"), (_SUBLINE, "页头")):
+        m = rx.search(new_text)
+        if m and rx.search(out) and rx.search(out).group(0) != m.group(0):
+            out = rx.sub(lambda _: m.group(0), out, count=1)
+            notes.append(f"更新{what}")
+    return out, notes
+
+
 def sanitize(text, data, nodes):
     """脱敏:供入库的版本。
 
@@ -626,7 +707,7 @@ NZL-AKL-A1 {addr("10848")}/{addr("10849")};
 <div class="box alert"><p style="margin:0 0 6px"><strong style="color:var(--red)">
 🔒 客户端内核版本要求</strong></p>
 <p class="note" style="margin:0">四台节点均运行 Xray-core
-<strong>{esc((fleet.get("USA-LAX-A1") or {}).get("xray") or "26.7.28")}</strong>,启用
+<strong><span data-live="xray_version">{esc((fleet.get("USA-LAX-A1") or {}).get("xray") or "26.7.28")}</span></strong>,启用
 <strong>VLESS Encryption(ML-KEM-768 后量子密钥封装)+ REALITY</strong>。
 服务端启动时给出的硬性下限是:客户端 Xray 核心 <strong>≥ {kern}</strong>,
 低于此版本可能被拒绝握手。
@@ -788,6 +869,8 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", default=str(Path.home() / "下载/PanAI-FreeVPN-运维管理文档.html"))
     ap.add_argument("--no-fleet", action="store_true", help="跳过逐节点现取")
+    ap.add_argument("--rebuild", action="store_true",
+                    help="整篇重建(改版式/加章节时用);默认是在原文档上就地更新")
     ap.add_argument("--keep-backup", action="store_true",
                     help="生成前把旧文档另存一份(默认不留:备份等于多一份凭据副本)")
     ap.add_argument("--safe", action="store_true",
@@ -815,6 +898,17 @@ def main():
         shutil.copy2(out, bak)
         os.chmod(bak, 0o600)
         print(f"  原文档已备份:{bak.name}")
+    if out.exists() and not a.rebuild:
+        old_text = out.read_text(encoding="utf-8")
+        html_out, notes = update_in_place(old_text, html_out)
+        if not notes:
+            print("  文档已是最新,未改动")
+        else:
+            print("  就地更新:" + "、".join(notes))
+        # 手工改动落在非活数据节里的,原样保留 —— 报个数让人放心。
+        kept = len([s for s in re.findall(r'<section id="([^"]+)">', old_text)
+                    if s not in LIVE_SECTIONS])
+        print(f"  原样保留 {kept} 个叙述性章节(在里面手改的内容不会被覆盖)")
     fd = os.open(out, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as f:
         f.write(html_out)
