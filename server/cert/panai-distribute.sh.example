@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # PanAI-FreeVPN — 续期后把新证书推给能直连的节点
-# Copyright (C) 2026 PanAI
+# Copyright (C) 2021 PanAI
 #
 # 装在证书机: /etc/letsencrypt/renewal-hooks/deploy/panai-distribute.sh (chmod 700)
 # certbot 在证书**实际更新后**调用 deploy 钩子,并传入 $RENEWED_LINEAGE。

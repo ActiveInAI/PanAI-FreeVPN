@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-or-later
-# Copyright (C) 2026 PanAI
+# Copyright (C) 2021 PanAI
 # PanAI-FreeVPN 管理动作层 —— 防火墙(nftables)拉黑/解封 + 每IP流量计量 + 每账号最大IP自动封。
 # 选型(用户拍板):拉黑=防火墙全局封(内核 drop 到 VPN 端口),瞬时、免重启、抗 xray 重启、三节点同步。
 # 表 inet panai_gate:block4/6=黑名单集;up/down4/6=每源IP动态计数器(上/下行字节)。

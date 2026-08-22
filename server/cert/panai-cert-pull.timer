@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # PanAI-FreeVPN — 每日拉取 TLS 证书
-# Copyright (C) 2026 PanAI
+# Copyright (C) 2021 PanAI
 [Unit]
 Description=每日拉取 PanAI TLS 证书
 

@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # PanAI-FreeVPN — :80 被 Caddy 占用的节点上的 ACME 挑战放行
-# Copyright (C) 2026 PanAI
+# Copyright (C) 2021 PanAI
 #
 # 追加到该节点的 Caddyfile,把占位符换成实际值,然后:
 #   docker exec <容器> caddy validate --config /etc/caddy/Caddyfile

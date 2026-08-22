@@ -1,7 +1,7 @@
 <!--
 SPDX-License-Identifier: AGPL-3.0-or-later
 PanAI-FreeVPN — 证书生命周期
-Copyright (C) 2026 PanAI
+Copyright (C) 2021 PanAI
 -->
 
 # TLS 证书生命周期

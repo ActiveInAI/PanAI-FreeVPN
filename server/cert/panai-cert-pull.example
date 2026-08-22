@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # PanAI-FreeVPN — 本机自行拉取续期后的证书
-# Copyright (C) 2026 PanAI
+# Copyright (C) 2021 PanAI
 #
 # 装在拉取型节点: /usr/local/bin/panai-cert-pull (chmod 750)
 # 配套 panai-cert-pull.service / .timer 每日执行。

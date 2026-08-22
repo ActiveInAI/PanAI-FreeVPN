@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # PanAI-FreeVPN — 全量自检
-# Copyright (C) 2026 PanAI
+# Copyright (C) 2021 PanAI
 """一条命令跑完全部检查,在开发机(spark02)上执行,自动 SSH 到面板与四节点。
 
     python3 scripts/selftest.py            # 全量

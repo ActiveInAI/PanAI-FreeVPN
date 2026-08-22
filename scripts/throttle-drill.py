@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # PanAI-FreeVPN — 限速端到端实测
-# Copyright (C) 2026 PanAI
+# Copyright (C) 2021 PanAI
 """限速端到端实测:处置链路的最后一段从未被真实流量走过。
 
 已经验过的:规则就位、四台名单一致、配额守护 DRY 判定为限速。

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-or-later
-# Copyright (C) 2026 PanAI
+# Copyright (C) 2021 PanAI
 """Generate and validate policy-correct subscriptions before publishing."""
 
 import base64

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-or-later
-# Copyright (C) 2026 PanAI
+# Copyright (C) 2021 PanAI
 # 参数漂移哨兵(每日cron):检测全部配置节点的 reality/PQ 参数漂移。
 #  reality公钥/sni/sid 与面板 config 不一致 → 自动同步面板(可从节点精确推导) + 飞书告警;
 #  节点 decryption(PQ私钥) 相对基线变化 → 告警(client encryption 串须人工 xray vlessenc 重配+重生成订阅,server端推不出)。

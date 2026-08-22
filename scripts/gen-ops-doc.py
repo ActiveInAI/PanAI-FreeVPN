@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # PanAI-FreeVPN — 运维管理文档生成器
-# Copyright (C) 2026 PanAI
+# Copyright (C) 2021 PanAI
 """从生产实时生成运维管理文档(在管理机执行)。
 
 为什么必须是生成器:这份文档是对外分发订阅凭据的依据。手工维护过一版,
@@ -242,6 +242,13 @@ image-rendering:pixelated}
 color:var(--muted);word-break:break-all;margin-top:4px;cursor:pointer;
 border:1px solid transparent;border-radius:4px;padding:2px}
 .issue-link:hover{border-color:var(--gold);color:var(--gold)}
+pre.cmd{background:#0b0d12;border:1px solid var(--line);border-left:3px solid var(--gold);
+border-radius:6px;padding:10px 12px;overflow-x:auto;font-size:12.5px;line-height:1.55;
+color:#cfe3ff;font-family:"JetBrains Mono",Consolas,monospace;margin:8px 0;
+cursor:pointer;transition:border-color .12s}
+pre.cmd:hover{border-color:var(--gold)}
+ul.note{margin:6px 0 6px 18px;padding:0}
+ul.note li{margin:3px 0}
 #toast{position:fixed;left:50%;bottom:26px;transform:translateX(-50%) translateY(12px);
 background:var(--panel2);color:var(--green);border:1px solid rgba(117,199,122,.45);
 border-radius:8px;padding:8px 16px;font-size:13px;opacity:0;pointer-events:none;
@@ -288,6 +295,104 @@ JS = """
  targets.forEach(function(el){io.observe(el)});
 })();
 """
+
+
+
+# ---- 运行手册 ------------------------------------------------------------
+# 排查与日常运维的内容来自仓库里的 docs/RUNBOOK.md,在这里渲染成 HTML。
+# 不在生成器里另写一份 —— 同一件事写两处,迟早有一处是错的;今天已经在
+# panai_node_quota 的 shlex、panai_expiry 的停用/限速上各栽过一次。
+_MD_INLINE = [
+    (re.compile(r"`([^`]+)`"), lambda m: addr(m.group(1))),
+    (re.compile(r"\*\*([^*]+)\*\*"), lambda m: "<strong>" + m.group(1) + "</strong>"),
+]
+
+
+def _inline(s):
+    s = esc(s)
+    for rx, fn in _MD_INLINE:
+        s = rx.sub(fn, s)
+    return s
+
+
+def runbook_html(md_path):
+    """把运行手册的 markdown 子集渲染成 HTML。
+
+    只支持它实际用到的构件:## 标题、```代码块、- 列表、| 表格、--- 分隔、段落。
+    刻意不引 markdown 库:多一个依赖,就多一处升级时会炸的地方,
+    而这里要渲染的构件一只手数得过来。
+    """
+    if not md_path.exists():
+        return '<p class="note">未找到 docs/RUNBOOK.md</p>', []
+    lines = md_path.read_text(encoding="utf-8").splitlines()
+    out, toc, i = [], [], 0
+    in_code, code, in_tbl, tbl = False, [], False, []
+    in_comment = False        # RUNBOOK.md 开头是 SPDX 的 HTML 注释块,
+                              # 不跳过的话会被当成正文渲染成几行 "<!--"
+
+    def flush_tbl():
+        if not tbl:
+            return
+        head, *rest = tbl
+        body = [r for r in rest if not set(r.replace("|", "").strip()) <= set("-: ")]
+        cells = lambda r: [c.strip() for c in r.strip().strip("|").split("|")]
+        out.append("<table><thead><tr>"
+                   + "".join(f"<th>{_inline(c)}</th>" for c in cells(head))
+                   + "</tr></thead><tbody>"
+                   + "".join("<tr>" + "".join(f"<td>{_inline(c)}</td>" for c in cells(r))
+                             + "</tr>" for r in body)
+                   + "</tbody></table>")
+        tbl.clear()
+
+    while i < len(lines):
+        ln = lines[i]
+        if in_comment or ln.lstrip().startswith("<!--"):
+            in_comment = "-->" not in ln
+            i += 1
+            continue
+        if ln.startswith("```"):
+            if in_code:
+                # 整块可复制:排查时要的是把命令拿走,不是逐行选中。
+                body = "\n".join(code)
+                out.append('<pre class="cmd cp" data-copy="' + esc(body)
+                           + '" title="单击复制整段">' + esc(body) + "</pre>")
+                code.clear()
+            in_code = not in_code
+            i += 1
+            continue
+        if in_code:
+            code.append(ln)
+            i += 1
+            continue
+        if ln.startswith("| "):
+            in_tbl = True
+            tbl.append(ln)
+            i += 1
+            continue
+        if in_tbl:
+            flush_tbl()
+            in_tbl = False
+        if ln.startswith("## "):
+            title = ln[3:].strip()
+            aid = "rb-" + hashlib.md5(title.encode()).hexdigest()[:6]
+            toc.append((aid, title))
+            out.append(f'<h3 id="{aid}">{_inline(title)}</h3>')
+        elif ln.startswith("# "):
+            pass                                  # 顶级标题由本节自己的 h2 承担
+        elif ln.startswith("- "):
+            items = []
+            while i < len(lines) and lines[i].startswith("- "):
+                items.append(f"<li>{_inline(lines[i][2:])}</li>")
+                i += 1
+            out.append("<ul class=\"note\">" + "".join(items) + "</ul>")
+            continue
+        elif ln.strip() == "---":
+            pass
+        elif ln.strip():
+            out.append(f'<p class="note">{_inline(ln.strip())}</p>')
+        i += 1
+    flush_tbl()
+    return "".join(out), toc
 
 
 def sanitize(text, data, nodes):
@@ -370,12 +475,25 @@ def build(data, fleet, no_fleet=False, safe=False):
                 ("s-enforce", "违规处置分级"), ("s-subs", "订阅地址与二维码"),
                 ("s-panel", "管理面板"), ("s-ops", "运维基线"),
                 ("s-cert", "证书与续期"), ("s-accept", "验收自检"),
+                ("s-runbook", "排查与日常运维"),
                 ("s-source", "数据来源与署名")]
+    rb_html, rb_toc = runbook_html(
+        Path(__file__).resolve().parent.parent / "docs" / "RUNBOOK.md")
     toc = ['<nav class="toc"><div class="t">目录</div>']
     for sid, title in SECTIONS:
         toc.append(f'<a href="#{sid}">{esc(title)}</a>')
+        if sid == "s-runbook" and rb_toc:
+            # 与分组一样默认收起,理由相同:目录先给全貌。
+            toc.append("<details><summary>")
+            toc.append(f'<span>按故障场景</span><span class="n">{len(rb_toc)} 节 '
+                       f'<span class="caret">▾</span></span></summary>')
+            for aid, title in rb_toc:
+                toc.append(f'<a class="sub2" href="#{aid}">{esc(title)}</a>')
+            toc.append("</details>")
         if sid == "s-subs" and not safe:
-            toc.append("<details open><summary>")
+            # 默认收起:19 个分组把上面 11 个章节挤出视野,
+            # 目录的用处是一眼看到全貌,不是先滚动两屏。
+            toc.append("<details><summary>")
             toc.append(f'<span>按分组</span><span class="n">{len(groups)} 组 '
                        f'<span class="caret">▾</span></span></summary>')
             for g in groups:
@@ -637,6 +755,13 @@ v2rayTun 扫码),不要用微信扫一扫或粘进浏览器验证。每个编号
 入网判据、面板接口、守护与定时器、处置设施、证书与续期、性能预算、运维基线、备份可恢复性。</p>
 <p class="note">判据一旦被自检固化,就不再依赖任何人记得去查 ——
 本轮多处回归正是自检抓到的,而不是复查发现的。</p></section>
+
+<section id="s-runbook"><h2>排查与日常运维</h2>
+<p class="note">按<strong>"会真的把人叫起来的故障"</strong>组织,不是按模块。
+每段命令<strong>单击整块即复制</strong>。内容与仓库 <code>docs/RUNBOOK.md</code>
+同源 —— 改那一份、重跑生成器,不要在本文档里手改。</p>
+{rb_html}
+</section>
 
 <section id="s-source"><h2>数据来源与署名</h2>
 <p class="note">IP 归属地判定全部使用<strong>本机离线库</strong>,任何 IP 都不再发往外部接口:</p>

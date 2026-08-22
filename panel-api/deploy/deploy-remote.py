@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # PanAI-FreeVPN — Xray Reality VPN 运维与全平台接入工具
-# Copyright (C) 2026 PanAI
+# Copyright (C) 2021 PanAI
 #
 # This program is free software: you can redistribute it and/or modify it under
 # the terms of the GNU Affero General Public License as published by the Free

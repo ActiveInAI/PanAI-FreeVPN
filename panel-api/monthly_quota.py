@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-or-later
-# Copyright (C) 2026 PanAI
+# Copyright (C) 2021 PanAI
 """Per-user monthly traffic quota across every configured node."""
 
 import json

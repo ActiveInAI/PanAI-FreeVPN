@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-or-later
-# Copyright (C) 2026 PanAI
+# Copyright (C) 2021 PanAI
 # A1 关键数据每日冷备到 A2:roster名册/面板config/运维脚本/订阅文件 打包异地存 A2,保留最近7份。
 # A1 磁盘挂时可在 A2 解包快速重建面板(见 /root/a1-backup/RESTORE.md)。
 import subprocess,time,os,hashlib

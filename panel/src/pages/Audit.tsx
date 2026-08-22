@@ -1,5 +1,5 @@
 // PanAI-FreeVPN — 安全审计
-// Copyright (C) 2026 PanAI
+// Copyright (C) 2021 PanAI
 //
 // 三个分区:
 //   订阅拉取审计   谁在什么时间、从哪个 IP、用什么客户端取走了订阅(含被白名单拦截的)

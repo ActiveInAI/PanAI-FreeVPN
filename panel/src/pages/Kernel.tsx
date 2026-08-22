@@ -1,5 +1,5 @@
 // PanAI-FreeVPN — 内核(Xray 配置面的实时视图)
-// Copyright (C) 2026 PanAI
+// Copyright (C) 2021 PanAI
 //
 // xtls.github.io 讲的是"字段可以怎么写";这一页回答的是"USA-LAX-A1 / USA-LAX-A2 /
 // NZL-AKL-A1 / NLD-AMS-A1 此刻究竟怎么写的、是否真的生效、四台是否真的各自独立"。

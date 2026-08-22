@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # PanAI-FreeVPN — nginx 升级到 nginx.org 稳定版(在各节点执行)
-# Copyright (C) 2026 PanAI
+# Copyright (C) 2021 PanAI
 #
 # 影响面:nginx 只服务订阅(2096)与面板(8443)。**VPN 流量在 443 由 xray 承载,
 # 完全不受影响** —— 所以这次升级不需要"没人在线"那道闸,同事的连接一条都不会断。

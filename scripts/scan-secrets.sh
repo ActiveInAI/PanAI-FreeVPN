@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # PanAI-FreeVPN — 入库前的机密扫描
-# Copyright (C) 2026 PanAI
+# Copyright (C) 2021 PanAI
 #
 # 分两级,因为"私有仓库能放什么"和"公开仓库能放什么"根本不是一回事:
 #
@@ -45,9 +45,14 @@ UUID_PLACEHOLDER='00000000-0000|11111111-1111|deadbeef|example|xxxxxxxx'
 # ── 公开前处理:私有仓库里属正常运维事实 ─────────────────────────────────
 SOFT='93\.179\.112\.188|185\.239\.69\.219|104\.194\.83\.102|194\.5\.147\.41|ko\.tw\.cn|ActiveInAI@gmail'
 
-EXCLUDES=(--glob '!.git/**' --glob '!THIRD_PARTY_NOTICES.md'
-          --glob '!THIRD-PARTY-NOTICES.md' --glob '!README.md'
-          --glob '!SECURITY.md' --glob '!scripts/scan-secrets.sh')
+# 排除项一律写成 **/ 开头的匹配:rg 的 glob 是相对于扫描根解析的,
+# 写成 'scripts/scan-secrets.sh' 只在 ROOT="." 时命中。用绝对路径调用时
+# 它匹配不上,于是扫描器扫到自己那行模式定义(HARD 里含 vless://),
+# 报出一条根本不存在的"发现节点分享链接" ——
+# 一个结果取决于怎么调用它的安全检查,等于没有检查。
+EXCLUDES=(--glob '!**/.git/**' --glob '!**/THIRD_PARTY_NOTICES.md'
+          --glob '!**/THIRD-PARTY-NOTICES.md' --glob '!**/README.md'
+          --glob '!**/SECURITY.md' --glob '!**/scan-secrets.sh')
 
 fail=0
 

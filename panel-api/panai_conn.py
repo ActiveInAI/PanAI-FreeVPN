@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-or-later
-# Copyright (C) 2026 PanAI
+# Copyright (C) 2021 PanAI
 # PanAI-FreeVPN 连接画像采集器 —— 给面板补「每用户·每 IP·设备/客户端」精准视图。
 # 数据来源(全部真实、无伪造):
 #   1) 实时在线 IP + 末次时间  ← xray api statsonlineiplist(每节点)

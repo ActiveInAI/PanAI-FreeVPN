@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # PanAI-FreeVPN — 离线归属地库更新(在 A1 上执行)
-# Copyright (C) 2026 PanAI
+# Copyright (C) 2021 PanAI
 #
 # 数据来源与许可:
 #   IPtoASN          https://iptoasn.com/          PDDL 1.0 公共域,每日更新

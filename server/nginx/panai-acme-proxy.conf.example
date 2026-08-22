@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # PanAI-FreeVPN — 非证书机节点的 ACME 挑战入口
-# Copyright (C) 2026 PanAI
+# Copyright (C) 2021 PanAI
 #
 # 装在**除证书机外**的每台 nginx 节点: /etc/nginx/conf.d/panai-acme.conf
 # 把 PANAI_CERT_HOST 换成证书机地址。

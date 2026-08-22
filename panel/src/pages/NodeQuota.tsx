@@ -1,5 +1,5 @@
 // PanAI-FreeVPN — 每节点配额
-// Copyright (C) 2026 PanAI
+// Copyright (C) 2021 PanAI
 //
 // 职能号在 USA-LAX-A1 / USA-LAX-A2 / NZL-AKL-A1 上各有 10GB 月配额,用满即自动
 // 封锁该节点(客户端自然落到未封锁的节点);NLD-AMS-A1 不计量、不限额。

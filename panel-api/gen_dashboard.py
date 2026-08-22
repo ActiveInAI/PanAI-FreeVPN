@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-or-later
-# Copyright (C) 2026 PanAI
+# Copyright (C) 2021 PanAI
 # 生成 :8443 运营看板 /opt/panai-panel/dist/ops.html(独立页,nginx 直接 serve,basic auth 保护)。
 # 数据:roster 职业分组/在线/用量 + 全部配置节点 xray 健康 + 自愈 cron 日志。cron 每小时刷新。
 import json,subprocess,time,html

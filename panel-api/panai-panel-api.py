@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-or-later
-# Copyright (C) 2026 PanAI
+# Copyright (C) 2021 PanAI
 # PanAI-FreeVPN 面板后端 —— 替代 Hiddify,直管本机 raw xray(VLESS Reality + mlkem768)。
 # 把原 8770(user-manage.py)的用户管理逻辑,以 Hiddify-v2 兼容形状暴露给 React 面板(8443)。
 # 零第三方依赖(标准库 http.server),部署在 CA 节点本地,直接读写本机 xray 配置。

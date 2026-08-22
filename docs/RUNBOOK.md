@@ -1,7 +1,7 @@
 <!--
 SPDX-License-Identifier: AGPL-3.0-or-later
 PanAI-FreeVPN — 运行手册
-Copyright (C) 2026 PanAI
+Copyright (C) 2021 PanAI
 -->
 
 # 运行手册
@@ -17,10 +17,14 @@ nginx 挂掉不影响任何人正在用的连接，只影响取订阅和开面�
 
 ## 0. 一条命令看全局
 
+> 本手册里的命令一律写**绝对路径**,在任何目录下复制即可执行。
+> 用相对路径的话,从家目录粘过去只会得到 `No such file or directory` ——
+> 一份给出跑不通命令的手册,比没有手册更糟。
+
 ```bash
-python3 scripts/selftest.py            # 全量，约 10 分钟
-python3 scripts/selftest.py --quick    # 跳过耗时项
-python3 scripts/selftest.py --only L,M,N   # 只看证书 / 性能 / 运维基线
+python3 ~/dev/PanAI-FreeVPN/scripts/selftest.py            # 全量，约 10 分钟
+python3 ~/dev/PanAI-FreeVPN/scripts/selftest.py --quick    # 跳过耗时项
+python3 ~/dev/PanAI-FreeVPN/scripts/selftest.py --only L,M,N   # 只看证书 / 性能 / 运维基线
 ```
 
 只读，不改配置、不重启服务。唯一例外是 F 层的热切换往返（`--quick` 会跳过）。
@@ -34,7 +38,7 @@ python3 scripts/selftest.py --only L,M,N   # 只看证书 / 性能 / 运维基�
 先分清是**连接**断了还是**订阅**取不到，这是两套完全不同的东西。
 
 ```bash
-python3 scripts/selftest.py --only C,B
+python3 ~/dev/PanAI-FreeVPN/scripts/selftest.py --only C,B
 ```
 
 - `C 节点健康` 里 443 不在听、xray 非 active → 是连接问题，看第 2 节
@@ -95,7 +99,7 @@ cp /etc/nginx/sites-available/<站点> /etc/nginx/conf.d/<站点>.conf
 **这是唯一一个"没人报警但会全员受影响"的定时炸弹**，历史上真的断过 32 天没人发现。
 
 ```bash
-python3 scripts/selftest.py --only L
+python3 ~/dev/PanAI-FreeVPN/scripts/selftest.py --only L
 ```
 
 L 层会验四件事：四台是否同一张证书、剩余有效期是否 >21 天、
@@ -128,7 +132,7 @@ ssh root@<证书机> 'certbot certificates'
 ## 5. 磁盘要满了
 
 ```bash
-python3 scripts/selftest.py --only N        # 含磁盘水位与日志体量
+python3 ~/dev/PanAI-FreeVPN/scripts/selftest.py --only N        # 含磁盘水位与日志体量
 ssh root@<节点> 'du -sh /var/log/xray/ /var/log/nginx/'
 ```
 
@@ -155,7 +159,7 @@ ssh root@<节点> 'stat -c%s /var/log/xray/access.log; sleep 8; stat -c%s /var/l
 ## 6. 面板打不开或很慢
 
 ```bash
-python3 scripts/selftest.py --only I,M
+python3 ~/dev/PanAI-FreeVPN/scripts/selftest.py --only I,M
 ```
 
 `M 性能预算` 给出耗时上限。历史故障：`/admin/user/` 曾经 400 秒不返回，
@@ -188,7 +192,7 @@ ssh root@<面板机> 'ps -eo pid,etime,cmd | grep "[s]sh .*root@" | head'
 排查：
 
 ```bash
-python3 scripts/selftest.py --only H,K     # 判据 + 处置设施是否一致
+python3 ~/dev/PanAI-FreeVPN/scripts/selftest.py --only H,K     # 判据 + 处置设施是否一致
 ```
 
 `K 处置设施` 会核对面板的限速名单与四台节点的 nftables 集合是否一致。
@@ -202,10 +206,10 @@ python3 scripts/selftest.py --only H,K     # 判据 + 处置设施是否一致
 
 | 周期 | 做什么 |
 |---|---|
-| 每周 | `python3 scripts/selftest.py`，看有无 FAIL |
+| 每周 | `python3 ~/dev/PanAI-FreeVPN/scripts/selftest.py`，看有无 FAIL |
 | 每月 | `--only L` 确认证书链路；抽查一次行为报表 |
 | 变更后 | 改过节点/面板/nginx/证书，必须跑一次全量自检 |
-| 公开仓库前 | `bash scripts/scan-secrets.sh . --public` |
+| 公开仓库前 | `bash ~/dev/PanAI-FreeVPN/scripts/scan-secrets.sh ~/dev/PanAI-FreeVPN --public` |
 
 ---
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # PanAI-FreeVPN — 两份指南的活数据刷新
-# Copyright (C) 2026 PanAI
+# Copyright (C) 2021 PanAI
 """刷新管理员版 / 用户版指南里会随生产变化的那几个值。
 
 为什么不做成"生成器":这两份是叙述型文档 —— 隐私原则、使用守则、发放与回收

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # PanAI-FreeVPN — 内核视图:把 Xray 的配置面变成四台节点的实时可验证事实
-# Copyright (C) 2026 PanAI
+# Copyright (C) 2021 PanAI
 """对标 xtls.github.io 的配置文档,但反过来做:
 
 文档讲的是"某个字段可以怎么写";这里回答的是"我这四台此刻究竟怎么写的、

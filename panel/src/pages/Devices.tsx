@@ -1,5 +1,5 @@
 // PanAI-FreeVPN — 设备与连接(运维核心页)
-// Copyright (C) 2026 PanAI
+// Copyright (C) 2021 PanAI
 //
 // 一屏掌握"谁、用什么设备、从哪里、连在哪个节点",并就地处置:
 // 一键下线 / 停用恢复 / 封禁解封 IP。

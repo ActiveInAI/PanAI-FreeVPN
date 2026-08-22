@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # PanAI-FreeVPN — 按账号的流量行为分析报表
-# Copyright (C) 2026 PanAI
+# Copyright (C) 2021 PanAI
 """在开发机执行,自动到四台节点上流式聚合访问日志,产出 Excel。
 
     python3 scripts/user-behavior-report.py                 # 全部账号

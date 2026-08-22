@@ -1,5 +1,5 @@
 // PanAI-FreeVPN — 用户与订阅
-// Copyright (C) 2026 PanAI
+// Copyright (C) 2021 PanAI
 //
 // 订阅有两种取用地址,面向不同客户端能力:
 //   vless 链接列表  <sub>        —— 所有 Xray 系客户端通用

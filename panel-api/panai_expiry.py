@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # PanAI-FreeVPN — 账号到期执行(借鉴 3x-ui 的 expiry date,clean-room 自研实现)
-# Copyright (C) 2026 PanAI
+# Copyright (C) 2021 PanAI
 #
 # 说明:3x-ui 为 GPL-3.0,本文件不含其任何代码,只借鉴"账号应当有有效期"这一
 # 产品设计。实现方式、数据结构与执行路径均为本项目自有。

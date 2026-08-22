@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # PanAI-FreeVPN — 本地离线归属地查询(替代 ip-api 外部接口)
-# Copyright (C) 2026 PanAI
+# Copyright (C) 2021 PanAI
 #
 # 数据来源与许可(均为离线库,同事的 IP 不再外发第三方):
 #   中国大陆省/市  ip2region  https://github.com/lionsoul2014/ip2region
