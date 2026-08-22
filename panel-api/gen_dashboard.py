@@ -7,6 +7,20 @@ import json,subprocess,time,html
 from node_policy import all_nodes, is_local, node_code
 D='/etc/panai-panel/'; KEY='/root/.ssh/id_ed25519'; OUT='/opt/panai-panel/dist/ops.html'
 cfg=json.load(open(D+'config.json')); configured_nodes=all_nodes(cfg); KEY=cfg.get('node_ssh_key',KEY)
+
+# 每节点配额策略要在聚合名册之前算好 —— 下面的分组统计要用 _metered 判断
+_ORD=['USA-LAX-A1','USA-LAX-A2','NZL-AKL-A1','NLD-AMS-A1']
+def _loadj(p,d):
+    try: return json.load(open(p,encoding='utf-8'))
+    except Exception: return d
+_POL=cfg.get('node_quota_policies') or []
+_NODECAP={}
+for _p in _POL:
+    for _c in (_p.get('nodes') or []):
+        _v=float(_p.get('limit_gb') or 0)
+        _NODECAP[_c]=min(_NODECAP[_c],_v) if _c in _NODECAP else _v
+_PATS=sorted({q for _p in _POL for q in (_p.get('patterns') or [])})
+_metered=lambda n: any((n or '').startswith(x) for x in _PATS)
 r=json.load(open(D+'roster.json'))
 PORD=['董事长','总经理','CTO','开发','全栈','方案','深化','财务','材料','交付','商务','生产','服务器']
 def prof(m):
@@ -18,7 +32,8 @@ def prof(m):
 profs={}
 for u,m in r.items():
     p=prof(m); on=m.get('enable',True) and not m.get('quota_disabled')
-    d=profs.setdefault(p,{'total':0,'on':0,'off':0,'used':0.0,'limit':m.get('usage_limit_GB',0) or 0})
+    d=profs.setdefault(p,{'total':0,'on':0,'off':0,'used':0.0,'limit':m.get('usage_limit_GB',0) or 0,'metered':False})
+    d['metered']=d['metered'] or _metered(m.get('name'))
     d['total']+=1; d['on']+=on; d['off']+=(not on); d['used']+=m.get('current_usage_GB',0) or 0
 # 真实在线:向各节点 xray 查在线会话(与面板连接画像同源)。取不到则记 None,显示为 —,
 # 绝不用"启用数"顶替 —— 那正是此前"永远全部在线"的错觉来源。
@@ -41,10 +56,18 @@ S={'total':len(r),
    'unlimited':sum(1 for m in r.values() if (m.get('usage_limit_GB',0) or 0)==0),
    'limited':sum(1 for m in r.values() if (m.get('usage_limit_GB',0) or 0)>0),
    'subs':len(set(m.get('subid') for m in r.values() if m.get('subid')))}
-_caps=[(m.get('usage_limit_GB',0) or 0) for m in r.values() if (m.get('usage_limit_GB',0) or 0)>0]
-CAP_TXT=('%dGB/月'%max(set(_caps),key=_caps.count)) if _caps else '—'
-usage=sorted([(m.get('name'),round(m.get('current_usage_GB',0) or 0,2),m.get('usage_limit_GB',0) or 0)
-              for m in r.values() if (m.get('usage_limit_GB',0) or 0)>0],key=lambda x:-x[1])[:8]
+# 2026-08-22 起:账号总量封顶取消,配额只按节点计。usage_limit_GB 因此全为 0 ——
+# 再按它分"限额号/不限量号"会把 229 个全显示成不限量,那是错的:每节点额度仍在。
+CAP_TXT=('每节点 '+'/'.join('%g'%_NODECAP[c] for c in _ORD if c in _NODECAP)+'GB') if _NODECAP else '—'
+# 用量条改看**每节点**用量:总量已经不是判据了,再按总量排会让人以为那还管着。
+_nu=_loadj('/etc/panai-panel/node-user-traffic.json',{}).get('nodes') or {}
+usage=[]
+for _u,_m in r.items():
+    if not _metered(_m.get('name')): continue
+    for _c,_lim in _NODECAP.items():
+        _used=((_nu.get(_c) or {}).get(_u) or {}).get('used',0)/1e9
+        if _used>0.01: usage.append(('%s @%s'%(_m.get('name'),_c),round(_used,2),_lim))
+usage=sorted(usage,key=lambda x:-x[1])[:8]
 stopped=[(m.get('name'),round(m.get('current_usage_GB',0) or 0,2)) for m in r.values() if m.get('quota_disabled')]
 # 超额的处置已从停用改为限速。限速的账号仍然在线,看板原先完全看不见它们 ——
 # 一个人被降速却没有任何地方显示,只能靠他自己来报"网怎么这么慢"。
@@ -133,8 +156,8 @@ for p in PORD+['会议室','本机/管理']:
     if not d: continue
     # 额度按各组真实值渲染。写死 100GB/月 会在策略改动后立刻变成假话 ——
     # 现行是每账号 300GB(四节点 10+10+10+270 之和),而且超额是限速不是停用。
-    tier=('<span class="tier unl">不限量</span>' if d['limit']==0
-          else '<span class="tier lim">%dGB/月 · 超额限速</span>'%d['limit'])
+    tier=('<span class="tier lim">%s · 超额该节点限速</span>'%CAP_TXT
+          if d.get('metered') else '<span class="tier unl">不限量</span>')
     onc='on' if d['off']==0 else 'offc'
     _lv = ('%d'%d.get('live',0)) if S['live'] is not None else '—'
     prof_rows+='<tr><td>%s</td><td class="r num">%d</td><td class="r num" style="color:var(--good)">%s</td><td class="r %s num">%d</td><td>%s</td></tr>'%(e(p),d['total'],_lv,onc,d['on'],tier)

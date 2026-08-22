@@ -7,7 +7,7 @@
 # the terms of the GNU Affero General Public License as published by the Free
 # Software Foundation, either version 3 of the License, or (at your option) any
 # later version. See <https://www.gnu.org/licenses/agpl-3.0.html>.
-"""职能号在美国/新西兰每个节点各限 10GB,用满即封锁该节点(荷兰不受限)。
+"""职能号按节点计量,用满该节点额度即**在该节点限速**(不再封锁节点)。
 
 为什么需要新模块:原有计量只有"每用户总流量",无法表达"这个人在这个节点用了多少"。
 每个节点的 Xray 自带 per-user 统计(statsUserUplink/Downlink 已开启),按节点分别采集即可。
@@ -16,12 +16,21 @@
 因此本模块保存上次读数,按差分累加;发现当前值小于上次值即判定为重启,把当前值整体计入
 (而不是算出一个负数或把用量清零)。这与 token 计量里"resume 会累计快照必须减基线"是同类问题。
 
-封锁与解封:超额写入 roster 的 nodes_blocked(策略层会同时从准入与订阅中排除该节点);
-跨自然月自动归零并解封。管理员白名单 nodes 不受本模块改动。
+处置为什么从"封锁节点"改成"限速":封锁会把该节点从准入与订阅里一并摘掉,
+客户端看到的是节点消失、连接失败 —— 对使用者而言与故障无从区分,而且订阅要重下。
+限速留着连接,人还能干活,只是慢;超额本来也不是要把人赶走。
+
+粒度是**每账号 × 每节点**:在 A1 用满 10GB 就只在 A1 限速,切到 AMS 仍是全速,
+直到 AMS 也用满它自己的额度。account-throttle 的 nodes 字段正好表达这件事,
+sync_all 会把它映射成该节点上的 IP 限速规则。
+
+跨自然月归零并自动解除限速。管理员白名单 nodes 不受本模块改动。
+历史遗留的 nodes_blocked 会被一并清空 —— 旧规则封掉的节点不会自己回来。
 """
 import json
 import os
 import re
+import shlex
 import subprocess
 import time
 import urllib.request
@@ -55,20 +64,38 @@ def save_store(store):
 
 
 def node_stats(cfg, node):
-    """取该节点的每用户累计流量(字节,上下行合计)。"""
+    """取该节点的每用户累计流量(字节,上下行合计)。读不到返回 None。
+
+    两个曾经同时存在的坑,一个让远端永远取不到数,另一个让这件事没人发现:
+
+    1) 远端命令必须 shlex.join,不能 " ".join。-pattern 的值是 `user>>>`,
+       裸拼进 ssh 后由**远端 shell** 解析,`>>>` 被当成重定向:
+           bash: syntax error near unexpected token `>`
+       结果三台远端节点从来没有取到过任何数据(本机那台不过 shell,所以是好的)。
+       monthly_quota.py 里的同类调用用的正是 shlex.join,这里漏了。
+
+    2) 命令失败时 stdout 为空,`json.loads("" or "{}")` 得到 {} 而不是抛异常,
+       于是返回一个空字典 —— 调用方的 `if cur is None: continue` 拦不住它,
+       把"读取失败"当成了"这个节点没有流量"记进账。
+       所以这里改成看退出码:非零一律当读取失败,宁可本轮不记账。
+    """
     key = cfg.get("node_ssh_key", "/root/.ssh/id_ed25519")
     xbin = cfg.get("xray_bin", "/usr/local/bin/xray")
     api = cfg.get("xray_api", "127.0.0.1:10085")
     cmd = [xbin, "api", "statsquery", "-s", api, "-pattern", "user>>>"]
     try:
         if node.get("local"):
-            out = subprocess.run(cmd, capture_output=True, text=True, timeout=30).stdout
+            r = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
         else:
-            out = subprocess.run(
+            r = subprocess.run(
                 ["ssh", "-i", key, "-o", "StrictHostKeyChecking=no", "-o", "BatchMode=yes",
-                 "-o", "ConnectTimeout=8", f"root@{node['address']}", " ".join(cmd)],
-                capture_output=True, text=True, timeout=45).stdout
-        data = json.loads(out or "{}")
+                 "-o", "ConnectTimeout=8", f"root@{node['address']}", shlex.join(cmd)],
+                capture_output=True, text=True, timeout=45)
+        if r.returncode != 0:
+            log(f"  {node.get('code')} 统计读取失败(退出码 {r.returncode}:"
+                f"{(r.stderr or '').strip()[:80]}),本轮跳过该节点")
+            return None
+        data = json.loads(r.stdout or "{}")
     except Exception as exc:
         log(f"  {node.get('code')} 统计读取失败({type(exc).__name__}),本轮跳过该节点")
         return None
@@ -126,8 +153,22 @@ def node_limits(name, policies):
     return out
 
 
-def plan(cfg, roster, store):
-    """算出每个账号应当被封锁的节点集合,并与现状比对得出待改动项。"""
+def _adm():
+    """延迟导入:本模块也在 cron 里跑,导入失败不该让整轮计量崩掉。"""
+    import importlib.util as iu
+    s = iu.spec_from_file_location("panai_admin", "/opt/panai-panel/panai_admin.py")
+    m = iu.module_from_spec(s)
+    s.loader.exec_module(m)
+    return m
+
+
+def plan(cfg, roster, store, cur_thr):
+    """算出每个账号在哪些节点上已超额,并与当前限速名单比对得出待改动项。
+
+    cur_thr: {uuid: [已限速的节点码...]},来自 account-throttle.json。
+    只有集合真的变了才动手 —— 每轮重复下发同一份名单会把 nftables 规则
+    反复重建,也会让日志里全是没有信息量的"变更"。
+    """
     policies = cfg.get("node_quota_policies") or []
     out = []
     for uuid, meta in roster.items():
@@ -135,15 +176,19 @@ def plan(cfg, roster, store):
         limits = node_limits(name, policies)
         if not limits:
             continue
-        want = set()
+        over = set()
         for code, limit in limits.items():
             used = ((store.get("nodes") or {}).get(code) or {}).get(uuid, {}).get("used", 0)
             if used >= limit:
-                want.add(code)
-        have = {str(c).upper() for c in (meta.get("nodes_blocked") or [])}
-        if want != have:
+                over.add(code)
+        have = {str(c).upper() for c in (cur_thr.get(uuid) or [])}
+        # 旧规则封掉的节点必须一并解开:新逻辑不再写 nodes_blocked,
+        # 没有这一步,历史被封的节点会永远回不来。
+        stale_block = sorted({str(c).upper() for c in (meta.get("nodes_blocked") or [])})
+        if over != have or stale_block:
             out.append({"uuid": uuid, "name": name,
-                        "blocked": sorted(want), "was": sorted(have),
+                        "over": sorted(over), "was": sorted(have),
+                        "unblock": stale_block,
                         "limits": {c: round(v / GB, 2) for c, v in limits.items()},
                         "usage": {c: round(((store.get("nodes") or {}).get(c) or {})
                                            .get(uuid, {}).get("used", 0) / GB, 2)
@@ -152,20 +197,41 @@ def plan(cfg, roster, store):
 
 
 def apply(changes, key):
-    """经面板 API 落地(会同时重新下发节点与重写订阅)。"""
+    """落地:超额节点上限速;历史 nodes_blocked 经面板 API 清空(会重下发订阅)。"""
+    adm = _adm()
     done = 0
     for ch in changes:
-        body = json.dumps({"nodes_blocked": ch["blocked"]}).encode()
-        req = urllib.request.Request(
-            f"{API_BASE}/admin/user/{ch['uuid']}/", data=body, method="PATCH",
-            headers={"Hiddify-API-Key": key, "Content-Type": "application/json"})
         try:
-            urllib.request.urlopen(req, timeout=200).read()
+            if ch["over"]:
+                cap = "、".join(f"{c} {ch['limits'].get(c, '?')}GB" for c in ch["over"])
+                adm.set_account_throttle(
+                    ch["uuid"], True,
+                    f"节点额度用尽({cap}),已在该节点限速至 100KB/s",
+                    nodes=ch["over"])
+                log(f"  限速 {ch['name']}: {ch['was'] or '无'} → {ch['over']}  用量 {ch['usage']}")
+            else:
+                # 注意:nodes=[] 在 set_account_throttle 里表示"所有节点",
+                # 所以"没有需要限速的节点"必须走关闭分支,不能传空列表。
+                adm.set_account_throttle(ch["uuid"], False)
+                log(f"  解除限速 {ch['name']}: {ch['was'] or '无'} → 无  用量 {ch['usage']}")
             done += 1
-            act = "封锁" if ch["blocked"] else "解封"
-            log(f"  {act} {ch['name']}: {ch['was'] or '无'} → {ch['blocked'] or '无'}  用量 {ch['usage']}")
         except Exception as exc:
-            log(f"  ✗ {ch['name']} 落地失败:{type(exc).__name__}")
+            log(f"  ✗ {ch['name']} 限速落地失败:{type(exc).__name__}: {exc}")
+            continue
+        if ch["unblock"]:
+            body = json.dumps({"nodes_blocked": []}).encode()
+            req = urllib.request.Request(
+                f"{API_BASE}/admin/user/{ch['uuid']}/", data=body, method="PATCH",
+                headers={"Hiddify-API-Key": key, "Content-Type": "application/json"})
+            try:
+                urllib.request.urlopen(req, timeout=200).read()
+                log(f"    并解除旧封锁 {ch['name']}: {ch['unblock']} → 无")
+            except Exception as exc:
+                log(f"    ✗ {ch['name']} 解除旧封锁失败:{type(exc).__name__}")
+    try:
+        adm.sync_all()          # 立即把名单推到四台,不等下一轮采集
+    except Exception as exc:
+        log(f"  ! 防火墙同步失败,下一轮采集会补上:{type(exc).__name__}")
     return done
 
 
@@ -173,7 +239,11 @@ def main():
     cfg = load_json(CFG_PATH, {})
     roster = load_json("/etc/panai-panel/roster.json", {})
     store = collect(cfg)
-    changes = plan(cfg, roster, store)
+    try:
+        cur = {u: (d.get("nodes") or []) for u, d in (_adm().load_account_throttle() or {}).items()}
+    except Exception:
+        cur = {}
+    changes = plan(cfg, roster, store, cur)
     if not changes:
         log("每节点配额:无需变更")
         return 0

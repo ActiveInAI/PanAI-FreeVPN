@@ -219,22 +219,36 @@ def main():
                if pdata["groups"].get(g, 0) != w]
         chk("A", "编制数量", not bad, "、".join(bad) if bad else f"共 {pdata['total']} 个")
         lim_bad = []
+        # 2026-08-22 起取消账号总量封顶,配额只按节点计量。
+        # 职能组的 usage_limit_GB 必须是 0 —— 只要还留着非零值,
+        # monthly_quota 就会按总量再限一次速,等于两套配额同时生效。
         for g in FUNC_GROUPS:
-            if pdata["limits"].get(g) != [300.0]:
-                lim_bad.append(f"{g}={pdata['limits'].get(g)}")
+            if pdata["limits"].get(g) not in ([0.0], None):
+                lim_bad.append(f"{g}={pdata['limits'].get(g)}(应为 0:总量封顶已取消)")
         for g in UNLIM_GROUPS:
             if pdata["limits"].get(g) not in ([0.0], None):
                 lim_bad.append(f"{g}={pdata['limits'].get(g)}")
-        chk("A", "额度设置", not lim_bad, "、".join(lim_bad[:4]) if lim_bad
-            else "11 个职能组=300GB · 8 个无限制组=0")
+        chk("A", "额度设置(总量封顶已取消,全为 0)", not lim_bad,
+            "、".join(lim_bad[:4]) if lim_bad else "19 个组均无总量封顶")
         chk("A", "无账号被停用", not pdata["disabled"], "、".join(pdata["disabled"][:4]))
         loose = int(pdata["maxips"].get("99999", 0)) + int(pdata["maxips"].get("0", 0))
         chk("A", "并发 IP 上限无「不限」", loose == 0,
             f"仍有 {loose} 个" if loose else f"分布 {pdata['maxips']}")
-        want = {"USA-LAX-A1": 10.0, "USA-LAX-A2": 10.0, "NZL-AKL-A1": 10.0, "NLD-AMS-A1": 270.0}
+        want = {"USA-LAX-A1": 10.0, "USA-LAX-A2": 10.0, "NZL-AKL-A1": 10.0, "NLD-AMS-A1": 100.0}
         chk("A", "每节点上限", pdata["node_caps"] == want, str(pdata["node_caps"]))
-        chk("A", "上限之和 = 总量封顶", sum(pdata["node_caps"].values()) == 300,
-            f"{sum(pdata['node_caps'].values()):g} vs 300")
+        # 原先这里断言"每节点上限之和 = 总量封顶"。总量取消后这条不变式不存在了,
+        # 换成真正该守的那条:每节点计量必须四台都取得到数。
+        # 它曾经三台取不到 —— 远端命令没有 shlex.join,`-pattern user>>>` 的 >>>
+        # 被远端 shell 当成重定向,而空结果又被当成"该节点没有流量"记进账。
+        # 总量封顶取消后,每节点计量是唯一的执行依据,漏计等于不执行。
+        r = panel("cd /opt/panai-panel && python3 -c \"import importlib.util as iu;"
+                  "s=iu.spec_from_file_location('q','/opt/panai-panel/panai_node_quota.py');"
+                  "m=iu.module_from_spec(s);s.loader.exec_module(m);"
+                  "cfg=m.load_json(m.CFG_PATH,{});"
+                  "print(sum(1 for n in (cfg.get('nodes') or []) "
+                  "if m.node_stats(cfg,n) is not None))\"", timeout=200)
+        got = (r.stdout or "").strip().splitlines()[-1] if r.stdout else "?"
+        chk("A", "每节点计量四台都取得到", got == "4", f"{got}/4 台")
         w = pdata["watch"]
         chk("A", "入网策略覆盖 11 组", w["groups"] == 11, f"{w['groups']} 组")
         chk("A", "入网判据 = 广东省+电信",

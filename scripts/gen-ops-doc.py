@@ -334,7 +334,8 @@ def build(data, fleet, no_fleet=False, safe=False):
             v = float(pol.get("limit_gb") or 0)
             node_cap[code] = min(node_cap[code], v) if code in node_cap else v
     metered = [c for c in NODE_ORDER if c in node_cap]
-    TOTAL_CAP = int(sum(node_cap[c] for c in metered)) if metered else 0
+    # 2026-08-22 起取消账号总量封顶:配额只按节点计,超过该节点额度就在**该节点**
+    # 限速 100KB/s,不封锁节点、不停用账号。切到别的节点仍是全速,直到那台也用满。
     cap_txt = "、".join(f"{c} {node_cap[c]:g}GB" for c in metered)
     nw = data.get("netwatch") or {}
     chain = data.get("chain") or {}
@@ -410,7 +411,8 @@ def build(data, fleet, no_fleet=False, safe=False):
             if g in UNLIMITED:
                 policy = '<span class="ok">全球 · 不限量 · 不限网络 · 四节点</span>'
             else:
-                policy = (f"四节点;{cap_txt};总量封顶 {TOTAL_CAP}GB;"
+                policy = (f"四节点;{cap_txt};超额<strong>该节点</strong>限速 100KB/s;"
+                          f"无总量封顶;"
                           f'<span class="warn">仅电信网络</span>')
             out.append(f"<tr><td><strong>{esc(g)}</strong></td>"
                        f"<td>{len(by_group[g])}</td><td>{policy}</td></tr>")
@@ -470,9 +472,10 @@ def build(data, fleet, no_fleet=False, safe=False):
 <p>{"".join(f'<span class="pill ok">{esc(n["code"])}</span>' for n in nodes)}</p>
 <p>四个出口 <strong>全部对所有账号开放</strong>(准入与订阅发布均为 all)。
 {len(UNLIMITED)} 个无限制组全球不限量、不限网络;
-{len(groups) - len([g for g in groups if g in UNLIMITED])} 个职能组按节点计量:{cap_txt},
-用满即自动封锁该节点,客户端自然落到未封锁的节点;
-四个节点上限相加恰好等于总量封顶 {TOTAL_CAP}GB,两层限制自洽。
+{len(groups) - len([g for g in groups if g in UNLIMITED])} 个职能组<strong>按节点计量</strong>:{cap_txt};
+超过某节点的额度,就<strong>只在该节点</strong>限速 100KB/s ——
+不封锁节点、不停用账号,切到别的节点仍是全速,直到那台也用满自己的额度。
+<strong>账号总量封顶已取消</strong>(2026-08-22),配额只有每节点这一层。
 职能组同时限定<strong>仅电信网络</strong>登录。</p>
 <p class="note">文中所有<strong>地址单击即复制</strong>,外部链接单击跳转、旁边的 ⧉ 复制地址。</p>
 </section>
@@ -562,7 +565,10 @@ v2rayTun 扫码),不要用微信扫一扫或粘进浏览器验证。每个编号
 <td><span class="warn">仅告警</span></td><td>飞书私发负责人</td></tr>
 <tr><td>外网登录 / 异地登录 / 非电信网络</td><td>限量号</td>
 <td><span class="warn">限速 100KB/s</span></td><td>飞书私发负责人</td></tr>
-<tr><td>配额用尽 / 到期</td><td>限量号</td>
+<tr><td>某节点额度用尽</td><td>职能组</td>
+<td><span class="warn">仅该节点限速 100KB/s</span>,其余节点不受影响</td>
+<td>面板可见</td></tr>
+<tr><td>账号到期</td><td>全部</td>
 <td><span class="warn">限速 100KB/s</span></td><td>面板可见</td></tr>
 </tbody></table>
 <div class="box alert"><p class="note" style="margin:0">
@@ -657,6 +663,8 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", default=str(Path.home() / "下载/PanAI-FreeVPN-运维管理文档.html"))
     ap.add_argument("--no-fleet", action="store_true", help="跳过逐节点现取")
+    ap.add_argument("--keep-backup", action="store_true",
+                    help="生成前把旧文档另存一份(默认不留:备份等于多一份凭据副本)")
     ap.add_argument("--safe", action="store_true",
                     help="同时生成脱敏版到 docs/(供入库,不含订阅地址与二维码)")
     a = ap.parse_args()
@@ -674,7 +682,10 @@ def main():
     print(f"  账号 {len(data['users'])} 个 · 节点 {len(data['nodes'])} 个 · 生成二维码中…")
     html_out = build(data, fleet, a.no_fleet)
 
-    if out.exists():
+    # 默认不留备份。这份文档是**可重新生成**的,而每一份备份都是 229 条订阅凭据
+    # 的完整副本 —— 攒了十几份就是十几份凭据散在下载目录里,其中还包括已经换发
+    # 作废的旧地址。要回滚就重跑一次生成器,不需要靠留底。
+    if a.keep_backup and out.exists():
         bak = out.with_name(out.stem + f".bak-{time.strftime('%Y%m%d-%H%M%S')}.html")
         shutil.copy2(out, bak)
         os.chmod(bak, 0o600)
@@ -682,7 +693,14 @@ def main():
     fd = os.open(out, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as f:
         f.write(html_out)
-    print(f"  ✓ 已生成 {out}({len(html_out) // 1024} KB,权限 600)")
+    # os.open 的 mode 只在**创建**文件时生效。文件已存在时沿用原权限 ——
+    # 上一版就此报了一句没验证过的"权限 600",而实际是 644/664。
+    # 显式 chmod,并且回报真实读到的权限,不回报我以为的那个。
+    os.chmod(out, 0o600)
+    mode = oct(out.stat().st_mode & 0o777)[2:]
+    print(f"  ✓ 已生成 {out}({len(html_out) // 1024} KB,权限 {mode})")
+    if mode != "600":
+        print("  ! 权限不是 600,请人工检查 —— 这份文件里有 229 条订阅凭据")
 
     if a.safe:
         nodes = sorted(data["nodes"],
@@ -691,7 +709,7 @@ def main():
         safe_html = sanitize(build(data, fleet, a.no_fleet, safe=True), data, nodes)
         sp = Path(__file__).resolve().parent.parent / "docs" / "PanAI-FreeVPN-运维管理文档.safe.html"
         sp.write_text(safe_html, encoding="utf-8")
-        os.chmod(sp, 0o644)
+        os.chmod(sp, 0o644)   # 不含凭据,入库版可读
         print(f"  ✓ 已生成脱敏版 {sp.name}({len(safe_html) // 1024} KB,已自证无泄漏)")
 
 
