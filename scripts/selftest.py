@@ -22,8 +22,12 @@
   G 归属地库        本地三库锚点校验、是否仍在外发 IP
   H 判据            入网/异地/机房/二次代理 四类判定
   I 面板接口        全部管理端点返回码与耗时
-  J 守护与定时器
-  K 处置设施        限速名单与四台节点集合是否一致、限速规则是否就位    配额守护、内核巡检、归属地更新、到期执行、冷备
+  J 守护与定时器    配额守护、内核巡检、归属地更新、到期执行、冷备
+  K 处置设施        限速名单与四台节点集合是否一致、限速规则是否就位
+  L 证书与续期      四台同证、有效期余量、ACME 四台可达、续期与分发链路
+  M 性能预算        关键接口的耗时上限(冷启动 / 缓存命中)
+  N 运维基线        日志轮转、日志体量、服务自愈、SSH 口令登录、NTP、磁盘水位
+  O 备份可恢复性    真的解一次冷备包,验里面够不够重建面板(--quick 会跳过)
 """
 import argparse
 import base64
@@ -37,6 +41,7 @@ from collections import Counter
 
 PANEL = "93.179.112.188"
 SUB_DOMAIN = "sub.ko.tw.cn"      # L 层验 ACME 挑战时按此域名指名到各 IP
+BACKUP_NODE = "104.194.83.102"   # O 层在这台上解包演练(冷备落地机)
 NODES = [
     ("USA-LAX-A1", "93.179.112.188", "id_ed25519", 10828),
     ("USA-LAX-A2", "104.194.83.102", "id_ed25519", 10838),
@@ -603,6 +608,64 @@ def main():
                 d.get("ntp") or "未知")
             chk("N", f"{code} 磁盘水位 <80%", int(d.get("diskpct") or 0) < 80,
                 f"{d.get('diskpct','?')}%")
+
+
+    if run("O") and not a.quick:
+        print("\nO 备份可恢复性")
+        # J 层验的是"传过去了、md5 一致" —— 那是传输完整,不是能恢复。
+        # 这里真的解一次包,验里面够不够重建面板。
+        # 非破坏性:解到备份机的临时目录(700),验完即删,不碰生产文件。
+        # 包里有名册与管理密钥,所以只回传计数与判定,不回传任何内容。
+        DRILL = r"""
+set -euo pipefail
+LATEST=$(ls -1t /root/a1-backup/a1-backup-*.tar.gz 2>/dev/null | head -1)
+[ -n "$LATEST" ] || { echo "ERR nobackup"; exit 0; }
+echo "AGE $(( ( $(date +%s) - $(stat -c%Y $LATEST) ) / 3600 ))"
+D=$(mktemp -d); chmod 700 "$D"; trap 'rm -rf "$D"' EXIT
+tar xzf "$LATEST" -C "$D" 2>/dev/null || { echo "ERR untar"; exit 0; }
+R="$D/etc/panai-panel/roster.json"
+echo "ROSTER $([ -f "$R" ] && python3 -c "import json;print(len(json.load(open('$R'))))" 2>/dev/null || echo 0)"
+CF=0; FF=0
+for f in "$D/opt/panai-panel"/*.py; do [ -f "$f" ] || continue
+  if python3 -m py_compile "$f" 2>/dev/null; then CF=$((CF+1)); else FF=$((FF+1)); fi; done
+echo "COMPILE $CF $FF"
+echo "SUBFILES $(ls "$D/var/www/sub" 2>/dev/null | grep -vc json || echo 0)"
+echo "UNIT $([ -f "$D/etc/systemd/system/panai-panel-api.service" ] && echo yes || echo no)"
+"""
+        bk = next((n for n in NODES if n[1] == BACKUP_NODE), None)
+        if not bk:
+            chk("O", "备份机", False, f"NODES 里没有 {BACKUP_NODE}")
+        else:
+            r = ssh(bk[1], bk[2], "bash -s", timeout=420, stdin=DRILL)
+            d = {}
+            for line in (r.stdout or "").splitlines():
+                p = line.split()
+                if p:
+                    d[p[0]] = p[1:]
+            if "ERR" in d:
+                chk("O", "备份可恢复", False, f"演练中止:{' '.join(d['ERR'])}")
+            else:
+                age = int((d.get("AGE") or ["999"])[0])
+                chk("O", "备份新鲜度 <36 小时", age < 36, f"{age} 小时前")
+                # 在册人数必须现取。单跑 --only O 时 pdata 是空的,
+                # 退回硬编码的数字会让这条检查拿着过期基线还显示通过 ——
+                # 编制一旦变化,它就成了一条只会说"对"的检查。
+                live_total = pdata.get("total")
+                if live_total is None:
+                    rr = panel("python3 -c \"import json;"
+                               "print(len(json.load(open('/etc/panai-panel/roster.json'))))\"",
+                               timeout=60)
+                    live_total = int((rr.stdout or "0").strip() or 0)
+                rn = int((d.get("ROSTER") or ["0"])[0])
+                chk("O", "包内名册账号齐全", live_total > 0 and rn == live_total,
+                    f"{rn} 个(在册 {live_total or '取不到'})")
+                cp = d.get("COMPILE") or ["0", "1"]
+                chk("O", "包内面板模块全部可编译", cp[1] == "0" and int(cp[0]) >= 10,
+                    f"通过 {cp[0]} · 失败 {cp[1]}")
+                sn = int((d.get("SUBFILES") or ["0"])[0])
+                chk("O", "包内订阅文件齐全", live_total > 0 and sn >= live_total,
+                    f"{sn} 个(在册 {live_total or '取不到'})")
+                chk("O", "包内 systemd 单元", d.get("UNIT") == ["yes"], "")
 
     print("=" * 78)
     dt = time.time() - t0
