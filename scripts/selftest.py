@@ -56,12 +56,18 @@ API = "127.0.0.1:10855"
 BAL = "auto"
 TARGET_XRAY = "26.7.28"
 
-FUNC_GROUPS = ["会议室专用", "开发专用", "方案专用", "深化专用", "材料专用", "商务专用",
-               "交付专用", "财务专用", "人力专用", "生产专用", "访客专用"]
+# 2026-09-07 编制口径:访客专用→外援专用;会议室专用由职能组转入不限制组。
+FUNC_GROUPS = ["开发专用", "方案专用", "深化专用", "材料专用", "商务专用",
+               "交付专用", "财务专用", "人力专用", "生产专用", "外援专用"]
 UNLIM_GROUPS = ["董事长专用", "总经理专用", "CTO专用", "全栈专用", "架构专用",
-                "管理专用", "AI专用", "服务器专用"]
-HEADCOUNT = {g: 16 for g in FUNC_GROUPS + ["管理专用", "AI专用", "服务器专用"]}
-HEADCOUNT.update({g: 1 for g in ["董事长专用", "总经理专用", "CTO专用", "全栈专用", "架构专用"]})
+                "管理专用", "AI专用", "服务器专用", "会议室专用"]
+# 独任岗五个组各 1 人,其余各 16 人。
+SOLO_GROUPS = ["董事长专用", "总经理专用", "CTO专用", "全栈专用", "架构专用"]
+HEADCOUNT = {g: 16 for g in FUNC_GROUPS + ["管理专用", "AI专用", "服务器专用",
+                                           "会议室专用"]}
+HEADCOUNT.update({g: 1 for g in SOLO_GROUPS})
+# 免记录 = 独任岗里的两个免记录岗,不多不少。
+NO_RECORD_GROUPS = ["架构专用", "全栈专用"]
 
 FAILS, WARNS, PASSES = [], [], []
 
@@ -112,14 +118,30 @@ out["limits"] = {g: sorted({float(m.get("usage_limit_GB") or 0)
                  for g in out["groups"]}
 out["disabled"] = [m.get("name") for m in roster.values() if not m.get("enable", True)]
 out["maxips"] = dict(Counter(str(m.get("max_ips")) for m in roster.values()))
+# 按组取并发上限的**取值集合**。全局分布看不出"哪个组配错了",
+# 而策略本来就是按组给的。
+out["maxips_by_group"] = {g: sorted({int(m.get("max_ips") or 0)
+                                     for m in roster.values()
+                                     if grp(m.get("name")) == g})
+                          for g in out["groups"]}
+out["comments_by_group"] = {g: sorted({(m.get("comment") or "")
+                                       for m in roster.values()
+                                       if grp(m.get("name")) == g})
+                            for g in out["groups"]}
 out["expiring"] = sum(1 for m in roster.values() if m.get("expire_at"))
 
-caps = {}
-for pol in (cfg.get("node_quota_policies") or []):
-    for c in pol.get("nodes") or []:
-        v = float(pol.get("limit_gb") or 0)
-        caps[c] = min(caps[c], v) if c in caps else v
-out["node_caps"] = caps
+qp = cfg.get("quota_policy") or {}
+out["quota"] = {"node_throttle_gb": qp.get("node_throttle_gb"),
+                "total_gb": qp.get("total_gb"),
+                "patterns": qp.get("patterns") or []}
+# 旧键必须彻底消失。它与 quota_policy 并存就是双事实源:
+# 读哪一份得出的结论不同,而两份都"看起来是配置"。
+out["legacy_quota_key"] = bool(cfg.get("node_quota_policies"))
+out["no_record_groups"] = sorted(cfg.get("no_traffic_record_groups") or [])
+out["ban_notify"] = {"chat_ids": len(((cfg.get("alerts") or {}).get("ban_notify")
+                                      or {}).get("chat_ids") or []),
+                     "dm": len(((cfg.get("alerts") or {}).get("ban_notify")
+                                or {}).get("dm") or [])}
 # 必须取**生效值**,不是 config.json 里的原始值。
 # 面板可调的处置方式写在 alert-settings.json 覆盖层,与配置层合并后才是真值 ——
 # 只读配置层会把"只告警"报成"会断线",而这恰恰是最不能报错的一项:
@@ -132,6 +154,7 @@ w = _al._acfg().get("network_watch") or {}
 out["watch"] = {"groups": len(w.get("patterns") or []), "require": w.get("require"),
                 "action": w.get("action"), "strikes": w.get("strikes"),
                 "raw_action": ((cfg.get("alerts") or {}).get("network_watch") or {}).get("action")}
+out["exempt"] = sorted(_al._acfg().get("exempt_accounts") or [])
 
 dist, wrong, missing = Counter(), [], []
 for uid, m in roster.items():
@@ -234,11 +257,34 @@ def main():
         chk("A", "额度设置(总量封顶已取消,全为 0)", not lim_bad,
             "、".join(lim_bad[:4]) if lim_bad else "19 个组均无总量封顶")
         chk("A", "无账号被停用", not pdata["disabled"], "、".join(pdata["disabled"][:4]))
-        loose = int(pdata["maxips"].get("99999", 0)) + int(pdata["maxips"].get("0", 0))
-        chk("A", "并发 IP 上限无「不限」", loose == 0,
-            f"仍有 {loose} 个" if loose else f"分布 {pdata['maxips']}")
-        want = {"USA-LAX-A1": 10.0, "USA-LAX-A2": 10.0, "NZL-AKL-A1": 10.0, "NLD-AMS-A1": 100.0}
-        chk("A", "每节点上限", pdata["node_caps"] == want, str(pdata["node_caps"]))
+        # 并发上限**按组**校验。旧判据是"一律不许为 0",而新策略明确要求
+        # 独任岗与不限制组不限并发(=0),职能号限 5 —— 一个全局阈值表达不了
+        # 两种策略,继续用它只会得到一条永远红着、于是没人再看的判据。
+        mx_bad = []
+        for g, want in ((g, 0) for g in UNLIM_GROUPS + SOLO_GROUPS):
+            got = pdata["maxips_by_group"].get(g)
+            if got not in (None, [want]):
+                mx_bad.append(f"{g}={got}(应 {want})")
+        for g in FUNC_GROUPS:
+            got = pdata["maxips_by_group"].get(g)
+            if got not in (None, [5]):
+                mx_bad.append(f"{g}={got}(应 5)")
+        chk("A", "并发上限按组符合策略(不限制组 0 / 职能号 5)", not mx_bad,
+            "、".join(mx_bad[:4]) if mx_bad else "19 组全部符合")
+        q = pdata.get("quota") or {}
+        chk("A", "配额 = 单节点 10GB 降速 + 合计 300GB 封顶",
+            q.get("node_throttle_gb") == 10 and q.get("total_gb") == 300,
+            f"单节点 {q.get('node_throttle_gb')}GB · 合计 {q.get('total_gb')}GB")
+        # 总额度必须是常量,不能由节点数推导 —— 否则每加一台机器,
+        # 所有人的额度就悄悄涨一截,而配置里没有一处写着这件事。
+        chk("A", "总额度与节点数无关", q.get("total_gb") == 300,
+            f"四节点下仍为 {q.get('total_gb')}GB")
+        chk("A", "无废弃的 node_quota_policies(双事实源)",
+            not pdata.get("legacy_quota_key"),
+            "仍存在旧键,与 quota_policy 并存会读出两种结论"
+            if pdata.get("legacy_quota_key") else "已清除")
+        chk("A", "配额覆盖 10 个职能组", len(q.get("patterns") or []) == 10,
+            f"{len(q.get('patterns') or [])} 组")
         # 原先这里断言"每节点上限之和 = 总量封顶"。总量取消后这条不变式不存在了,
         # 换成真正该守的那条:每节点计量必须四台都取得到数。
         # 它曾经三台取不到 —— 远端命令没有 shlex.join,`-pattern user>>>` 的 >>>
@@ -253,17 +299,24 @@ def main():
         got = (r.stdout or "").strip().splitlines()[-1] if r.stdout else "?"
         chk("A", "每节点计量四台都取得到", got == "4", f"{got}/4 台")
         w = pdata["watch"]
-        chk("A", "入网策略覆盖 11 组", w["groups"] == 11, f"{w['groups']} 组")
+        chk("A", "入网检测覆盖全部 17 个记录组", w["groups"] == 17, f"{w['groups']} 组")
         chk("A", "入网判据 = 广东省+电信",
             (w["require"] or {}).get("region") == "Guangdong"
             and "chinanet" in ((w["require"] or {}).get("isp_keywords") or []),
             json.dumps(w["require"], ensure_ascii=False))
-        raw = w.get("raw_action")
-        chk("A", f"处置方式 = {w['action']}（生效值）", True,
-            f"连续 {w['strikes']} 次"
-            + ("(只告警,不断线)" if w["action"] == "alert" else "(会断线)")
-            + (f" · 配置层原始值={raw},被面板覆盖层改写" if raw and raw != w["action"] else ""),
-            warn_only=True)
+        # 用户 2026-09-07 定:所有账号允许全球网络登录,非深圳电信只飞书提示。
+        # 这一条是**硬判据**不是提示 —— 处置方式一旦被改回 throttle/kick,
+        # 同事会在不知情的情况下被降速或断线。
+        chk("A", "登录地点一律只提示不处置", w["action"] == "alert",
+            f"生效值={w['action']}(应为 alert)"
+            + (f" · 配置层={w.get('raw_action')}" if w.get("raw_action") else ""))
+        chk("A", "免记录组 = 架构/全栈 两个独任岗",
+            sorted(pdata.get("no_record_groups") or []) == sorted(NO_RECORD_GROUPS),
+            "、".join(pdata.get("no_record_groups") or []) or "空")
+        chk("A", "封号通知已配群与私发",
+            (pdata.get("ban_notify") or {}).get("chat_ids", 0) >= 1
+            and (pdata.get("ban_notify") or {}).get("dm", 0) >= 1,
+            json.dumps(pdata.get("ban_notify"), ensure_ascii=False))
         dual = pdata.get("dual_source") or []
         chk("A", "无双事实源(同字段只在一层定义)", not dual,
             "、".join(f"{d['key']}:配置={d['config']} 覆盖={d['overlay']}" for d in dual)
@@ -470,23 +523,52 @@ def main():
         # 依然被惩罚,他不会知道为什么,只会觉得"网又坏了"。
         r = panel("cat /etc/panai-panel/ip-throttle.json 2>/dev/null || echo '{}'", timeout=60)
         try:
-            want = set(json.loads((r.stdout or "{}").strip()))
+            thr = json.loads((r.stdout or "{}").strip())
         except Exception:
-            want = set()
-        chk("K", "限速名单(面板侧)", True, f"{len(want)} 个 IP" + (f" · {sorted(want)}" if want else ""),
+            thr = {}
+        chk("K", "限速名单(面板侧)", True,
+            "、".join(f"{ip}[{d.get('tier') or 'soft'}]→{d.get('nodes') or '全部'}"
+                     for ip, d in thr.items()) or "空",
             warn_only=True)
+
+        def expect(code, tier):
+            """该节点该档**应有**的 IP 集合。
+
+            名单里每条都带 nodes 作用域:某 IP 只在它超额的那几台限速。
+            旧判据拿全量名单去比每一台,于是只要有任何一条按节点限速,
+            没被限的那几台必然报"不一致" —— NLD-AMS-A1 长期报"节点=空"
+            就是这么来的,节点其实一直是对的,错的是判据。
+            """
+            return {ip for ip, d in thr.items()
+                    if (d.get("tier") or "soft") == tier
+                    and (not (d.get("nodes") or []) or code in (d.get("nodes") or []))}
+
         for code, ip, key, _ in NODES:
             rr = ssh(ip, key,
-                     "nft list set inet panai_gate throttle4 2>/dev/null "
-                     "| grep -o 'elements = {[^}]*}' || true", timeout=60)
-            got = set(re.findall(r"\d+\.\d+\.\d+\.\d+", rr.stdout or ""))
-            chk("K", f"{code} 限速集合与名单一致", got == want,
-                f"节点={sorted(got) or '空'} 名单={sorted(want) or '空'}")
+                     "for S in throttle4 slow4; do echo \"$S:$(nft list set inet "
+                     "panai_gate $S 2>/dev/null | grep -o 'elements = {[^}]*}')\"; done",
+                     timeout=60)
+            lines = {ln.split(":", 1)[0]: ln.split(":", 1)[1]
+                     for ln in (rr.stdout or "").splitlines() if ":" in ln}
+            for tier, setname in (("soft", "throttle4"), ("hard", "slow4")):
+                got = set(re.findall(r"\d+\.\d+\.\d+\.\d+", lines.get(setname, "")))
+                wanted = expect(code, tier)
+                chk("K", f"{code} {tier} 档集合与名单一致(按作用域展开)", got == wanted,
+                    f"节点={sorted(got) or '空'} 应为={sorted(wanted) or '空'}")
+            # 规则条数不够,还要**速率对**。只数条数的话,速率被改回旧值也照样绿。
             rr2 = ssh(ip, key,
-                      "nft list table inet panai_gate 2>/dev/null | grep -c 'meter thr_'",
+                      "T=$(nft list table inet panai_gate 2>/dev/null); "
+                      "echo total=$(echo \"$T\" | grep -c 'meter \\(thr_\\|slw_\\)'); "
+                      "echo soft=$(echo \"$T\" | grep -c 'meter thr_.*over 1 mbytes/second'); "
+                      "echo hard=$(echo \"$T\" | grep -c 'meter slw_.*over 10 kbytes/second'); "
+                      "echo legacy=$(echo \"$T\" | grep -c '100 kbytes/second')",
                       timeout=60)
-            n = (rr2.stdout or "0").strip()
-            chk("K", f"{code} 限速规则就位", n == "4", f"{n}/4 条")
+            v = dict(x.split("=", 1) for x in (rr2.stdout or "").split() if "=" in x)
+            chk("K", f"{code} 两档限速规则与速率就位",
+                v.get("total") == "8" and v.get("soft") == "4"
+                and v.get("hard") == "4" and v.get("legacy") == "0",
+                f"共{v.get('total')}条 · soft(1MB/s){v.get('soft')}/4 · "
+                f"hard(10KB/s){v.get('hard')}/4 · 遗留100KB/s {v.get('legacy')}条")
 
         # 超额的处置必须是限速,不能是停用。
         # 这条不是查代码写没写对,而是让它**照着当前真实用量跑一遍**,看它打算
@@ -541,7 +623,10 @@ def main():
             g = {}
         chk("K", "限速名单不含不限量号", g.get("unl_thr") == 0,
             f"不限量号被限速 {g.get('unl_thr', '?')} 个")
-        chk("K", "免记录分组已配置", int(g.get("norec_groups") or 0) >= 5,
+        # 2026-09-07 由五组收缩为两组。判据必须跟着收紧成**等于** ——
+        # 留着 >=5 的话,收缩这件事本身会让它变红,而放宽成 >=1 又等于不检查。
+        chk("K", "免记录分组 = 2 组 2 个账号", int(g.get("norec_groups") or 0) == 2
+            and int(g.get("norec_accts") or 0) == 2,
             f"{g.get('norec_groups', '?')} 组 · {g.get('norec_accts', '?')} 个账号")
         chk("K", "免记录账号在五个库中零残留", g.get("residue") == 0,
             f"仍有 {g.get('residue', '?')} 条记录")
@@ -787,16 +872,19 @@ echo "UNIT $([ -f "$D/etc/systemd/system/panai-panel-api.service" ] && echo yes 
         chk("P", "panel-api 单元测试", r.returncode == 0,
             (line[-1] if line else (r.stdout or r.stderr or "")[-80:]).strip())
 
-        # 两份指南是叙述型文档,会脱节的只有几处事实(节点数、客户端内核下限)。
-        # 它们被 <span data-live="..."> 标记,gen-guides.py --check 比对生产实况。
-        # 顺带报告"未打标记的版本号" —— 新写进去的硬编码值会在这里露头。
-        r = subprocess.run(
-            [sys.executable, "scripts/gen-guides.py", "--check"],
-            cwd=str(pathlib.Path(__file__).resolve().parent.parent),
-            capture_output=True, text=True, timeout=200)
-        tail = [x for x in (r.stdout or "").strip().splitlines() if x.startswith("结论:")]
-        chk("P", "两份指南与生产一致", r.returncode == 0,
-            (tail[-1] if tail else (r.stdout or r.stderr or "")[-80:]).strip())
+        # 「安全运维与隐私保护指南-管理员版」「团队安全接入指南-全平台用户版」
+        # 两份已于 2026-09-07 弃用(用户口径),连同只服务这两份的 gen-guides.py
+        # 一并退役。现行唯一文档是运维管理文档,由 gen-ops-doc.py 生成。
+        # 这里守的是"弃用要弃干净":文件必须已移出 docs/,生成器必须不再被引用 ——
+        # 留一份没人维护、又还摆在 docs/ 里的文档,比没有文档更容易误导人。
+        root = pathlib.Path(__file__).resolve().parent.parent
+        stale = [n for n in ("PanAI-FreeVPN-安全运维与隐私保护指南-管理员版.safe.html",
+                             "PanAI-FreeVPN-团队安全接入指南-全平台用户版.safe.html")
+                 if (root / "docs" / n).exists()]
+        chk("P", "已弃用的两份指南不在 docs/ 现行位置", not stale,
+            "、".join(stale) if stale else "已移入 docs/deprecated/")
+        chk("P", "gen-guides.py 已退役", not (root / "scripts" / "gen-guides.py").exists(),
+            "仍在 scripts/ 下" if (root / "scripts" / "gen-guides.py").exists() else "已移除")
 
     print("=" * 78)
     dt = time.time() - t0

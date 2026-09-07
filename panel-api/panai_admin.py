@@ -17,11 +17,21 @@ CFG = {}
 _LOCK = threading.RLock()
 NFT = "inet panai_gate"
 PORT = "443"
-# 令牌桶速率。实测(2026-08-22,A2,单条 TCP 下载 5MB):
+# 令牌桶速率,两档。实测(2026-08-22,A2,单条 TCP 下载 5MB,当时单档 100KB/s):
 #   限速前 1966 KB/s → 限速中 162 KB/s → 解除后 1875 KB/s
 # 稳态高于标称值,原因是 GSO 大段配合默认突发额度会整段放行。
 # 没有把标称值改小去凑那个数 —— 那是拿一次测量去拟合。文档按实测写。
-RATE = "100 kbytes/second"
+#
+# soft = 单节点额度用尽(10GB)/入网违规/账号到期 —— 慢但能干活;
+# hard = 全节点合计额度用尽(300GB)—— 只留一条命,逼人来找管理员。
+# 两档必须是两组独立的集合与规则:一条 nft 规则只能带一个速率,
+# 想用一个集合表达两档,结果只会是其中一档静默失效。
+RATE_SOFT = "1 mbytes/second"
+RATE_HARD = "10 kbytes/second"
+TIERS = ("soft", "hard")
+# 集合名按档次分开。soft 沿用 throttle4/6(现役节点上已有,不改名以免迁移面变大),
+# hard 用新建的 slow4/6。
+TIER_SETS = {"soft": ("throttle4", "throttle6"), "hard": ("slow4", "slow6")}
 
 # 建表脚本(幂等:表在就跳过)。注意 nft 用大量 {},故用 .replace 注入,勿用 str.format。
 _SETUP = (
@@ -47,22 +57,19 @@ _SETUP = (
     "    tcp dport __P__ update @up4 { ip saddr }\n"
     "    tcp dport __P__ update @up6 { ip6 saddr }\n"
     "  }\n"
+    # 计量链只做计数,不做限速。限速规则曾经混在这里,后果是"想重建限速就得
+    # 连计量一起 flush",而计量数字是计费依据,不能为了改限速去动它。
     "  chain acct_out { type filter hook output priority 5; policy accept;\n"
     "    tcp sport __P__ update @down4 { ip daddr }\n"
     "    tcp sport __P__ update @down6 { ip6 daddr }\n"
-    "    tcp sport __P__ ip  daddr @throttle4 meter thr_dn4 size 65535"
-    " { ip  daddr limit rate over __R__ } drop\n"
-    "    tcp sport __P__ ip6 daddr @throttle6 meter thr_dn6 size 65535"
-    " { ip6 daddr limit rate over __R__ } drop\n"
     "  }\n"
     "  set throttle4 { type ipv4_addr; }\n"
     "  set throttle6 { type ipv6_addr; }\n"
-    "  chain throttle_in { type filter hook input priority -4; policy accept;\n"
-    "    tcp dport __P__ ip  saddr @throttle4 meter thr_up4 size 65535"
-    " { ip  saddr limit rate over __R__ } drop\n"
-    "    tcp dport __P__ ip6 saddr @throttle6 meter thr_up6 size 65535"
-    " { ip6 saddr limit rate over __R__ } drop\n"
-    "  }\n"
+    "  set slow4 { type ipv4_addr; }\n"
+    "  set slow6 { type ipv6_addr; }\n"
+    # 两条限速专用链,规则由下面的幂等段重建,这里只建空链。
+    "  chain throttle_in  { type filter hook input  priority -4; policy accept; }\n"
+    "  chain throttle_out { type filter hook output priority  6; policy accept; }\n"
     "}\n"
     "NFTEOF\n"
     # 上面的建表只在"表不存在"时跑。四台现役节点的表早就建好了,
@@ -75,6 +82,10 @@ _SETUP = (
     "nft add set __T__ throttle4 '{ type ipv4_addr; }' 2>/dev/null\n"
     "nft list set __T__ throttle6 >/dev/null 2>&1 || "
     "nft add set __T__ throttle6 '{ type ipv6_addr; }' 2>/dev/null\n"
+    "nft list set __T__ slow4 >/dev/null 2>&1 || "
+    "nft add set __T__ slow4 '{ type ipv4_addr; }' 2>/dev/null\n"
+    "nft list set __T__ slow6 >/dev/null 2>&1 || "
+    "nft add set __T__ slow6 '{ type ipv6_addr; }' 2>/dev/null\n"
     "nft list set __T__ node4 >/dev/null 2>&1 || "
     "nft add set __T__ node4 '{ type ipv4_addr; }' 2>/dev/null\n"
     "nft list set __T__ node6 >/dev/null 2>&1 || "
@@ -84,14 +95,55 @@ _SETUP = (
     "'{ type filter hook input priority -6; policy accept; }' 2>/dev/null; "
     "nft add rule __T__ node_in tcp dport __P__ ip saddr @node4 drop 2>/dev/null; "
     "nft add rule __T__ node_in tcp dport __P__ ip6 saddr @node6 drop 2>/dev/null; }\n"
-    "nft list chain __T__ throttle_in >/dev/null 2>&1 || { "
-    "nft add chain __T__ throttle_in "
-    "'{ type filter hook input priority -4; policy accept; }' 2>/dev/null; "
-    "nft add rule __T__ throttle_in tcp dport __P__ ip saddr @throttle4 "
-    "meter thr_up4 size 65535 '{ ip saddr limit rate over __R__ }' drop 2>/dev/null; "
-    "nft add rule __T__ throttle_in tcp dport __P__ ip6 saddr @throttle6 "
-    "meter thr_up6 size 65535 '{ ip6 saddr limit rate over __R__ }' drop 2>/dev/null; }\n"
-).replace("__T__", NFT).replace("__P__", PORT).replace("__R__", RATE)
+    # 遗留清理:历史上限速规则是手工加在 block_in / acct_out 里的(速率写死
+    # 100 kbytes/second)。不删掉它们,同一个 IP 会同时命中新旧两条规则,
+    # 严的那条说了算 —— 于是"改成 1MB/s"在内核里根本不生效,而且不报任何错。
+    # 按 handle 精确删除,只删带限速 meter 的那几条,计量与黑名单规则一律不碰。
+    "for CH in block_in acct_in acct_out; do\n"
+    "  nft -a list chain __T__ $CH 2>/dev/null"
+    " | awk '/meter (thr_|slw_)/{for(i=1;i<=NF;i++) if($i==\"handle\") print $(i+1)}'"
+    " | while read H; do nft delete rule __T__ $CH handle $H 2>/dev/null; done\n"
+    "done\n"
+    # 限速规则:**按内容判断**是否需要重建,而不是"链在就跳过"。
+    #
+    # 守卫写成"存在即跳过",规则的**内容**(这里是速率)一旦与代码不一致,
+    # 就永远没人会去纠正它 —— 现役四台的限速规则当初手工加在 block_in 里、
+    # 速率写死 100 kbytes/second,改代码里的常量对它们毫无作用。
+    # 所以判据必须看速率本身:8 条限速规则,且 8 条的速率都对,才算就位。
+    #
+    # 重建用 delete chain 而不是 flush chain。这一条是负向测试逼出来的:
+    # flush 只清规则,**meter(匿名动态集)会留下**,下一次 add 同名 meter 直接报
+    # "meter overlaps an existing set",而错误被 2>/dev/null 吞掉之后,
+    # 链里只剩一半规则 —— 下载方向静默不限速。delete chain 会连 meter 一起带走。
+    "TOTAL=$(nft list table __T__ 2>/dev/null | grep -c 'meter \\(thr_\\|slw_\\)')\n"
+    "OK=$(nft list table __T__ 2>/dev/null | grep -c"
+    " -e 'meter thr_.*over __RS__' -e 'meter slw_.*over __RH__')\n"
+    "if [ \"$TOTAL\" != 8 ] || [ \"$OK\" != 8 ]; then\n"
+    "  nft delete chain __T__ throttle_in 2>/dev/null\n"
+    "  nft delete chain __T__ throttle_out 2>/dev/null\n"
+    "  nft -f - <<'NFTTHR'\n"
+    "add chain __T__ throttle_in  { type filter hook input  priority -4; policy accept; }\n"
+    "add chain __T__ throttle_out { type filter hook output priority  6; policy accept; }\n"
+    "add rule __T__ throttle_in tcp dport __P__ ip saddr @throttle4"
+    " meter thr_up4 size 65535 { ip saddr limit rate over __RS__ } drop\n"
+    "add rule __T__ throttle_in tcp dport __P__ ip6 saddr @throttle6"
+    " meter thr_up6 size 65535 { ip6 saddr limit rate over __RS__ } drop\n"
+    "add rule __T__ throttle_in tcp dport __P__ ip saddr @slow4"
+    " meter slw_up4 size 65535 { ip saddr limit rate over __RH__ } drop\n"
+    "add rule __T__ throttle_in tcp dport __P__ ip6 saddr @slow6"
+    " meter slw_up6 size 65535 { ip6 saddr limit rate over __RH__ } drop\n"
+    "add rule __T__ throttle_out tcp sport __P__ ip daddr @throttle4"
+    " meter thr_dn4 size 65535 { ip daddr limit rate over __RS__ } drop\n"
+    "add rule __T__ throttle_out tcp sport __P__ ip6 daddr @throttle6"
+    " meter thr_dn6 size 65535 { ip6 daddr limit rate over __RS__ } drop\n"
+    "add rule __T__ throttle_out tcp sport __P__ ip daddr @slow4"
+    " meter slw_dn4 size 65535 { ip daddr limit rate over __RH__ } drop\n"
+    "add rule __T__ throttle_out tcp sport __P__ ip6 daddr @slow6"
+    " meter slw_dn6 size 65535 { ip6 daddr limit rate over __RH__ } drop\n"
+    "NFTTHR\n"
+    "fi\n"
+).replace("__T__", NFT).replace("__P__", PORT) \
+ .replace("__RS__", RATE_SOFT).replace("__RH__", RATE_HARD)
 
 
 def init(cfg):
@@ -184,7 +236,8 @@ def _save_blocklist(b):
 
 
 # ---------- 单节点:建表 + 同步黑名单 + 读流量(尽量 1 次 ssh) ----------
-def firewall_pass(node, ips4, ips6, thr4=(), thr6=(), node4=(), node6=()):
+def firewall_pass(node, ips4, ips6, thr4=(), thr6=(), node4=(), node6=(),
+                  slow4=(), slow6=()):
     parts = [_SETUP]
     # 自有节点不应作为另一节点的上游。先在入口丢弃，避免同一账号
     # 在节点之间串联、流量重复计量后才由告警层封掉整个账号。
@@ -208,6 +261,15 @@ def firewall_pass(node, ips4, ips6, thr4=(), thr6=(), node4=(), node6=()):
         parts.append(f"nft add element {NFT} throttle4 {{ {', '.join(thr4)} }} 2>/dev/null")
     if thr6:
         parts.append(f"nft add element {NFT} throttle6 {{ {', '.join(thr6)} }} 2>/dev/null")
+    # hard 档同理 flush+重建。两个集合互斥由调用方保证(同一 IP 只进一个),
+    # 真进了两个也不会更宽松 —— 严的那条先丢包 —— 但账面会对不上,所以在
+    # sync_all 里显式互斥,不靠内核的巧合。
+    parts.append(f"nft flush set {NFT} slow4 2>/dev/null")
+    parts.append(f"nft flush set {NFT} slow6 2>/dev/null")
+    if slow4:
+        parts.append(f"nft add element {NFT} slow4 {{ {', '.join(slow4)} }} 2>/dev/null")
+    if slow6:
+        parts.append(f"nft add element {NFT} slow6 {{ {', '.join(slow6)} }} 2>/dev/null")
 
     parts.append(f"nft -j list table {NFT} 2>/dev/null")
     rc, out = _run(node, "\n".join(parts))
@@ -249,21 +311,26 @@ def _save_throttle(t):
     _save("ip-throttle.json", t)
 
 
-def set_throttle(ip, on, reason="", nodes=None):
+def set_throttle(ip, on, reason="", nodes=None, tier="soft"):
     """把 IP 加入/移出限速名单。nodes 为适用的节点码列表,None/空 = 全部节点。
 
     按节点区分是必要的:每节点配额用满时只该在那一台上限速,换个节点继续满速 ——
     全局限速会把"每节点配额"变成"用满一台就到处都慢",与设计相反。
+
+    tier: soft=1MB/s(单节点超额、入网违规、到期) / hard=10KB/s(总量 300GB 用尽)。
+    没有 tier 字段的历史记录一律当 soft —— 升级不该把既有处置悄悄加重。
     """
+    tier = tier if tier in TIERS else "soft"
     with _LOCK:
         t = load_throttle()
         if on:
             cur = t.get(ip)
             want = sorted(nodes or [])
-            if cur and sorted(cur.get("nodes") or []) == want:
+            if (cur and sorted(cur.get("nodes") or []) == want
+                    and (cur.get("tier") or "soft") == tier):
                 return False
             t[ip] = {"since": (cur or {}).get("since") or int(time.time()),
-                     "reason": reason, "nodes": want}
+                     "reason": reason, "nodes": want, "tier": tier}
         else:
             if ip not in t:
                 return False
@@ -277,16 +344,18 @@ def load_account_throttle():
     return _load("account-throttle.json", {})
 
 
-def set_account_throttle(uuid, on, reason="", nodes=None):
+def set_account_throttle(uuid, on, reason="", nodes=None, tier="soft"):
+    tier = tier if tier in TIERS else "soft"
     with _LOCK:
         a = load_account_throttle()
         if on:
             cur = a.get(uuid)
             want = sorted(nodes or [])
-            if cur and sorted(cur.get("nodes") or []) == want:
+            if (cur and sorted(cur.get("nodes") or []) == want
+                    and (cur.get("tier") or "soft") == tier):
                 return False
             a[uuid] = {"since": (cur or {}).get("since") or int(time.time()),
-                       "reason": reason, "nodes": want}
+                       "reason": reason, "nodes": want, "tier": tier}
         else:
             if uuid not in a:
                 return False
@@ -307,8 +376,14 @@ def sync_all(immediate=True):
         code = n.get("code") or n.get("address") or ""
         mine = [ip for ip, d in thr.items()
                 if not (d.get("nodes") or []) or code in (d.get("nodes") or [])]
-        t4, t6 = _split(mine)
-        t = firewall_pass(n, v4, v6, t4, t6, node4, node6)
+        # 两档互斥:hard 优先。同一个 IP 不能同时进两个集合 ——
+        # 内核里"两条都命中、严的先丢包"看起来结果一样,但名单与实际处置
+        # 就对不上了,查起来是笔糊涂账。
+        hard = [ip for ip in mine if (thr[ip].get("tier") or "soft") == "hard"]
+        soft = [ip for ip in mine if ip not in set(hard)]
+        t4, t6 = _split(soft)
+        s4, s6 = _split(hard)
+        t = firewall_pass(n, v4, v6, t4, t6, node4, node6, s4, s6)
         per_node[n.get("code") or n.get("address") or "node"] = t
         for ip, b in t.items():
             r = traf.setdefault(ip, {"up": 0, "down": 0})
@@ -376,39 +451,50 @@ def unblock_ip(ip):
     return {"ok": True, "ip": ip, "blocked": False, "existed": bool(existed)}
 
 
-# ---------- 每账号最大并发 IP:超出自动封(保留最早连接的,封最新的) ----------
+# ---------- 每账号最大并发 IP:超出即封号 ----------
 ACTIVE_WINDOW = 300  # 秒:超过这个时间没有活跃的 IP 不计入并发
 
 
 def enforce_max_ips(online, history, roster):
-    changed = []
+    """算出哪些账号超了并发上限。**只判定,不落地**。
+
+    处置从"封掉多出来的 IP"改成"封号"(用户 2026-09-07 定)。封 IP 治不了
+    共用账号:被封的人换个网络就回来了,而账号仍在多处同时使用。
+
+    为什么判定与落地分开:封号要走面板接口(PATCH enable=false),那条路径上
+    有"无限量号永不自动封号"的中心守卫,还要发通知。把这些塞进本函数,
+    等于让防火墙层去调 HTTP 接口 —— 一处超时就会拖垮整轮采集。
+    这里只回清单,由 panai_conn 逐个落地。
+
+    返回 [{uuid, name, max_ips, ips, extra}],ips 是超限时刻的活跃 IP 全集。
+    """
+    out = []
+    now = int(time.time())
     with _LOCK:
         b = load_blocklist()
-        for uuid, meta in (roster or {}).items():
-            try:
-                mx = int(meta.get("max_ips") or 0)
-            except Exception:
-                mx = 0
-            if mx <= 0:
-                continue
-            # 只计最近 ACTIVE_WINDOW 秒内仍活跃的 IP。出口 IP 变更(如宽带重拨)时
-            # 旧 IP 的会话会残留在 online 里,不过滤就会把刚接入的新 IP 误判为超限。
-            _now = int(time.time())
-            _cur = online.get(uuid, {}).get("ips", {}) or {}
-            ips = [ip for ip, d in _cur.items()
-                   if ip not in b
-                   and _now - int((d or {}).get("last") or 0) <= ACTIVE_WINDOW]
-            if len(ips) <= mx:
-                continue
-            h = (history.get(uuid, {}) or {}).get("ips", {})
-            ips.sort(key=lambda ip: (h.get(ip) or {}).get("first", 1 << 62))  # 最早的在前
-            for ip in ips[mx:]:
-                b[ip] = {"reason": f"自动:账号「{meta.get('name', uuid[:8])}」超过最大并发 IP 数 {mx}",
-                         "ts": int(time.time()), "by": "auto", "uuid": uuid, "auto": True}
-                changed.append(ip)
-        if changed:
-            _save_blocklist(b)
-    return changed
+    for uuid, meta in (roster or {}).items():
+        try:
+            mx = int(meta.get("max_ips") or 0)
+        except Exception:
+            mx = 0
+        if mx <= 0:
+            continue
+        if not meta.get("enable", True):
+            continue            # 已经封着的不用再封,否则每轮都会重发一次通知
+        # 只计最近 ACTIVE_WINDOW 秒内仍活跃的 IP。出口 IP 变更(如宽带重拨)时
+        # 旧 IP 的会话会残留在 online 里,不过滤就会把刚接入的新 IP 误判为超限。
+        # 2026-09-07 真的误封过一次(服务器专用-002),这一行是那次事故的产物。
+        cur = online.get(uuid, {}).get("ips", {}) or {}
+        ips = [ip for ip, d in cur.items()
+               if ip not in b
+               and now - int((d or {}).get("last") or 0) <= ACTIVE_WINDOW]
+        if len(ips) <= mx:
+            continue
+        h = (history.get(uuid, {}) or {}).get("ips", {})
+        ips.sort(key=lambda ip: (h.get(ip) or {}).get("first", 1 << 62))  # 最早的在前
+        out.append({"uuid": uuid, "name": meta.get("name") or uuid[:8],
+                    "max_ips": mx, "ips": ips, "extra": ips[mx:]})
+    return out
 
 
 # ---------- 踢下线:rmu+adu(断当前连接,uuid 不变可重连) ----------

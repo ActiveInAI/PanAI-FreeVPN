@@ -22,7 +22,22 @@ TYPE_LABEL = {
     "geo_anomaly": "✈️ 异地登陆", "auto_block": "🚫 自动封禁",
     "offsite_login": "🛂 异地登录(受监控账号)",
     "network_violation": "🚧 非授权网络登录",
+    "account_ban": "⛔ 账号封停",
 }
+
+# 限速档次的对外文案。速率是 panai_admin 的事实源,这里只借来写字 ——
+# 两边各写一遍字面量,就一定会出现"消息说 100KB、内核跑 1MB"的那天。
+try:
+    import importlib.util as _iu
+    _spec = _iu.spec_from_file_location("_padm", "/opt/panai-panel/panai_admin.py")
+    _padm = _iu.module_from_spec(_spec)
+    _spec.loader.exec_module(_padm)
+    _RATE_SOFT_TEXT = _padm.RATE_SOFT.replace("mbytes/second", "MB/s") \
+                                     .replace("kbytes/second", "KB/s")
+    _RATE_HARD_TEXT = _padm.RATE_HARD.replace("mbytes/second", "MB/s") \
+                                     .replace("kbytes/second", "KB/s")
+except Exception:                      # 开发机上取不到就退回字面量,不让告警模块起不来
+    _RATE_SOFT_TEXT, _RATE_HARD_TEXT = "1 MB/s", "10 KB/s"
 
 SEV_RANK = {"low": 0, "medium": 1, "high": 2}
 SEV_LABEL = {"high": "🔴高危", "medium": "🟠中", "low": "🟡低"}
@@ -34,14 +49,19 @@ DEFAULTS = {
     "impossible_min_km": 300,       # 两地至少相距这么远才判断(避免同城 IP 抖动)
     "types": {"multi_country": True, "over_limit": True, "new_ip": True,
               "impossible_travel": True, "auto_block": True,
-              "sub_leak": True, "offsite_login": True, "network_violation": True},
+              "sub_leak": True, "offsite_login": True, "network_violation": True,
+              "account_ban": True},
     "high_at_all": False,           # 高危告警是否 @所有人(飞书/企业微信)
     "severity": {"impossible_travel": "high", "multi_country": "high",
                  "over_limit": "medium", "auto_block": "medium", "new_ip": "low",
                  "sub_leak": "high", "offsite_login": "high",
-                 "network_violation": "high"},
+                 "network_violation": "high", "account_ban": "high"},
     # 多群/分级路由(可选,不配则合成单飞书主群);每条 {channel, chat_id|webhook, min_severity, at:[open_id|"all"]}
     "routes": [],
+    # 封号通知的**额外**收件人:群 chat_id 与私聊 open_id。
+    # 刻意不走 routes —— 一旦 routes 有了显式条目,_routes() 就不再合成主群路由,
+    # 会把其余所有告警的投递面一起改掉。这里只做"在既有路由之外再发一份"。
+    "ban_notify": {"chat_ids": [], "dm": []},
 }
 
 
@@ -82,8 +102,8 @@ def _acfg():
             # network_watch / offsite_watch 必须按嵌套合并。整体覆盖的话,
             # 面板只写一个 action 就会把 patterns 与 require 冲掉 ——
             # 策略范围被清空,而界面上看不出任何异常。
-            if k in ("types", "severity", "network_watch", "offsite_watch") \
-                    and isinstance(v, dict):
+            if k in ("types", "severity", "network_watch", "offsite_watch",
+                     "ban_notify") and isinstance(v, dict):
                 base = dict(a.get(k) or {})
                 base.update(v)
                 a[k] = base
@@ -220,6 +240,53 @@ def _ev(typ, uuid, name, msg, ips, key):
             "ips": ips, "key": key, "ts": int(time.time())}
 
 
+# ---------- 封号通知 ----------
+# 解封步骤写进消息正文本身。收到封号通知的人未必手边有文档,而"怎么解开"
+# 恰恰是他此刻唯一需要知道的事。刻意不写 admin_key,只说去哪里取 ——
+# 飞书消息会被转发,凭据一旦进了正文就等于公开了。
+UNBAN_STEPS = (
+    "【手动解封步骤】\n"
+    "1. 面板 →「连接画像」看板 → 找到该账号 → 点「✅ 启用账号」\n"
+    "2. 或在面板机上执行(KEY 取 /etc/panai-panel/config.json 的 admin_key,勿外传):\n"
+    "   curl -X PATCH -H \"Hiddify-API-Key: $KEY\" -H \"Content-Type: application/json\" \\\n"
+    "        -d '{\"enable\":true}' http://127.0.0.1:9009/admin/user/__UUID__/\n"
+    "3. 启用后面板会自动把该账号重新下发四台节点。核验:\n"
+    "   python3 ~/dev/PanAI-FreeVPN/scripts/selftest.py --only D\n"
+    "4. 若疑似误封(例如宽带重拨导致旧会话残留),\n"
+    "   顺手确认 panai_admin.ACTIVE_WINDOW 仍为 300 秒。"
+)
+
+
+def never_auto_disable(name):
+    """该账号是否属于"永不自动封号"的组。
+
+    判据与面板 update_user 的中心守卫同源(按 name 去掉 -NNN 后缀比组名),
+    必须一致 —— 不一致的后果是通知说"已封号"而守卫其实拒绝了,
+    收到消息的人会去解一个根本没被封的号,然后开始怀疑面板。
+    """
+    grp = re.sub(r"-\d+$", "", name or "")
+    return grp in set(CFG.get("never_auto_disable_groups") or [])
+
+
+def ban_event(uuid, name, reason, detail, ips):
+    """构造一条封号告警。reason=并发超限/二次代理;detail=补充说明行。
+
+    走的是与其它告警同一条 dispatch 管道(冷却、去重、落库都复用),
+    额外之处只有两点:severity 固定 high,以及带上 ban_notify 的收件人。
+    """
+    a = _acfg()
+    bn = a.get("ban_notify") or {}
+    msg = (f"账号「{name}」已被系统封停\n"
+           f"　原因:{reason}\n"
+           f"{detail}"
+           f"　影响:四台节点准入已一并移除,该账号全部设备立即断网\n\n"
+           + UNBAN_STEPS.replace("__UUID__", uuid or "<uuid>"))
+    e = _ev("account_ban", uuid, name, msg, list(ips or []), f"ban:{uuid}")
+    e["chat_ids"] = list(bn.get("chat_ids") or [])
+    e["dm"] = list(bn.get("dm") or [])
+    return e
+
+
 
 # ---------- 入网网络限制(受监控账号只准从指定网络登录) ----------
 # 深圳各区在公开 geo 库里常被单列为"城市",一并视为深圳。
@@ -299,14 +366,19 @@ def network_violations(online, geo, roster):
                 live.add(k)
                 strikes[k] = int(strikes.get(k, 0)) + 1
                 kind = _violation_kind(g, require)
-                # 外网登录与异地登录限速,不断线:人还在,只是位置或线路不合规,
-                # 断了他就完全没法工作;限速既压住滥用,也留一条能干活的路。
+                # 登录地点/线路一律**只提示,不处置**(用户 2026-09-07 定:
+                # 所有账号允许全球网络登录,非深圳电信只通过飞书提示)。
+                #
+                # 处置开关仍然读 action,但默认是 alert —— 也就是说想恢复限速
+                # 或断线,得显式把 action 改成 throttle / kick,而不是像从前那样
+                # 由代码里写死的 `kind in ("外网登录","异地登录")` 决定。
+                # 那一行是这条规则以前绕不过去的原因:面板把 action 调成 alert,
+                # 外网登录照样被限速,因为那个分支根本不看 action。
+                act = str(watch.get("action") or "alert").lower()
                 out.append({"uuid": uuid, "name": name, "ip": ip, "geo": g,
                             "level": "violation", "strikes": strikes[k], "kind": kind,
-                            "throttle": kind in ("外网登录", "异地登录"),
-                            "kick": (kind == "非电信网络"
-                                     and watch.get("action") == "kick"
-                                     and strikes[k] >= strikes_need)})
+                            "throttle": (act == "throttle"),
+                            "kick": (act == "kick" and strikes[k] >= strikes_need)})
                 continue
             strikes.pop(k, None)
             if warn_if and not _net_ok(g, warn_if):
@@ -417,17 +489,26 @@ def network_events(violations, roster=None, online=None):
         net = _net_name(g)
         ctx = _device_context(v.get("uuid"), roster, online)
         if v.get("chain"):
-            msg = (f"账号「{v['name']}」二次代理\n"
-                   f"　来源:{v['ip']} —— 这是我方节点地址,说明该设备先连了一层节点再接入\n"
-                   f"　设备:{ctx}\n"
-                   f"　影响:入网限制被架空(判据看到的是节点出口而非人在哪)、"
-                   f"审计链断裂、同一份流量在两个节点各计一次\n"
-                   f"　处置:"
-                   f"{'已立即封号,账号停用且四台节点准入一并移除,需人工恢复' if v.get('disable') else '未处置'}")
-            e = _ev("network_violation", v["uuid"], v["name"], msg, [v["ip"]],
-                    f"chain:{v['ip']}")
+            # 二次代理是本项目唯一由"位置类"判据触发封号的情形 ——
+            # 登录地点一律只提示,但把服务再转发出去是另一回事。
+            base = (f"账号「{v['name']}」二次代理\n"
+                    f"　来源:{v['ip']} —— 这是我方节点地址,说明该设备先连了一层节点再接入\n"
+                    f"　设备:{ctx}\n"
+                    f"　影响:审计链断裂、同一份流量在两个节点各计一次\n")
+            if v.get("disable") and not never_auto_disable(v["name"]):
+                # 与并发超限共用同一条通知模板:同样是封号,收到的人需要的
+                # 信息完全一样。两处各写一份文案,迟早会有一份漏掉解封步骤。
+                e = ban_event(v["uuid"], v["name"], "二次代理(把本服务再转发出去)",
+                              base.split("\n", 1)[1], [v["ip"]])
+            else:
+                # 无限量组:面板的中心守卫会拒绝这次自动停用,所以这里绝不能
+                # 说"已封号"。说错了,收到的人会去解一个没被封的号。
+                e = _ev("network_violation", v["uuid"], v["name"],
+                        base + "　处置:仅告警未封号(该组由中心守卫豁免自动停用),"
+                               "如需停用请在面板手工操作", [v["ip"]],
+                        f"chain:{v['ip']}")
             e["at"] = at
-            e["dm"] = dm
+            e["dm"] = sorted(set(list(e.get("dm") or []) + dm))
             evs.append(e)
             continue
         if v.get("level") == "warn":
@@ -440,11 +521,11 @@ def network_events(violations, roster=None, online=None):
         else:
             kind = v.get("kind") or "非授权网络"
             if v.get("throttle"):
-                act = ",已限速至 100 KB/s(不断线)"
+                act = f",已限速至 {_RATE_SOFT_TEXT}(不断线)"
             elif v.get("kick"):
                 act = ",已断开该账号连接"
             else:
-                act = ",仅告警未处置"
+                act = ",仅提示不处置(全球网络均允许登录)"
             msg = (f"账号「{v['name']}」{kind}\n"
                    f"　网络:{net}\n"
                    f"　地址:{v['ip']} · {where}\n"
@@ -690,6 +771,16 @@ def _push_event(e):
             channels.append("feishu")
         elif rt.get("channel") == "wecom" and _send_wecom(e, rt.get("webhook"), at):
             channels.append("wecom")
+    # 事件自带的额外群(目前只有封号通知用)。放在路由之外单独投,
+    # 是为了不动 _routes() —— 那里一旦出现显式条目,主群路由就不再被合成,
+    # 其余所有告警会跟着改变投递面。
+    sent_chats = {rt.get("chat_id") for rt in _routes() if rt.get("chat_id")}
+    for cid in (e.get("chat_ids") or []):
+        if cid in sent_chats:
+            continue                          # 已经由路由发过,别在同一个群发两遍
+        if _send_feishu(e, cid, []):
+            channels.append("feishu-group")
+            sent_chats.add(cid)
     for who in (e.get("dm") or []):          # 关键告警同时私发本人,避免被群消息淹没
         if _send_feishu_dm(e, who):
             channels.append("feishu-dm")

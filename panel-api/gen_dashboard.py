@@ -133,7 +133,7 @@ kpis=('<div class="kpis">'
  '<div class="kpi"><div class="v num">%d<span style="font-size:15px;color:var(--dim)"> / %d</span></div><div class="l">节点健康</div><div class="s" style="color:%s">%s</div></div>'
  '<div class="kpi"><div class="v num">%d</div><div class="l">有效订阅</div><div class="s">全部节点已对齐</div></div>'
  '<div class="kpi"><div class="v num">%d</div><div class="l">不限量号</div><div class="s">董事长/总经理/CTO/全栈/架构/管理/AI/服务器</div></div>'
- '<div class="kpi"><div class="v num">%d</div><div class="l">限额号 %s</div><div class="s">超额限速 100KB/s,不停用</div></div></div>')%(
+ '<div class="kpi"><div class="v num">%d</div><div class="l">限额号 %s</div><div class="s">单节点超额降速,合计超顶再降,不停用</div></div></div>')%(
  S['total'],('%d'%S['live'] if S['live'] is not None else '—'),
  ('已启用 %d · %s'%(S['on'],'0 停用' if S['off']==0 else '%d 停用'%S['off'])),
  sum(1 for n in nodes if n[2]=='active'),
@@ -174,7 +174,7 @@ thr_html=''
 if throttled:
     thr_html=('<div class="hi"><div class="ic" style="background:var(--warn-soft)">↓</div>'
               '<div><div class="tt">当前限速 %d 号</div><div class="ds">%s</div></div>'
-              '<span class="pill" style="background:var(--warn-soft);color:var(--warn)">超额限速 100KB/s</span></div>')%(
+              '<span class="pill" style="background:var(--warn-soft);color:var(--warn)">超额降速</span></div>')%(
         len(throttled),e('、'.join('%s(%.1fGB)'%(n,u) for n,u in throttled[:8])))
 stopped_html=''
 if stopped:

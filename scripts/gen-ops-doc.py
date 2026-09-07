@@ -57,11 +57,14 @@ NODES_SSH = {                       # 节点码 → 私钥名(NZL 用的是另�
 STAMP = time.strftime("%Y-%m-%d %H:%M")
 
 GROUP_ORDER = ["董事长专用", "总经理专用", "CTO专用", "全栈专用", "架构专用",
-               "管理专用", "AI专用", "服务器专用", "开发专用", "方案专用", "深化专用",
-               "材料专用", "商务专用", "交付专用", "财务专用", "人力专用", "生产专用",
-               "会议室专用", "访客专用"]
+               "管理专用", "AI专用", "服务器专用", "会议室专用",
+               "开发专用", "方案专用", "深化专用", "材料专用", "商务专用",
+               "交付专用", "财务专用", "人力专用", "生产专用", "外援专用"]
+# 2026-09-07:会议室专用转入不限制组;访客专用改名外援专用。
 UNLIMITED = {"董事长专用", "总经理专用", "CTO专用", "全栈专用", "架构专用",
-             "管理专用", "AI专用", "服务器专用"}
+             "管理专用", "AI专用", "服务器专用", "会议室专用"}
+# 免记录 = 独任岗里的两个岗,其余一律统计。
+NO_RECORD = {"架构专用", "全栈专用"}
 NODE_ORDER = ["USA-LAX-A1", "USA-LAX-A2", "NZL-AKL-A1", "NLD-AMS-A1"]
 
 # 处置分级的生效值取自 config.json 与 alert-settings.json 的合并结果。
@@ -88,11 +91,17 @@ out = {"sub_base": base,
        "nodes": [{k: n.get(k) for k in ("code","label","address","port",
                                         "roster_scope","subscription_scope","provider")}
                  for n in cfg.get("nodes", [])],
-       "quota": cfg.get("node_quota_policies") or [],
+       "quota": cfg.get("quota_policy") or {},
+       "legacy_quota": bool(cfg.get("node_quota_policies")),
+       "no_record": cfg.get("no_traffic_record_groups") or [],
        "netwatch": {k: v for k, v in (alerts.get("network_watch") or {}).items()
                     if k in ("patterns","require","warn_if","action","strikes")},
        "chain": {k: v for k, v in (alerts.get("chain_watch") or {}).items()
                  if k in ("action","strikes","enabled")},
+       "exempt": sorted(over.get("exempt_accounts")
+                        or alerts.get("exempt_accounts") or []),
+       "ban_notify": {"chats": len(((alerts.get("ban_notify") or {}).get("chat_ids")) or []),
+                      "dm": len(((alerts.get("ban_notify") or {}).get("dm")) or [])},
        "users": []}
 for uid, m in roster.items():
     out["users"].append({"name": m.get("name"), "owner": m.get("owner"),
@@ -514,15 +523,15 @@ def sanitize(text, data, nodes):
 def build(data, fleet, no_fleet=False, safe=False):
     nodes = sorted(data["nodes"],
                    key=lambda n: NODE_ORDER.index(n["code"]) if n["code"] in NODE_ORDER else 99)
-    node_cap = {}
-    for pol in (data["quota"] or []):
-        for code in pol.get("nodes") or []:
-            v = float(pol.get("limit_gb") or 0)
-            node_cap[code] = min(node_cap[code], v) if code in node_cap else v
-    metered = [c for c in NODE_ORDER if c in node_cap]
-    # 2026-08-22 起取消账号总量封顶:配额只按节点计,超过该节点额度就在**该节点**
-    # 限速 100KB/s,不封锁节点、不停用账号。切到别的节点仍是全速,直到那台也用满。
-    cap_txt = "、".join(f"{c} {node_cap[c]:g}GB" for c in metered)
+    # 2026-09-07 起配额有两层:单节点 10GB 只是**降速阈值**(超了只在那台降速,
+    # 换节点仍满速);合计 300GB 才是**总额度**,用尽则四台一起降到最低档。
+    # 总额度是常量,加减节点都不变 —— 写成"各节点上限之和"的话,每加一台机器
+    # 所有人的额度就悄悄涨一截,而配置里没有一处写着这件事。
+    q = data.get("quota") or {}
+    node_gb = q.get("node_throttle_gb", 10)
+    total_gb = q.get("total_gb", 300)
+    node_cap = {c: node_gb for c in NODE_ORDER}
+    cap_txt = (f"单节点 {node_gb:g}GB 降速阈值 · 全节点合计 {total_gb:g}GB 总额度")
     nw = data.get("netwatch") or {}
     chain = data.get("chain") or {}
     never = data.get("never_auto_disable") or []
@@ -597,8 +606,7 @@ def build(data, fleet, no_fleet=False, safe=False):
                        f'<span class="note">nginx {esc(f.get("nginx") or "?")}</span>')
             else:
                 ver = '<span class="bad">取不到</span>'
-            cap = (f"职能号每账号 {node_cap[n['code']]:g} GB/月" if n["code"] in node_cap
-                   else '<span class="ok">不计量 · 不限额</span>')
+            cap = f"职能号每账号 {node_gb:g} GB 后降速"
             out.append(f"<tr><td>{addr(n['code'])}</td><td>{esc(n['label'])}</td>"
                        f"<td>{addr(str(n['address']) + ':' + str(n['port']))}</td>"
                        f"<td>{cap}</td><td>{ver}</td><td>{esc(n.get('provider') or '—')}</td></tr>")
@@ -607,12 +615,18 @@ def build(data, fleet, no_fleet=False, safe=False):
     def group_rows():
         out = []
         for g in groups:
-            if g in UNLIMITED:
-                policy = '<span class="ok">全球 · 不限量 · 不限网络 · 四节点</span>'
+            if g in NO_RECORD:
+                policy = ('<span class="ok">独任岗 · 全球 · 不限量 · 不限并发 · '
+                          '<strong>不记录不统计</strong></span>')
+            elif g in UNLIMITED:
+                policy = ('<span class="ok">全球 · 不限量 · 不限并发 · 四节点</span>'
+                          ' · 统计流量 · 非深圳电信仅提示')
             else:
-                policy = (f"四节点;{cap_txt};超额<strong>该节点</strong>限速 100KB/s;"
-                          f"无总量封顶;"
-                          f'<span class="warn">仅电信网络</span>')
+                policy = (f"四节点;单节点 {node_gb:g}GB 后<strong>该节点</strong>"
+                          f"降速 1MB/s;合计 {total_gb:g}GB 用尽则四台降速 10KB/s;"
+                          f"并发 5(超出<span class=\"bad\">封号</span>);"
+                          f"非深圳电信仅提示;"
+                          f'二次代理<span class="bad">封号</span>')
             out.append(f"<tr><td><strong>{esc(g)}</strong></td>"
                        f"<td>{len(by_group[g])}</td><td>{policy}</td></tr>")
         return "".join(out)
@@ -670,12 +684,17 @@ def build(data, fleet, no_fleet=False, safe=False):
 <section id="s-conclusion"><h2>当前生产结论</h2>
 <p>{"".join(f'<span class="pill ok">{esc(n["code"])}</span>' for n in nodes)}</p>
 <p>四个出口 <strong>全部对所有账号开放</strong>(准入与订阅发布均为 all)。
-{len(UNLIMITED)} 个无限制组全球不限量、不限网络;
-{len(groups) - len([g for g in groups if g in UNLIMITED])} 个职能组<strong>按节点计量</strong>:{cap_txt};
-超过某节点的额度,就<strong>只在该节点</strong>限速 100KB/s ——
-不封锁节点、不停用账号,切到别的节点仍是全速,直到那台也用满自己的额度。
-<strong>账号总量封顶已取消</strong>(2026-08-22),配额只有每节点这一层。
-职能组同时限定<strong>仅电信网络</strong>登录。</p>
+{len(UNLIMITED)} 个不限制组与独任岗全球不限量、不限并发;
+{len(groups) - len([g for g in groups if g in UNLIMITED])} 个职能组按两层配额:{cap_txt}。
+单节点超阈值只在<strong>那一台</strong>降到 1MB/s,换节点仍是全速;
+合计用尽总额度才四台一起降到 10KB/s。<strong>降速不断线。</strong></p>
+<p><strong>所有账号允许全球网络登录</strong>(2026-09-07 起)。
+非深圳电信网络<strong>只飞书提示,不做任何处置</strong> ——
+登录地点不再是限速或断线的理由。会封号的只有两件事:
+<span class="bad">二次代理</span>与<span class="bad">并发 IP 超过 5</span>,
+且都只对职能号生效,通知正文自带解封步骤。</p>
+<p><strong>{esc("、".join(sorted(NO_RECORD)))}</strong> 两个独任岗
+<strong>不记录、不统计</strong>任何流量与登录地点;其余各组一律统计。</p>
 <p class="note">文中所有<strong>地址单击即复制</strong>,外部链接单击跳转、旁边的 ⧉ 复制地址。</p>
 </section>
 
@@ -758,17 +777,24 @@ v2rayTun 扫码),不要用微信扫一扫或粘进浏览器验证。每个编号
 
 <section id="s-enforce"><h2>违规处置分级</h2>
 <table><thead><tr><th>行为</th><th>账号类型</th><th>处置</th><th>通报</th></tr></thead><tbody>
-<tr><td>二次代理(把本服务再转发出去)</td><td>限量号</td>
-<td><span class="bad">立即封号</span>,禁止连接任何节点</td><td>飞书私发负责人</td></tr>
-<tr><td>二次代理</td><td>无限量号</td>
-<td><span class="warn">仅告警</span></td><td>飞书私发负责人</td></tr>
-<tr><td>外网登录 / 异地登录 / 非电信网络</td><td>限量号</td>
-<td><span class="warn">限速 100KB/s</span></td><td>飞书私发负责人</td></tr>
-<tr><td>某节点额度用尽</td><td>职能组</td>
-<td><span class="warn">仅该节点限速 100KB/s</span>,其余节点不受影响</td>
+<tr><td>二次代理(把本服务再转发出去)</td><td>职能号</td>
+<td><span class="bad">立即封号</span>,四台准入一并移除</td>
+<td>私发 + AIGC部门组群 + 主群,<strong>正文带解封步骤</strong></td></tr>
+<tr><td>并发 IP 超过 5</td><td>职能号</td>
+<td><span class="bad">封号</span>(不再封 IP;只计 300 秒内活跃的 IP)</td>
+<td>同上</td></tr>
+<tr><td>二次代理</td><td>不限制组 / 独任岗</td>
+<td><span class="warn">仅告警</span>,中央守卫拒绝自动停用</td><td>飞书私发负责人</td></tr>
+<tr><td>单节点用量 ≥ {node_gb:g}GB</td><td>职能号</td>
+<td><span class="warn">仅该节点降速 1MB/s</span>,其余节点不受影响</td>
 <td>面板可见</td></tr>
+<tr><td>全节点合计 ≥ {total_gb:g}GB</td><td>职能号</td>
+<td><span class="warn">四台一起降速 10KB/s</span></td><td>面板可见</td></tr>
 <tr><td>账号到期</td><td>全部</td>
-<td><span class="warn">限速 100KB/s</span></td><td>面板可见</td></tr>
+<td><span class="warn">降速(不停用)</span></td><td>面板可见</td></tr>
+<tr><td>非深圳电信网络登录</td><td><strong>全部</strong></td>
+<td><span class="ok">只提示,不处置</span> —— 所有账号允许全球网络登录</td>
+<td>飞书私发负责人</td></tr>
 </tbody></table>
 <div class="box alert"><p class="note" style="margin:0">
 <strong style="color:var(--red)">无限量号永远不会被自动封号。</strong>
@@ -780,7 +806,15 @@ v2rayTun 扫码),不要用微信扫一扫或粘进浏览器验证。每个编号
 <code>alert-settings.json</code> 的<strong>合并结果</strong>,不是配置原始值 ——
 面板上调过的处置以合并后为准。二次代理处置
 = <code>{esc(chain.get("action") or "disable")}</code>;
-入网判据连续 <code>{esc(str(nw.get("strikes", 3)))}</code> 次触发。</p>
+登录地点处置 = <code>{esc(nw.get("action") or "alert")}</code>
+(<code>alert</code> = 只提示,这是现行口径)。</p>
+<div class="box"><p class="note" style="margin:0">
+<strong>豁免账号</strong>(2026-09-07 起):
+{esc("、".join(data.get("exempt") or []) or "无")} ——
+这几个账号不做任何登录地点 / IP 违规检测与统计,
+名单在 <code>alert-settings.json</code> 的 <code>exempt_accounts</code>。
+免流量记账的分组是 {esc("、".join(data.get("no_record") or []) or "无")},
+两者是两件事:前者免检测,后者免记账。</p></div>
 </section>
 
 <section id="s-subs"><h2>订阅地址与二维码</h2>

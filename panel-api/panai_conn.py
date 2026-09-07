@@ -695,11 +695,29 @@ def collect_once():
         import panai_admin as _A
         online = online_ip_map()
         roster = _load_roster()
-        auto_blocked = _A.enforce_max_ips(online, hist, roster)
+        # 并发超限:enforce_max_ips 只判定,落地在这里。
+        # 处置从"封掉多出来的 IP"改成"封号"(用户 2026-09-07 定)——
+        # 封 IP 治不了共用账号:被封的人换个网络就回来了,账号仍在多处同时用。
+        over_ips = _A.enforce_max_ips(online, hist, roster)
         _A.sync_all()
         try:
             import panai_alert as _AL
-            _AL.tick(online, hist, geo, roster, auto_blocked)
+            for _it in over_ips:
+                if _AL.never_auto_disable(_it["name"]):
+                    continue          # 不限制组永不自动封号(它们 max_ips=0,本不该走到这)
+                if not ban_account(_it["uuid"], roster,
+                                   f"并发超限封号 {len(_it['ips'])}>{_it['max_ips']}",
+                                   _it["ips"]):
+                    continue          # 没封成就不发"已封号"的假通知
+                _AL.dispatch([_AL.ban_event(
+                    _it["uuid"], _it["name"],
+                    f"并发 IP 数 {len(_it['ips'])} 超过上限 {_it['max_ips']}"
+                    f"(只计 {_A.ACTIVE_WINDOW} 秒内活跃的 IP)",
+                    "　来源 IP:" + "、".join(_it["ips"][:8]) + "\n",
+                    _it["ips"])])
+            # auto_block 那条告警对应的是"自动封 IP",该处置已经不存在了,
+            # 传空列表 —— 留着旧变量会发出一条描述已废弃行为的通知。
+            _AL.tick(online, hist, geo, roster, [])
             # 入网网络限制:非授权网络登录 → 告警;命中次数达阈值且配置为 kick → 断开
             try:
                 vio = _AL.network_violations(online, geo, roster)
@@ -721,8 +739,10 @@ def collect_once():
                     for uid, d in (_A.load_account_throttle() or {}).items():
                         for ip in list((online.get(uid) or {}).get("ips") or {}):
                             live_thr.add(ip)
+                            # 档次必须一起传下来。只传 nodes 的话,总量用尽的
+                            # 账号会被按 soft 档下发,10KB/s 的处置静默降级成 1MB/s。
                             _A.set_throttle(ip, True, d.get("reason") or "账号限速",
-                                            d.get("nodes"))
+                                            d.get("nodes"), tier=d.get("tier") or "soft")
                 except Exception:
                     pass
                 try:
@@ -760,19 +780,22 @@ def collect_once():
 
 
 
-def _disable_account(v, roster):
-    """二次代理:停用账号。停用会把 uuid 从四台节点的准入里一并移除,
+def ban_account(uuid, roster, mark, ips=()):
+    """封号:停用账号。停用会把 uuid 从四台节点的准入里一并移除,
     因此"禁止连接任何节点"是停用的自然结果,不需要另外逐节点处理。
 
+    两条来路共用这一个函数 —— 二次代理与并发超限。处置完全相同,
+    分开写两份迟早会漂移出两种行为。
+
     已停用的直接跳过 —— 否则每轮巡检都会打一次接口,并把 comment 越写越长。
+    返回 True 表示这一轮真的把它封掉了(用于决定要不要发通知)。
     """
-    uuid = v.get("uuid")
     meta = (roster or {}).get(uuid) or {}
     if not uuid or not meta.get("enable", True):
-        return
+        return False
     stamp = time.strftime("%Y-%m-%d %H:%M")
     note = (meta.get("comment") or "")
-    note = (note + f" [二次代理封号 {stamp} 来源{v.get('ip')}]").strip()
+    note = (note + f" [{mark} {stamp}]").strip()
     body = json.dumps({"enable": False, "auto": True,
                        "comment": note[:300]}).encode()
     try:
@@ -782,11 +805,19 @@ def _disable_account(v, roster):
                      "Hiddify-API-Key": CFG.get("admin_key", "")})
         urllib.request.urlopen(req, timeout=180).read()
     except urllib.error.HTTPError as e:
-        # 400 = 被"无限量号永不自动封号"守卫挡下,属预期,不是故障
-        if e.code != 400:
-            pass
+        # 400 = 被"无限量号永不自动封号"守卫挡下,属预期,不是故障。
+        # 关键是**回报没封成**,否则调用方会发一条"已封号"的假通知。
+        return False
     except Exception:
-        pass
+        return False
+    meta["enable"] = False           # 本轮内存副本同步,避免同一轮里重复处置
+    return True
+
+
+def _disable_account(v, roster):
+    """兼容旧调用点:二次代理封号。"""
+    return ban_account(v.get("uuid"), roster,
+                       f"二次代理封号 来源{v.get('ip')}", [v.get("ip")])
 
 
 # ---- 实时在线 IP(statsonlineiplist,每节点)----

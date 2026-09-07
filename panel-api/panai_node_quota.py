@@ -20,9 +20,17 @@
 客户端看到的是节点消失、连接失败 —— 对使用者而言与故障无从区分,而且订阅要重下。
 限速留着连接,人还能干活,只是慢;超额本来也不是要把人赶走。
 
-粒度是**每账号 × 每节点**:在 A1 用满 10GB 就只在 A1 限速,切到 AMS 仍是全速,
-直到 AMS 也用满它自己的额度。account-throttle 的 nodes 字段正好表达这件事,
-sync_all 会把它映射成该节点上的 IP 限速规则。
+配额两层(2026-09-07 起):
+
+  单节点阈值 node_throttle_gb=10GB —— 某台用满就**只在那台**限速到 RATE_SOFT,
+  切到别的节点仍是全速,直到那台也用满自己的额度。account-throttle 的 nodes
+  字段正好表达这件事,sync_all 会把它映射成该节点上的 IP 限速规则。
+
+  总额度 total_gb=300GB —— 全节点合计用满,四台一并限速到 RATE_HARD。
+  这一层压过单节点层:额度都用光了,再谈"哪台超了"没有意义。
+
+总额度是**常量**,不随节点增减变化。写成"各节点上限之和"的话,每加一台机器
+所有人的总额度就悄悄涨一截,而配置里没有任何一处写着这件事。
 
 跨自然月归零并自动解除限速。管理员白名单 nodes 不受本模块改动。
 历史遗留的 nodes_blocked 会被一并清空 —— 旧规则封掉的节点不会自己回来。
@@ -107,7 +115,9 @@ def node_stats(cfg, node):
     return agg
 
 
-NO_REC_DEFAULT = ["CTO专用", "全栈专用", "架构专用", "AI专用", "管理专用"]
+# 免记录分组。2026-09-07 由五组收缩为两组:目标编制表里只有"独任岗·免记录"
+# (架构 / 全栈)标注不统计,其余各组一律统计。CTO / AI / 管理三组从此开始记账。
+NO_REC_DEFAULT = ["架构专用", "全栈专用"]
 
 
 def no_record_uuids(cfg, roster):
@@ -163,26 +173,33 @@ def collect(cfg, skip=()):
     return store
 
 
-def match_policy(name, policies):
-    for pol in policies:
-        if any(name.startswith(p) for p in (pol.get("patterns") or [])):
-            return pol
-    return None
+def quota_policy(cfg):
+    """取配额策略。只认新键 quota_policy;旧键 node_quota_policies 一律拒绝。
 
-
-def node_limits(name, policies):
-    """账号名 -> {节点码: 上限字节}。合并全部命中的策略,而不是只取第一条。
-
-    同一节点被多条策略覆盖时取最小值:限制取严不取松。
+    为什么不做兼容:两套配额键并存就是双事实源 —— 读哪一份得出的结论不同,
+    而两份都"看起来是配置"。本项目已经在"配置层 vs 覆盖层"上栽过一次,
+    这里宁可硬失败,也不要一个静默按旧规则跑的系统。
     """
-    out = {}
-    for pol in policies:
-        if not any(name.startswith(p) for p in (pol.get("patterns") or [])):
-            continue
-        limit = float(pol.get("limit_gb", 10)) * GB
-        for code in pol.get("nodes") or []:
-            out[code] = min(out[code], limit) if code in out else limit
-    return out
+    if cfg.get("node_quota_policies"):
+        raise SystemExit(
+            "config.json 里仍有已废弃的 node_quota_policies —— 与 quota_policy "
+            "并存会形成双事实源。请删除旧键后再运行。")
+    return cfg.get("quota_policy") or {}
+
+
+def covered(name, pol):
+    return any(name.startswith(p) for p in (pol.get("patterns") or []))
+
+
+def thresholds(pol):
+    """(单节点降速阈值字节, 总量封顶字节)。
+
+    总量是**常量**,不由节点数推导 —— 加节点、减节点,合计额度恒为 total_gb。
+    旧模型把总量写成"各节点上限相加",于是每加一台机器,所有人的总额度就
+    悄悄涨一截,而配置里没有任何一处写着这件事。
+    """
+    return (float(pol.get("node_throttle_gb", 10)) * GB,
+            float(pol.get("total_gb", 300)) * GB)
 
 
 def _adm():
@@ -195,36 +212,50 @@ def _adm():
 
 
 def plan(cfg, roster, store, cur_thr):
-    """算出每个账号在哪些节点上已超额,并与当前限速名单比对得出待改动项。
+    """算出每个账号该落哪一档限速,并与当前名单比对得出待改动项。
 
-    cur_thr: {uuid: [已限速的节点码...]},来自 account-throttle.json。
-    只有集合真的变了才动手 —— 每轮重复下发同一份名单会把 nftables 规则
+    两档:
+      soft —— 某节点用量 ≥ node_throttle_gb,只在那台限速(换节点仍满速);
+      hard —— 全节点合计 ≥ total_gb,四台一起限速,且**压过** soft。
+    合计超顶之后再谈"哪台超了"没有意义 —— 额度已经用光,换哪台都一样。
+
+    cur_thr: {uuid: {"nodes": [...], "tier": "soft"|"hard"}},来自 account-throttle.json。
+    只有名单或档次真的变了才动手 —— 每轮重复下发同一份会把 nftables 规则
     反复重建,也会让日志里全是没有信息量的"变更"。
     """
-    policies = cfg.get("node_quota_policies") or []
+    pol = quota_policy(cfg)
+    node_cap, total_cap = thresholds(pol)
+    codes = [n.get("code") for n in (cfg.get("nodes") or []) if n.get("code")]
     out = []
     for uuid, meta in roster.items():
         name = meta.get("name") or ""
-        limits = node_limits(name, policies)
-        if not limits:
+        if not covered(name, pol):
             continue
-        over = set()
-        for code, limit in limits.items():
-            used = ((store.get("nodes") or {}).get(code) or {}).get(uuid, {}).get("used", 0)
-            if used >= limit:
-                over.add(code)
-        have = {str(c).upper() for c in (cur_thr.get(uuid) or [])}
+        usage = {c: ((store.get("nodes") or {}).get(c) or {}).get(uuid, {}).get("used", 0)
+                 for c in codes}
+        total = sum(usage.values())
+        if total >= total_cap:
+            want_nodes, want_tier = sorted(codes), "hard"
+        else:
+            want_nodes = sorted(c for c, u in usage.items() if u >= node_cap)
+            want_tier = "soft"
+        cur = cur_thr.get(uuid) or {}
+        have_nodes = sorted({str(c).upper() for c in (cur.get("nodes") or [])})
+        have_tier = cur.get("tier") or "soft"
+        if not want_nodes:
+            want_tier = "soft"          # 没有要限的节点时档次无意义,归一以免假变更
         # 旧规则封掉的节点必须一并解开:新逻辑不再写 nodes_blocked,
         # 没有这一步,历史被封的节点会永远回不来。
         stale_block = sorted({str(c).upper() for c in (meta.get("nodes_blocked") or [])})
-        if over != have or stale_block:
+        if want_nodes != have_nodes or (want_nodes and want_tier != have_tier) or stale_block:
             out.append({"uuid": uuid, "name": name,
-                        "over": sorted(over), "was": sorted(have),
+                        "over": want_nodes, "tier": want_tier,
+                        "was": have_nodes, "was_tier": have_tier,
                         "unblock": stale_block,
-                        "limits": {c: round(v / GB, 2) for c, v in limits.items()},
-                        "usage": {c: round(((store.get("nodes") or {}).get(c) or {})
-                                           .get(uuid, {}).get("used", 0) / GB, 2)
-                                  for c in limits}})
+                        "total_gb": round(total / GB, 2),
+                        "caps": {"node": round(node_cap / GB, 2),
+                                 "total": round(total_cap / GB, 2)},
+                        "usage": {c: round(u / GB, 2) for c, u in usage.items()}})
     return out
 
 
@@ -232,15 +263,21 @@ def apply(changes, key):
     """落地:超额节点上限速;历史 nodes_blocked 经面板 API 清空(会重下发订阅)。"""
     adm = _adm()
     done = 0
+    soft_txt = adm.RATE_SOFT.replace("mbytes/second", "MB/s").replace("kbytes/second", "KB/s")
+    hard_txt = adm.RATE_HARD.replace("mbytes/second", "MB/s").replace("kbytes/second", "KB/s")
     for ch in changes:
         try:
             if ch["over"]:
-                cap = "、".join(f"{c} {ch['limits'].get(c, '?')}GB" for c in ch["over"])
-                adm.set_account_throttle(
-                    ch["uuid"], True,
-                    f"节点额度用尽({cap}),已在该节点限速至 100KB/s",
-                    nodes=ch["over"])
-                log(f"  限速 {ch['name']}: {ch['was'] or '无'} → {ch['over']}  用量 {ch['usage']}")
+                if ch["tier"] == "hard":
+                    reason = (f"全节点合计用量 {ch['total_gb']}GB 已达总额度 "
+                              f"{ch['caps']['total']}GB,四台一并限速至 {hard_txt}")
+                else:
+                    reason = (f"单节点额度用尽({'、'.join(ch['over'])} 各超 "
+                              f"{ch['caps']['node']}GB),已在该节点限速至 {soft_txt}")
+                adm.set_account_throttle(ch["uuid"], True, reason,
+                                         nodes=ch["over"], tier=ch["tier"])
+                log(f"  限速[{ch['tier']}] {ch['name']}: {ch['was'] or '无'} → {ch['over']}"
+                    f"  合计 {ch['total_gb']}GB  分布 {ch['usage']}")
             else:
                 # 注意:nodes=[] 在 set_account_throttle 里表示"所有节点",
                 # 所以"没有需要限速的节点"必须走关闭分支,不能传空列表。
@@ -272,14 +309,15 @@ def main():
     roster = load_json("/etc/panai-panel/roster.json", {})
     store = collect(cfg, no_record_uuids(cfg, roster))
     try:
-        cur = {u: (d.get("nodes") or []) for u, d in (_adm().load_account_throttle() or {}).items()}
+        cur = {u: {"nodes": d.get("nodes") or [], "tier": d.get("tier") or "soft"}
+               for u, d in (_adm().load_account_throttle() or {}).items()}
     except Exception:
         cur = {}
     changes = plan(cfg, roster, store, cur)
     if not changes:
-        log("每节点配额:无需变更")
+        log("配额:无需变更")
         return 0
-    log(f"每节点配额:{len(changes)} 个账号需要调整")
+    log(f"配额:{len(changes)} 个账号需要调整")
     apply(changes, cfg.get("admin_key", ""))
     return 0
 

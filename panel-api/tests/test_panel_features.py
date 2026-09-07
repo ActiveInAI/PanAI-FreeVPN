@@ -16,6 +16,7 @@ sys.path.insert(0, str(PANEL_API))
 import panai_admin  # noqa: E402
 import panai_alert  # noqa: E402
 import panai_conn  # noqa: E402
+import panai_node_quota  # noqa: E402
 
 
 def load_panel_api():
@@ -377,3 +378,250 @@ class StaticSafetyTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ThrottleTierTests(unittest.TestCase):
+    """双档限速。这一族测试全部由 2026-09-07 的一次负向测试逼出来:
+    flush chain 会留下 meter,第二次重建必然报 "meter overlaps an existing set",
+    错误被吞掉后链里只剩一半规则 —— 下载方向静默不限速。
+    """
+
+    def test_template_carries_both_rates_and_no_legacy_rate(self):
+        s = panai_admin._SETUP
+        self.assertIn("1 mbytes/second", s)
+        self.assertIn("10 kbytes/second", s)
+        self.assertNotIn("100 kbytes/second", s.replace("# ", ""),
+                         "旧速率不该出现在会被执行的语句里")
+        for name in ("throttle4", "throttle6", "slow4", "slow6"):
+            self.assertIn(name, s, f"缺集合 {name}")
+
+    def test_rebuild_deletes_chain_instead_of_flushing(self):
+        """flush 留下 meter → 再建必失败。必须 delete chain。"""
+        s = panai_admin._SETUP
+        self.assertNotIn("flush chain", s,
+                         "flush chain 会留下 meter,第二次重建会报 overlaps")
+        self.assertIn("delete chain", s)
+
+    def test_rebuild_is_content_guarded_not_existence_guarded(self):
+        """判据必须看速率本身。只看"链在不在"的话,速率改了也永远不会被纠正。"""
+        s = panai_admin._SETUP
+        self.assertIn("meter thr_.*over 1 mbytes/second", s)
+        self.assertIn("meter slw_.*over 10 kbytes/second", s)
+
+    def test_legacy_rules_in_other_chains_are_purged(self):
+        """历史上限速规则手工加在 block_in / acct_out,不删掉就会盖过新规则。"""
+        s = panai_admin._SETUP
+        self.assertIn("block_in acct_in acct_out", s)
+        self.assertIn("delete rule", s)
+
+    def test_firewall_pass_sends_both_tier_sets(self):
+        cmds = []
+        old = panai_admin.CFG
+        self.addCleanup(setattr, panai_admin, "CFG", old)
+        with tempfile.TemporaryDirectory() as tmp:
+            panai_admin.CFG = {"roster": str(Path(tmp) / "roster.json")}
+            with mock.patch.object(panai_admin, "_run",
+                                   side_effect=lambda n, c, timeout=15:
+                                   cmds.append(c) or (0, "")):
+                panai_admin.firewall_pass({"local": True}, [], [],
+                                          thr4=["192.0.2.1"], slow4=["192.0.2.2"])
+        rules = cmds[0]
+        self.assertIn("nft add element inet panai_gate throttle4 { 192.0.2.1 }", rules)
+        self.assertIn("nft add element inet panai_gate slow4 { 192.0.2.2 }", rules)
+        self.assertIn("nft flush set inet panai_gate slow4", rules)
+
+    def test_tier_round_trips_through_throttle_store(self):
+        old = panai_admin.CFG
+        self.addCleanup(setattr, panai_admin, "CFG", old)
+        with tempfile.TemporaryDirectory() as tmp:
+            panai_admin.CFG = {"roster": str(Path(tmp) / "roster.json")}
+            panai_admin.set_throttle("192.0.2.9", True, "总量用尽",
+                                     nodes=["A"], tier="hard")
+            self.assertEqual(panai_admin.load_throttle()["192.0.2.9"]["tier"], "hard")
+            # 档次变化必须被认成"有变更",否则处置会停在旧档上
+            self.assertTrue(panai_admin.set_throttle("192.0.2.9", True, "降级",
+                                                     nodes=["A"], tier="soft"))
+            self.assertFalse(panai_admin.set_throttle("192.0.2.9", True, "降级",
+                                                      nodes=["A"], tier="soft"))
+
+    def test_missing_tier_defaults_to_soft_not_hard(self):
+        """升级不该把既有处置悄悄加重:没有 tier 字段的历史记录一律当 soft。"""
+        old = panai_admin.CFG
+        self.addCleanup(setattr, panai_admin, "CFG", old)
+        with tempfile.TemporaryDirectory() as tmp:
+            panai_admin.CFG = {"roster": str(Path(tmp) / "roster.json")}
+            panai_admin._save("ip-throttle.json",
+                              {"192.0.2.8": {"nodes": [], "reason": "旧记录"}})
+            self.assertEqual(
+                (panai_admin.load_throttle()["192.0.2.8"].get("tier") or "soft"), "soft")
+
+
+class MaxIpsBanTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.old = panai_admin.CFG
+        self.addCleanup(setattr, panai_admin, "CFG", self.old)
+        panai_admin.CFG = {"roster": str(Path(self.tmp.name) / "roster.json")}
+
+    def _online(self, ips, age=0):
+        now = int(__import__("time").time())
+        return {"ips": {ip: {"last": now - age} for ip in ips}}
+
+    def test_returns_candidates_and_writes_no_blocklist(self):
+        """处置改成封号后,这个函数只判定。它若还写黑名单,就是既封号又封 IP。"""
+        uid = "00000000-0000-4000-8000-000000000001"
+        roster = {uid: {"name": "开发专用-007", "max_ips": 5, "enable": True}}
+        online = {uid: self._online([f"198.51.100.{i}" for i in range(7)])}
+        out = panai_admin.enforce_max_ips(online, {}, roster)
+        self.assertEqual(len(out), 1)
+        self.assertEqual(out[0]["name"], "开发专用-007")
+        self.assertEqual(len(out[0]["ips"]), 7)
+        self.assertEqual(out[0]["max_ips"], 5)
+        self.assertEqual(panai_admin.load_blocklist(), {},
+                         "并发超限不该再写 IP 黑名单")
+
+    def test_stale_ips_beyond_active_window_do_not_count(self):
+        """宽带重拨会在 online 里留下旧 IP。不过滤就会把刚接入的人误判成超限 ——
+        2026-09-07 真的误封过一次。"""
+        uid = "00000000-0000-4000-8000-000000000001"
+        roster = {uid: {"name": "开发专用-007", "max_ips": 2, "enable": True}}
+        online = {uid: {"ips": {}}}
+        online[uid]["ips"].update(self._online(["198.51.100.1", "198.51.100.2"])["ips"])
+        online[uid]["ips"].update(
+            self._online(["198.51.100.3", "198.51.100.4"],
+                         age=panai_admin.ACTIVE_WINDOW + 60)["ips"])
+        self.assertEqual(panai_admin.enforce_max_ips(online, {}, roster), [],
+                         "超窗口的陈旧 IP 不该计入并发")
+
+    def test_already_disabled_account_is_not_re_banned(self):
+        """已封的号每轮再封一次,会把 comment 越写越长、通知反复轰炸。"""
+        uid = "00000000-0000-4000-8000-000000000001"
+        roster = {uid: {"name": "开发专用-007", "max_ips": 1, "enable": False}}
+        online = {uid: self._online(["198.51.100.1", "198.51.100.2"])}
+        self.assertEqual(panai_admin.enforce_max_ips(online, {}, roster), [])
+
+    def test_unlimited_group_is_never_auto_banned(self):
+        old = panai_alert.CFG
+        self.addCleanup(setattr, panai_alert, "CFG", old)
+        panai_alert.CFG = {"roster": str(Path(self.tmp.name) / "roster.json"),
+                           "never_auto_disable_groups": ["服务器专用", "管理专用"]}
+        self.assertTrue(panai_alert.never_auto_disable("服务器专用-002"))
+        self.assertFalse(panai_alert.never_auto_disable("开发专用-007"))
+
+    def test_ban_message_carries_unban_steps_and_no_credential(self):
+        old = panai_alert.CFG
+        self.addCleanup(setattr, panai_alert, "CFG", old)
+        panai_alert.CFG = {"roster": str(Path(self.tmp.name) / "roster.json"),
+                           "alerts": {"ban_notify": {"chat_ids": ["oc_x"],
+                                                     "dm": ["ou_y"]}}}
+        uid = "00000000-0000-4000-8000-000000000001"
+        e = panai_alert.ban_event(uid, "开发专用-007", "并发超限", "　来源 IP:1.2.3.4\n",
+                                  ["1.2.3.4"])
+        self.assertEqual(e["type"], "account_ban")
+        self.assertEqual(panai_alert._severity("account_ban"), "high")
+        self.assertEqual(e["chat_ids"], ["oc_x"])
+        self.assertEqual(e["dm"], ["ou_y"])
+        self.assertIn("启用账号", e["msg"])
+        self.assertIn(uid, e["msg"], "解封命令要带上具体 uuid,否则还得去查")
+        self.assertIn("selftest.py --only D", e["msg"])
+        # 凭据绝不能进正文:飞书消息会被转发
+        self.assertNotIn("Hiddify-API-Key: ", e["msg"].replace('Hiddify-API-Key: $KEY', ''))
+
+
+class NetworkPolicyTests(unittest.TestCase):
+    """所有账号允许全球网络登录,非深圳电信只提示不处置(用户 2026-09-07 定)。"""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.old = panai_alert.CFG
+        self.addCleanup(setattr, panai_alert, "CFG", self.old)
+        panai_alert.CFG = {
+            "roster": str(Path(self.tmp.name) / "roster.json"),
+            "alerts": {"network_watch": {
+                "patterns": ["开发专用-"],
+                "require": {"cc": "CN", "region": "Guangdong",
+                            "isp_keywords": ["chinanet"]},
+            }},
+        }
+
+    def _violations(self):
+        uid = "00000000-0000-4000-8000-000000000001"
+        online = {uid: {"ips": {"203.0.113.5": {}}}}
+        geo = {"203.0.113.5": {"cc": "US", "country": "United States",
+                               "isp": "Some Cloud", "as": "AS64500"}}
+        roster = {uid: {"name": "开发专用-007"}}
+        return panai_alert.network_violations(online, geo, roster)
+
+    def test_foreign_login_alerts_but_never_throttles_or_kicks(self):
+        vio = self._violations()
+        self.assertEqual(len(vio), 1)
+        self.assertFalse(vio[0]["throttle"], "全球登录均允许,不得限速")
+        self.assertFalse(vio[0]["kick"], "全球登录均允许,不得断线")
+        msg = panai_alert.network_events(vio, {}, {})[0]["msg"]
+        self.assertIn("仅提示不处置", msg)
+
+    def test_throttle_requires_explicit_action_switch(self):
+        """想恢复处置必须显式改 action —— 而不是像旧代码那样由 kind 写死决定。"""
+        panai_alert.CFG["alerts"]["network_watch"]["action"] = "throttle"
+        self.assertTrue(self._violations()[0]["throttle"])
+
+
+class QuotaPolicyTests(unittest.TestCase):
+    CFG = {
+        "nodes": [{"code": "N1"}, {"code": "N2"}, {"code": "N3"}],
+        "quota_policy": {"patterns": ["开发专用-"],
+                         "node_throttle_gb": 10, "total_gb": 300},
+    }
+
+    def _store(self, uid, per_node):
+        return {"nodes": {c: {uid: {"used": int(g * 10 ** 9)}}
+                          for c, g in per_node.items()}}
+
+    def _plan(self, per_node, cur=None, cfg=None):
+        uid = "u1"
+        roster = {uid: {"name": "开发专用-002"}}
+        return panai_node_quota.plan(cfg or self.CFG, roster,
+                                     self._store(uid, per_node), cur or {})
+
+    def test_per_node_threshold_throttles_only_that_node(self):
+        out = self._plan({"N1": 12, "N2": 3, "N3": 0})
+        self.assertEqual(out[0]["over"], ["N1"])
+        self.assertEqual(out[0]["tier"], "soft")
+
+    def test_total_cap_throttles_every_node_at_hard_tier(self):
+        out = self._plan({"N1": 150, "N2": 150, "N3": 5})
+        self.assertEqual(out[0]["tier"], "hard")
+        self.assertEqual(out[0]["over"], ["N1", "N2", "N3"],
+                         "总额度用尽后四台一起限速")
+
+    def test_total_cap_is_constant_when_node_count_changes(self):
+        """加减节点不得改变总额度 —— 旧模型把总量写成各节点上限之和,
+        每加一台机器所有人的额度就悄悄涨一截。"""
+        four = dict(self.CFG)
+        four["nodes"] = [{"code": c} for c in ("N1", "N2", "N3", "N4")]
+        usage = {"N1": 100, "N2": 100, "N3": 100, "N4": 0}
+        out = self._plan(usage, cfg=four)
+        self.assertEqual(out[0]["tier"], "hard")
+        self.assertEqual(out[0]["caps"]["total"], 300.0)
+
+    def test_no_change_produces_no_action(self):
+        cur = {"u1": {"nodes": ["N1"], "tier": "soft"}}
+        self.assertEqual(self._plan({"N1": 12, "N2": 0, "N3": 0}, cur), [])
+
+    def test_tier_change_alone_counts_as_change(self):
+        """名单一样但档次变了也必须下发,否则处置会停在旧档上。"""
+        cur = {"u1": {"nodes": ["N1", "N2", "N3"], "tier": "soft"}}
+        out = self._plan({"N1": 150, "N2": 150, "N3": 5}, cur)
+        self.assertEqual(out[0]["tier"], "hard")
+
+    def test_legacy_key_is_rejected_as_double_source_of_truth(self):
+        bad = dict(self.CFG)
+        bad["node_quota_policies"] = [{"patterns": ["开发专用-"], "limit_gb": 10}]
+        with self.assertRaises(SystemExit):
+            panai_node_quota.quota_policy(bad)
+
+    def test_no_record_groups_shrunk_to_the_two_solo_roles(self):
+        self.assertEqual(sorted(panai_node_quota.NO_REC_DEFAULT),
+                         sorted(["架构专用", "全栈专用"]))

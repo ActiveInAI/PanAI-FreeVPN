@@ -104,7 +104,7 @@ for code, current in current_by_node.items():
 # 跳过只少了账目、不影响处置。已有账目一并清除,否则规则只对未来生效。
 _NO_REC = cfg.get("no_traffic_record_groups")
 if _NO_REC is None:
-    _NO_REC = ["CTO专用", "全栈专用", "架构专用", "AI专用", "管理专用"]
+    _NO_REC = ["架构专用", "全栈专用"]   # 2026-09-07 收缩为两组,见 panai_node_quota.NO_REC_DEFAULT
 SKIP = {u for u, m in roster.items()
         if any((m.get("name") or "").startswith(g) for g in (_NO_REC or []))}
 for _u in list(monthly):
@@ -169,7 +169,7 @@ for uid, meta in roster.items():
     if over and not meta.get("quota_throttled") and not is_month_start:
         meta["quota_throttled"] = True
         quota_throttle(uid, meta, True,
-                       "本月用量 %.2fGB 超出 %dGB,已限速至 100KB/s" % (used, limit))
+                       "本月用量 %.2fGB 超出 %dGB,已限速" % (used, limit))
         acted.append("%s 限速(本月%.2fGB>%dGB)" % (meta.get("name"), used, limit))
     elif meta.get("quota_throttled") and not over:
         # 用量被重算或额度上调后不再超额 —— 处置必须跟着撤销,
