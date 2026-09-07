@@ -404,10 +404,23 @@ def main():
             # 这种状态下 `xray api bo` 改的是 balancer,而出口由那条规则决定 ——
             # 判据若不认这件事,就会在每一台"已钉住"的机器上永远红着,
             # 而一条永远红的判据等于没有判据(本项目吃过这个亏)。
+            # 本机 auto 入口可能被钉死在某个节点上:routing 里一条
+            # {inboundTag:[socks-auto,...], outboundTag:<节点>} 排在所有
+            # balancerTag 规则之前,流量根本走不到 balancer。
+            #
+            # 但"钉住"分两种,必须分开判 —— 我 2026-09-07 第一版判据把两种混为一谈,
+            # 结果会给一个真故障开绿灯:
+            #   · 钉的是**存在的**出站 = 有人主动选了节点,合理状态,只是热切换不适用;
+            #   · 钉的是**不存在的**出站 = 故障。当天 10:32 的"诊断与修复"就把
+            #     balancer 规则删掉、换成了指向 proxy-la 的规则,而配置里
+            #     从来没有叫 proxy-la 的出站。自动选路与故障切换双双失效,
+            #     错误还被调用方的 `2>/dev/null || true` 吞掉。
             pinned = None
+            outs = set()
             try:
                 _c = json.loads(pathlib.Path("/etc/xray-client/config.json")
                                 .read_text(encoding="utf-8"))
+                outs = {o.get("tag") for o in _c.get("outbounds") or []}
                 for _r in _c.get("routing", {}).get("rules", []):
                     _tags = _r.get("inboundTag") or []
                     if _r.get("balancerTag"):
@@ -417,10 +430,15 @@ def main():
                         break
             except Exception:
                 pass
-            chk("F", "auto 入口是否被钉住", True,
-                f"已钉住 {pinned}(switch-node 的正常状态,热切换往返不适用)"
-                if pinned else "未钉住,跟随 balancer",
-                warn_only=True)
+            chk("F", "auto 入口指向的出站真实存在", pinned is None or pinned in outs,
+                f"钉住 {pinned},而出站里没有这个 tag(现有:{sorted(x for x in outs if x)}) "
+                f"—— 自动选路与故障切换已失效"
+                if (pinned and pinned not in outs) else
+                (f"已钉住 {pinned}(有人主动选了节点,合理)" if pinned
+                 else "未钉住,跟随 balancer"))
+            if pinned:
+                chk("F", "auto 入口是否跟随 balancer", True,
+                    f"否 —— 被钉在 {pinned},热切换往返不适用", warn_only=True)
             if not a.quick and (ov or sel) and not pinned:
                 cur = ov or sel
                 spare = next(c for c, _, _, _ in NODES if c != cur)

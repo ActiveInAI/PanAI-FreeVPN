@@ -271,6 +271,45 @@ class ArchITokenVPNTray:
             "system_proxy": self.read_gsetting("org.gnome.system.proxy mode"),
         }
     
+    def current_mode(self):
+        """当前模式。读的是 vpn-mode.py 写的那份 state,与它同源。
+
+        注意 STATE 路径是**脚本自己所在目录**下的 mode.json —— 装好的副本在
+        ~/.local/share/panai-freevpn/,仓库副本在 src/。从仓库副本跑 `vpn-mode.py status`
+        会读到一份不存在的 state、回落到默认值,给出与实际相反的答案。
+        2026-09-07 我就这么误判过一次:机器记录的是 tun,探针说的是"系统代理"。
+        """
+        try:
+            return json.loads((APP_DIR / "mode.json").read_text(encoding="utf-8")).get("mode")
+        except Exception:
+            return None
+
+    def _auto_outbound_missing(self):
+        """auto 入口(10808/10809)的路由若指向不存在的出站,返回那个 tag,否则 ""。
+
+        这是 2026-09-07 那次错误修复的判据。当时 `xray-default lax` 把
+        {inboundTag:[socks-auto,http-auto], balancerTag:"auto"} 删掉,换成指向
+        `proxy-la` 的规则,而配置里的出站叫 USA-LAX-A1/A2、NLD-AMS-A1、NZL-AKL-A1。
+        服务照样 active、端口照样监听 —— 只看这两样什么都发现不了,
+        必须核对路由指向的出站是否真的存在。
+        """
+        try:
+            with open("/etc/xray-client/config.json", "r", encoding="utf-8") as f:
+                cfg = json.load(f)
+        except Exception:
+            return ""
+        outs = {o.get("tag") for o in cfg.get("outbounds") or []}
+        for r in cfg.get("routing", {}).get("rules", []) or []:
+            tags = r.get("inboundTag") or []
+            if isinstance(tags, str):
+                tags = [tags]
+            if r.get("balancerTag"):
+                return ""              # 先遇到 balancer 规则 = 走自动选路,正常
+            if "socks-auto" in tags and r.get("outboundTag"):
+                t = r["outboundTag"]
+                return "" if t in outs else str(t)
+        return ""
+
     def check_port(self, port):
         try:
             s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -1051,9 +1090,26 @@ class ArchITokenVPNTray:
             # 原先这里会把 gsettings 系统代理重设为手动,注释写着"浏览器命根子"。
             # 那是 TUN 之前的写法:如今浏览器走 TUN,不读 gsettings,这一步只会
             # 把一个已退役的层悄悄打开,让"我明明关了"变成一个查不明白的现象。
-            # 2) 默认出口回 LA1 + 双重启(免密助手,无需密码框)
-            self.run_cmd("sudo -n /usr/local/bin/panai-freevpn-repair-root", timeout=60)
+            #
+            # 2026-09-07:这里曾经调 panai-freevpn-repair-root,而那个脚本会
+            # `xray-default lax` —— 它把 routing 里那条
+            #   {inboundTag:[socks-auto,http-auto], balancerTag:"auto"}
+            # **删掉**,换成一条指向 `proxy-la` 的规则。而本机配置的出站叫
+            # USA-LAX-A1/A2、NLD-AMS-A1、NZL-AKL-A1,**从来没有 proxy-la**。
+            # 后果:自动选路与故障切换双双失效,流量落到兜底出站;
+            # 错误还被那个脚本里的 `2>/dev/null || true` 吞掉。
+            # 当天 10:32 与 10:40 真的发生了两次(有 config.json.switch-unified-default-*
+            # 备份为证)。所以"修复"不再重置出口节点 ——
+            # 一个会把用户选好的节点悄悄改掉、还可能改成不存在的出站的动作,
+            # 不配叫修复。只做重启这件确定安全的事。
+            self.run_cmd("sudo -n systemctl restart xray-client", timeout=30)
+            _t.sleep(1)
+            self.run_cmd("sudo -n systemctl restart panai-freevpn-xray-tun.service",
+                         timeout=30)
             _t.sleep(3)
+            # 顺带体检:auto 入口指向的出站必须真实存在。这正是上面那个故障的判据 ——
+            # 只看服务活着是看不出来的,服务活得好好的,只是路由指向了虚空。
+            bad_tag = self._auto_outbound_missing()
 
             # —— 修复后复检(全本地)——
             a = (is_active("xray-client"), is_active("panai-freevpn-xray-tun.service"),
@@ -1061,20 +1117,35 @@ class ArchITokenVPNTray:
                  self.check_port(10809), self.check_port(10808), proxy_mode())
 
             mk = lambda x: "✅" if x else "❌"
+            tun_want = self.current_mode() == "tun"
             report = (
                 "【离线排查修复完成】(全程未联网)\n\n"
                 f"xray-client : {mk(b[0])} → {mk(a[0])}\n"
-                f"TUN 服务    : {mk(b[1])} → {mk(a[1])}\n"
-                f"TUN 网卡    : {mk(b[2])} → {mk(a[2])}\n"
+                f"TUN 服务    : {mk(b[1])} → {mk(a[1])}"
+                f"{'' if tun_want else '（当前非 TUN 模式，未启动属正常）'}\n"
+                f"TUN 网卡    : {mk(b[2])} → {mk(a[2])}"
+                f"{'' if tun_want else '（同上）'}\n"
                 f"代理口10809 : {mk(b[3])} → {mk(a[3])}\n"
                 f"代理口10808 : {mk(b[4])} → {mk(a[4])}\n"
-                f"系统代理    : {b[5]} → {a[5]}（已退役，none 属正常）\n\n"
-                "已执行:默认出口→LA1、xray+TUN 双重启。\n"
-                "本次不再改动 gsettings 系统代理 —— TUN 已接管全部流量,\n"
-                "浏览器不读它;重设只会把一个已退役的层悄悄打开。\n"
-                "若仍打不开:先看「诊断与修复 → 详细连接测试」。"
+                f"系统代理    : {b[5]} → {a[5]}（已退役，none 属正常）\n"
+                f"自动出口路由: {'❌ 指向不存在的出站 ' + bad_tag if bad_tag else '✅ 正常'}\n\n"
+                "已执行:xray-client 与 TUN 服务重启。\n"
+                "**不改动你选定的出口节点** —— 换节点请用「切换节点」菜单。\n"
+                "本次不改 gsettings 系统代理 —— TUN 已接管全部流量,浏览器不读它。\n"
+                + (f"\n⚠ 发现故障:自动入口(10808/10809)的路由指向 `{bad_tag}`,\n"
+                   f"   但配置里没有这个出站。自动选路与故障切换已失效。\n"
+                   f"   请用「切换节点」重新选一个节点,或联系管理员。\n"
+                   if bad_tag else "")
+                + "若仍打不开:先看「诊断与修复 → 详细连接测试」。"
             )
-            ok = a[0] and a[1] and a[5] == "manual"
+            # 判据只看**真正要紧且当前模式下应当为真**的项。
+            # 原判据是 `a[0] and a[1] and a[5] == "manual"`,有两处错:
+            #   · 要求系统代理为 manual —— 而同一份报告里写着"已退役,none 属正常",
+            #     于是修复成功时判据必然为假,永远提示"请看详情弹窗"。自相矛盾。
+            #   · 无条件要求 TUN 活着 —— 非 TUN 模式下它本来就不该活。
+            # 反过来,真正会让人用不了的两件事(端口没监听、路由指向虚空)却不在判据里。
+            ok = (a[0] and a[3] and a[4] and not bad_tag
+                  and (a[1] and a[2] if tun_want else True))
             self.notify("排查修复完成" + ("，关键项全绿 ✅" if ok else "，请看详情弹窗"))
             GLib.idle_add(self.show_dialog, "Arch-GPT-VPN ·离线排查修复", report)
             self.update_status()
