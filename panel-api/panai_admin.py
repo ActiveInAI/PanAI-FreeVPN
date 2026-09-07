@@ -29,6 +29,8 @@ _SETUP = (
     "table __T__ {\n"
     "  set block4 { type ipv4_addr; }\n"
     "  set block6 { type ipv6_addr; }\n"
+    "  set node4  { type ipv4_addr; }\n"
+    "  set node6  { type ipv6_addr; }\n"
     "  set up4   { type ipv4_addr; flags dynamic; size 65535; counter; }\n"
     "  set up6   { type ipv6_addr; flags dynamic; size 65535; counter; }\n"
     "  set down4 { type ipv4_addr; flags dynamic; size 65535; counter; }\n"
@@ -36,6 +38,10 @@ _SETUP = (
     "  chain block_in { type filter hook input priority -5; policy accept;\n"
     "    tcp dport __P__ ip  saddr @block4 drop\n"
     "    tcp dport __P__ ip6 saddr @block6 drop\n"
+    "  }\n"
+    "  chain node_in { type filter hook input priority -6; policy accept;\n"
+    "    tcp dport __P__ ip  saddr @node4 drop\n"
+    "    tcp dport __P__ ip6 saddr @node6 drop\n"
     "  }\n"
     "  chain acct_in { type filter hook input priority 5; policy accept;\n"
     "    tcp dport __P__ update @up4 { ip saddr }\n"
@@ -69,6 +75,15 @@ _SETUP = (
     "nft add set __T__ throttle4 '{ type ipv4_addr; }' 2>/dev/null\n"
     "nft list set __T__ throttle6 >/dev/null 2>&1 || "
     "nft add set __T__ throttle6 '{ type ipv6_addr; }' 2>/dev/null\n"
+    "nft list set __T__ node4 >/dev/null 2>&1 || "
+    "nft add set __T__ node4 '{ type ipv4_addr; }' 2>/dev/null\n"
+    "nft list set __T__ node6 >/dev/null 2>&1 || "
+    "nft add set __T__ node6 '{ type ipv6_addr; }' 2>/dev/null\n"
+    "nft list chain __T__ node_in >/dev/null 2>&1 || { "
+    "nft add chain __T__ node_in "
+    "'{ type filter hook input priority -6; policy accept; }' 2>/dev/null; "
+    "nft add rule __T__ node_in tcp dport __P__ ip saddr @node4 drop 2>/dev/null; "
+    "nft add rule __T__ node_in tcp dport __P__ ip6 saddr @node6 drop 2>/dev/null; }\n"
     "nft list chain __T__ throttle_in >/dev/null 2>&1 || { "
     "nft add chain __T__ throttle_in "
     "'{ type filter hook input priority -4; policy accept; }' 2>/dev/null; "
@@ -169,8 +184,16 @@ def _save_blocklist(b):
 
 
 # ---------- 单节点:建表 + 同步黑名单 + 读流量(尽量 1 次 ssh) ----------
-def firewall_pass(node, ips4, ips6, thr4=(), thr6=()):
+def firewall_pass(node, ips4, ips6, thr4=(), thr6=(), node4=(), node6=()):
     parts = [_SETUP]
+    # 自有节点不应作为另一节点的上游。先在入口丢弃，避免同一账号
+    # 在节点之间串联、流量重复计量后才由告警层封掉整个账号。
+    parts.append(f"nft flush set {NFT} node4 2>/dev/null")
+    parts.append(f"nft flush set {NFT} node6 2>/dev/null")
+    if node4:
+        parts.append(f"nft add element {NFT} node4 {{ {', '.join(node4)} }} 2>/dev/null")
+    if node6:
+        parts.append(f"nft add element {NFT} node6 {{ {', '.join(node6)} }} 2>/dev/null")
     parts.append(f"nft flush set {NFT} block4 2>/dev/null")
     parts.append(f"nft flush set {NFT} block6 2>/dev/null")
     if ips4:
@@ -275,6 +298,8 @@ def set_account_throttle(uuid, on, reason="", nodes=None):
 def sync_all(immediate=True):
     blocks = load_blocklist()
     v4, v6 = _split(blocks.keys())
+    node4, node6 = _split(str(n.get("address")) for n in _nodes()
+                          if valid_ip(str(n.get("address") or "")))
     thr = load_throttle()
     traf = {}
     per_node = {}
@@ -283,7 +308,7 @@ def sync_all(immediate=True):
         mine = [ip for ip, d in thr.items()
                 if not (d.get("nodes") or []) or code in (d.get("nodes") or [])]
         t4, t6 = _split(mine)
-        t = firewall_pass(n, v4, v6, t4, t6)
+        t = firewall_pass(n, v4, v6, t4, t6, node4, node6)
         per_node[n.get("code") or n.get("address") or "node"] = t
         for ip, b in t.items():
             r = traf.setdefault(ip, {"up": 0, "down": 0})
@@ -352,6 +377,9 @@ def unblock_ip(ip):
 
 
 # ---------- 每账号最大并发 IP:超出自动封(保留最早连接的,封最新的) ----------
+ACTIVE_WINDOW = 300  # 秒:超过这个时间没有活跃的 IP 不计入并发
+
+
 def enforce_max_ips(online, history, roster):
     changed = []
     with _LOCK:
@@ -363,7 +391,13 @@ def enforce_max_ips(online, history, roster):
                 mx = 0
             if mx <= 0:
                 continue
-            ips = [ip for ip in online.get(uuid, {}).get("ips", {}).keys() if ip not in b]
+            # 只计最近 ACTIVE_WINDOW 秒内仍活跃的 IP。出口 IP 变更(如宽带重拨)时
+            # 旧 IP 的会话会残留在 online 里,不过滤就会把刚接入的新 IP 误判为超限。
+            _now = int(time.time())
+            _cur = online.get(uuid, {}).get("ips", {}) or {}
+            ips = [ip for ip, d in _cur.items()
+                   if ip not in b
+                   and _now - int((d or {}).get("last") or 0) <= ACTIVE_WINDOW]
             if len(ips) <= mx:
                 continue
             h = (history.get(uuid, {}) or {}).get("ips", {})

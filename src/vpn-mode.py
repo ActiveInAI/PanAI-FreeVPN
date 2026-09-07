@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import argparse
+import ipaddress
 import json
 import os
 import shutil
@@ -28,13 +29,40 @@ PORTS = {
     "api": 51873,
 }
 TUN_NAME = "panai-freevpn"
-VPS_IPS = ["93.179.112.188", "185.239.69.219", "104.194.83.102"]
+# 内置节点加上 nodes.json 注册节点共同构成绝不进入 TUN 的端点集合。
+# 端点被 TUN 回送到 Xray 后，会经当前节点再去连接另一个节点，形成二次代理。
+BUILTIN_VPS_IPS = ("93.179.112.188", "185.239.69.219", "104.194.83.102")
+NODE_REGISTRY_PATH = APP_DIR / "nodes.json"
 VALID_MODES = ("privacy", "proxy", "tun")
 MODE_LABELS = {
     "privacy": "全局代理（TUN 接管，公网全走 Xray）",
     "proxy": "系统代理（高级兜底，仅命令行）",
     "tun": "国内直连（TUN 接管，国内直连 / 国外代理）",
 }
+
+
+def node_endpoint_ips():
+    """读取所有已知节点 IP，注册新节点后无需再手工改路由豁免。"""
+    values = set(BUILTIN_VPS_IPS)
+    try:
+        registry = json.loads(NODE_REGISTRY_PATH.read_text(encoding="utf-8"))
+    except Exception:
+        registry = {}
+    registry_nodes = registry.get("nodes") if isinstance(registry, dict) else {}
+    for node in (registry_nodes or {}).values():
+        if isinstance(node, dict):
+            values.add(str(node.get("ip") or node.get("address") or ""))
+    out = set()
+    for value in values:
+        try:
+            out.add(str(ipaddress.ip_address(value)))
+        except (TypeError, ValueError):
+            continue
+    return sorted(out)
+
+
+def _ip_cidr(ip):
+    return f"{ip}/{'128' if ':' in ip else '32'}"
 
 
 def run(cmd, timeout=30, check=False, env=None):
@@ -208,6 +236,7 @@ def base_dns(mode):
 
 
 def build_config(mode):
+    node_cidrs = [_ip_cidr(ip) for ip in node_endpoint_ips()]
     route_exclude = [
         "10.0.0.0/8",
         "100.64.0.0/10",
@@ -217,7 +246,7 @@ def build_config(mode):
         "192.168.0.0/16",
         "224.0.0.0/4",
         "240.0.0.0/4",
-        *[f"{ip}/32" for ip in VPS_IPS],
+        *node_cidrs,
     ]
     tun_inbound = {
         "type": "tun",
@@ -242,7 +271,7 @@ def build_config(mode):
 
     route_rules = [
         {"port": 53, "action": "hijack-dns"},
-        {"ip_cidr": [f"{ip}/32" for ip in VPS_IPS], "action": "route", "outbound": "direct"},
+        {"ip_cidr": node_cidrs, "action": "route", "outbound": "direct"},
         {"action": "sniff", "sniffer": ["tls", "http"], "timeout": "300ms"},
         {"ip_is_private": True, "action": "route", "outbound": "direct"},
         {"port": 4369, "action": "route", "outbound": "block"},

@@ -30,6 +30,18 @@ def load_panel_api():
 panel_api = load_panel_api()
 
 
+def load_vpn_mode():
+    spec = importlib.util.spec_from_file_location(
+        "vpn_mode_under_test", ROOT / "src" / "vpn-mode.py")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+vpn_mode = load_vpn_mode()
+
+
 def node(code, address):
     return {
         "code": code,
@@ -118,6 +130,10 @@ class PanelApiTests(unittest.TestCase):
         # 写成前缀匹配会在改节点码那天静默漏掉一个出口。
         self.assertEqual(sorted(cfg["observatory"]["subjectSelector"]), sorted(codes))
         self.assertEqual(sorted(bal["selector"]), sorted(codes))
+        node_ips = sorted(n["address"] for n in ordered)
+        self.assertIn({"type": "field", "ip": node_ips, "outboundTag": "direct"},
+                      cfg["routing"]["rules"],
+                      "节点端点必须直连，不能被当前节点再次代理")
 
     def test_write_and_rotate_subscription_manage_both_formats(self):
         """换发必须两种格式一起管:漏掉 .json 会留下一个仍然可用的旧凭据。"""
@@ -194,6 +210,67 @@ class ConnectionAuditTests(unittest.TestCase):
         self.assertEqual(b["worst"], "high")
         self.assertEqual(b["violation_count"], 2)
 
+    def test_own_node_subscription_pull_is_audited_but_not_treated_as_leak(self):
+        """经自有 VPN 出口更新订阅不能污染画像或触发 sub_leak。"""
+        uid = "00000000-0000-4000-8000-000000000001"
+        own_ip = "198.51.100.20"
+        foreign_ip = "203.0.113.7"
+        panai_conn.CFG["nodes"] = [{"code": "NLD-AMS-A1", "address": own_ip}]
+        binding = {uid: {
+            "first_ts": 1, "countries": {"CN": 1, "US": 1},
+            "apps": {"v2rayN": 1}, "violations": [],
+        }}
+        history, audit = {}, {"events": []}
+        own = (f'{own_ip} - - [29/Aug/2026:10:50:31 +0800] '
+               '"GET /uabcd HTTP/1.1" 200 123 "-" "v2rayN/7.21.3"')
+        foreign = (f'{foreign_ip} - - [29/Aug/2026:10:51:31 +0800] '
+                   '"GET /uabcd HTTP/1.1" 200 123 "-" "v2rayN/7.21.3"')
+        panai_conn._ingest_nginx(
+            own + "\n" + foreign, {"uabcd": {uid}}, history, "NLD-AMS-A1",
+            audit, binding, {own_ip: {"cc": "NL"}, foreign_ip: {"cc": "NL"}})
+
+        self.assertTrue(audit["events"][0]["own_node"])
+        self.assertEqual(audit["events"][0]["violations"], [])
+        self.assertNotIn(own_ip, history.get(uid, {}).get("ips", {}))
+        self.assertIn(foreign_ip, history[uid]["ips"])
+        self.assertEqual(len(binding[uid]["violations"]), 1,
+                         "外部荷兰来源仍须照常触发订阅外泄检测")
+
+    def test_historical_own_node_violation_never_dispatches_sub_leak(self):
+        """升级前留下的自有节点违规也不能在升级后再次告警。"""
+        uid = "00000000-0000-4000-8000-000000000001"
+        own_ip = "198.51.100.20"
+        panai_conn.CFG["nodes"] = [{"code": "NLD-AMS-A1", "address": own_ip}]
+        binding = {uid: {"violations": [{
+            "ts": 100, "ip": own_ip, "cc": "NL", "app": "v2rayN",
+            "reasons": [{"level": "high", "text": "异地拉取:NL"}],
+        }]}}
+        audit = {"events": []}
+
+        with mock.patch.object(panai_alert, "dispatch") as dispatch:
+            self.assertEqual(panai_conn._alert_sub_violations(binding, audit), 0)
+        dispatch.assert_not_called()
+        self.assertEqual(panai_conn._load("sub-audit.json", {})["last_alert_scan"], 100)
+
+    def test_external_sub_leak_cursor_persists_across_reload(self):
+        """真实外部违规只派发一次，重载审计状态后也不应重新扫描。"""
+        uid = "00000000-0000-4000-8000-000000000001"
+        foreign_ip = "203.0.113.7"
+        binding = {uid: {"violations": [{
+            "ts": 100, "ip": foreign_ip, "cc": "NL", "app": "v2rayN",
+            "reasons": [{"level": "high", "text": "异地拉取:NL"}],
+        }]}}
+        audit = {"events": []}
+
+        with mock.patch.object(panai_alert, "dispatch", return_value=1) as dispatch:
+            self.assertEqual(panai_conn._alert_sub_violations(binding, audit), 1)
+        self.assertEqual(dispatch.call_args.args[0][0]["ips"], [foreign_ip])
+        reloaded = panai_conn._load("sub-audit.json", {})
+        self.assertEqual(reloaded["last_alert_scan"], 100)
+        with mock.patch.object(panai_alert, "dispatch") as dispatch:
+            self.assertEqual(panai_conn._alert_sub_violations(binding, reloaded), 0)
+        dispatch.assert_not_called()
+
 
 class AdminAndAlertTests(unittest.TestCase):
     def setUp(self):
@@ -222,6 +299,20 @@ class AdminAndAlertTests(unittest.TestCase):
         self.assertIn("rmu", joined, "应先移除以断开连接")
         self.assertIn("adu", joined, "必须立刻加回 —— 只删不加等于封号")
         self.assertLess(joined.index("rmu"), joined.index("adu"), "顺序必须是先删后加")
+
+    def test_firewall_blocks_connections_from_our_other_nodes(self):
+        """节点入口先丢弃节点来源，不能等到识别到账号后才封整个账号。"""
+        cmds = []
+        old = panai_admin.CFG
+        self.addCleanup(setattr, panai_admin, "CFG", old)
+        panai_admin.CFG = {"roster": str(Path(self.tmp.name) / "roster.json")}
+        with mock.patch.object(panai_admin, "_run",
+                               side_effect=lambda n, c, timeout=15: cmds.append(c) or (0, "")):
+            panai_admin.firewall_pass({"local": True}, [], [],
+                                      node4=["192.0.2.10", "192.0.2.11"])
+        rules = cmds[0]
+        self.assertIn("tcp dport 443 ip saddr @node4 drop", rules)
+        self.assertIn("nft add element inet panai_gate node4 { 192.0.2.10, 192.0.2.11 }", rules)
 
     def test_overlay_merge_keeps_siblings_in_nested_alert_config(self):
         """覆盖层按嵌套合并,不能整体替换。
@@ -258,6 +349,22 @@ class AdminAndAlertTests(unittest.TestCase):
         self.assertFalse(cfg["types"]["new_ip"])
         self.assertTrue(cfg["types"]["network_violation"], "其余类型应保持默认开启")
         self.assertEqual(cfg["severity"]["network_violation"], "high")
+
+
+class ClientRoutingTests(unittest.TestCase):
+    def test_tun_bypasses_registered_node_endpoints(self):
+        """新节点登记后必须自动进入 TUN 直连豁免，防止二次代理。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "nodes.json"
+            path.write_text(json.dumps({"nodes": {
+                "NZL-AKL-A1": {"ip": "203.0.113.14"},
+                "INVALID-A1": {"ip": "not-an-ip"},
+            }}), encoding="utf-8")
+            with mock.patch.object(vpn_mode, "NODE_REGISTRY_PATH", path):
+                cfg = vpn_mode.build_config("tun")
+        expected = "203.0.113.14/32"
+        self.assertIn(expected, cfg["inbounds"][0]["route_exclude_address"])
+        self.assertIn(expected, cfg["route"]["rules"][1]["ip_cidr"])
 
 
 class StaticSafetyTests(unittest.TestCase):

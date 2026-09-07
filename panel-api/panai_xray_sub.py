@@ -21,6 +21,7 @@ outbound 根本没有 encryption 字段,mihomo 虽支持但不在本项目路线
     observatory 探测需解析域名 → 若 DNS 请求也走 balancer,则 balancer 等 observatory、
     observatory 等 DNS,形成死锁。故把 DNS 服务器 IP 放在路由规则最前面直连。
 """
+import ipaddress
 import json
 
 PROBE_URL = "https://www.gstatic.com/generate_204"
@@ -60,11 +61,40 @@ def outbound_for(uid: str, node: dict) -> dict:
     }
 
 
+def _node_ips(nodes: list) -> list[str]:
+    """返回可用于 Xray IP 路由规则的节点端点，忽略域名与无效值。"""
+    out = set()
+    for node in nodes:
+        try:
+            out.add(str(ipaddress.ip_address(node.get("address", ""))))
+        except ValueError:
+            continue
+    return sorted(out)
+
+
 def xray_config_for(uid: str, name: str, ordered_nodes: list) -> str:
     nodes = [n for n in ordered_nodes if n.get("encryption")]
     if not nodes:
         return ""
     tags = [n["code"] for n in nodes]
+    node_ips = _node_ips(nodes)
+    route_rules = [
+        # ① 死锁规避:DNS 直连,绝不经过 balancer
+        {"type": "field", "ip": DNS_SERVERS, "outboundTag": "direct"},
+        {"type": "field", "port": 53, "outboundTag": "direct"},
+    ]
+    if node_ips:
+        # 节点端点不能再被已有代理转送到另一节点，否则会形成二次代理。
+        route_rules.append({"type": "field", "ip": node_ips, "outboundTag": "direct"})
+    route_rules.extend([
+        # ② 私有地址直连
+        {"type": "field", "ip": ["geoip:private"], "outboundTag": "direct"},
+        # ③ 国内直连
+        {"type": "field", "ip": ["geoip:cn"], "outboundTag": "direct"},
+        {"type": "field", "domain": ["geosite:cn"], "outboundTag": "direct"},
+        # ④ 其余交给 balancer 自动选最快的活节点
+        {"type": "field", "network": "tcp,udp", "balancerTag": BALANCER_TAG},
+    ])
 
     config = {
         "_说明": f"PanAI-FreeVPN · {name} · 多节点自动选路(leastPing),节点失效自动切换",
@@ -93,18 +123,7 @@ def xray_config_for(uid: str, name: str, ordered_nodes: list) -> str:
                 "selector": tags,
                 "strategy": {"type": "leastPing"},
             }],
-            "rules": [
-                # ① 死锁规避:DNS 直连,绝不经过 balancer
-                {"type": "field", "ip": DNS_SERVERS, "outboundTag": "direct"},
-                {"type": "field", "port": 53, "outboundTag": "direct"},
-                # ② 私有地址直连
-                {"type": "field", "ip": ["geoip:private"], "outboundTag": "direct"},
-                # ③ 国内直连
-                {"type": "field", "ip": ["geoip:cn"], "outboundTag": "direct"},
-                {"type": "field", "domain": ["geosite:cn"], "outboundTag": "direct"},
-                # ④ 其余交给 balancer 自动选最快的活节点
-                {"type": "field", "network": "tcp,udp", "balancerTag": BALANCER_TAG},
-            ],
+            "rules": route_rules,
         },
         "stats": {},
     }

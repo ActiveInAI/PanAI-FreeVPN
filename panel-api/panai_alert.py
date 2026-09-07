@@ -29,7 +29,7 @@ SEV_LABEL = {"high": "🔴高危", "medium": "🟠中", "low": "🟡低"}
 
 # 面板可调默认值;config.json alerts 覆盖默认,alert-settings.json(面板写)再覆盖。
 DEFAULTS = {
-    "enabled": True, "ip_threshold": 3, "cooldown_sec": 21600,
+    "enabled": True, "exempt_accounts": [], "ip_threshold": 3, "cooldown_sec": 21600,
     "impossible_speed_kmh": 1000,  # 超过商用客机巡航(~900)才算"不可能旅行"
     "impossible_min_km": 300,       # 两地至少相距这么远才判断(避免同城 IP 抖动)
     "types": {"multi_country": True, "over_limit": True, "new_ip": True,
@@ -279,6 +279,8 @@ def network_violations(online, geo, roster):
     live = set()
     for uuid, on in (online or {}).items():
         name = (roster.get(uuid, {}) or {}).get("name") or uuid[:8]
+        if name in (a.get("exempt_accounts") or ()):   # 豁免账号:不做入网违规检查
+            continue
         if not any(name.startswith(p) for p in patterns):
             continue
         for ip in (on.get("ips") or {}):
@@ -473,6 +475,8 @@ def detect(online, history, geo, roster, auto_blocked=None):
         if not ips:
             continue
         name = (roster.get(uuid, {}) or {}).get("name") or uuid[:8]
+        if name in (a.get("exempt_accounts") or ()):   # 豁免账号:不做登录地点/IP违规检测与统计
+            continue
         ordered = sorted(ips, key=lambda ip: (ipmap[ip] or {}).get("last") or now)  # 按末次活动时间
         countries = {}
         for ip in ips:

@@ -117,7 +117,13 @@ def _no_record_uuids():
 
 def _purge_no_record(hist, audit, binding):
     """从三份持久库里剔除免记录账号。已经记下的历史一并清掉。"""
-    skip = _no_record_uuids()
+    skip = set(_no_record_uuids())
+    extra = CFG.get("no_location_record_groups") or []
+    if extra:                                  # 仅免登录地点/连接历史,不影响流量与配额统计
+        for _uid, _m in _load_roster().items():
+            _nm = (_m or {}).get("name") or ""
+            if any(_nm.startswith(g) for g in extra):
+                skip.add(_uid)
     if not skip:
         return 0
     n = 0
@@ -148,6 +154,16 @@ def _nodes():
 
 def _node_code(n):
     return n.get("code") or n.get("label") or n.get("address") or "node"
+
+
+def _own_node_ips():
+    """已登记节点的公网地址。
+
+    订阅更新可能经本系统的 TUN/代理出口发起；nginx 此时记录的是节点
+    出口而不是真实终端来源。把它当作外部订阅访问者会污染画像并制造
+    ``sub_leak`` 误报，因此仅保留审计，不参与用户行为判定。
+    """
+    return {str(n.get("address")) for n in _nodes() if n.get("address")}
 
 
 # ---- 当前 xray 上的 uuid -> name/role(只展示在册用户) ----
@@ -343,6 +359,7 @@ def _nginx_ts(s):
 
 
 def _ingest_nginx(text, submap, hist, code="", audit=None, binding=None, geo=None):
+    own_node_ips = _own_node_ips()
     for line in text.splitlines():
         m = _RE_NGINX.search(line)
         if not m:
@@ -355,6 +372,7 @@ def _ingest_nginx(text, submap, hist, code="", audit=None, binding=None, geo=Non
         ip = m.group("ip")
         if not _is_public(ip):
             continue
+        own_node = ip in own_node_ips
         ts = _nginx_ts(m.group("t"))
         info = parse_ua(ua)
         shared = len(uuids) > 1
@@ -374,9 +392,15 @@ def _ingest_nginx(text, submap, hist, code="", audit=None, binding=None, geo=Non
                 ev["blocked"] = True
                 _audit_add(audit, ev)
             else:
-                ev["violations"] = _binding_check(binding, uid, ts, ip, info["app"], cc)
+                if own_node:
+                    # 订阅经自有节点出口拉取时 nginx 只能看到节点 IP。
+                    # 该记录对审计仍有价值，但不能作为该用户的来源画像。
+                    ev["own_node"] = True
+                    ev["violations"] = []
+                else:
+                    ev["violations"] = _binding_check(binding, uid, ts, ip, info["app"], cc)
                 _audit_add(audit, ev)
-        if status != 200:
+        if status != 200 or own_node:
             continue
         for uid in uuids:
             u = hist.setdefault(uid, {"ips": {}, "clients": {}})
@@ -604,6 +628,11 @@ def _alert_sub_violations(binding, audit):
             if ts <= since:
                 continue
             newest = max(newest, ts)
+            # 旧版已把经自有节点出口的订阅拉取写入违规库。即使升级后
+            # 不再新建这类记录，也必须在告警层拦住历史数据，避免它们
+            # 随扫描/重启再次变成 sub_leak。
+            if v.get("ip") in _own_node_ips():
+                continue
             texts = [r.get("text", "") for r in v.get("reasons", [])]
             high = any(r.get("level") == "high" for r in v.get("reasons", []))
             if not high:
@@ -615,11 +644,16 @@ def _alert_sub_violations(binding, audit):
                 [v.get("ip")], f"{v.get('cc')}:{v.get('app')}"))
     audit["last_alert_scan"] = max(newest, since)
     if not events:
+        _save("sub-audit.json", audit)
         return 0
     try:
-        return _AL.dispatch(events)
+        sent = _AL.dispatch(events)
     except Exception:
-        return 0
+        sent = 0
+    # collect_once 此前已把本轮审计落盘；扫描游标在那之后才更新，
+    # 必须再保存一次，否则旧违规会在每轮重载后被重复扫描。
+    _save("sub-audit.json", audit)
+    return sent
 
 
 # ---- 采集一轮 ----
