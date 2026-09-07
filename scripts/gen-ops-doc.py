@@ -421,6 +421,13 @@ LIVE_SECTIONS = {
     "s-subs",         # 229 个订阅与二维码
     "s-cert",         # 证书到期与轮转
     "s-runbook",      # 渲染自 docs/RUNBOOK.md
+    # 处置分级不是叙述,是策略的直接投影:速率、阈值、封号条件、豁免名单
+    # 全部来自 config.json 与 alert-settings.json 的合并结果。
+    # 2026-09-07 把它从"原样保留"移进来 —— 此前它被当叙述保留,
+    # 于是策略改成两档限速之后,表里还写着 100KB/s 与"仅电信网络",
+    # 而生成器里那段新代码根本没机会跑。一份说着旧规矩的处置表,
+    # 比没有表更危险:它会让人按已经不存在的规则去判断要不要叫醒谁。
+    "s-enforce",      # 违规处置分级
 }
 _SEC = re.compile(r'<section id="([^"]+)">.*?</section>', re.S)
 _NAV = re.compile(r'<nav class="toc">.*?</nav>', re.S)

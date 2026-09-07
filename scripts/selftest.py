@@ -398,7 +398,30 @@ def main():
                             sel = w
             chk("F", "balancer 选路", bool(ov or sel),
                 f"钉住={ov or '无'} · leastPing={sel or '无'}")
-            if not a.quick and (ov or sel):
+            # 本机 auto 入口可能被 switch-node.py **钉死**在某个节点上:
+            # routing 里一条 {inboundTag:[socks-auto,...], outboundTag:<节点>}
+            # 排在所有 balancerTag 规则之前,流量根本走不到 balancer。
+            # 这种状态下 `xray api bo` 改的是 balancer,而出口由那条规则决定 ——
+            # 判据若不认这件事,就会在每一台"已钉住"的机器上永远红着,
+            # 而一条永远红的判据等于没有判据(本项目吃过这个亏)。
+            pinned = None
+            try:
+                _c = json.loads(pathlib.Path("/etc/xray-client/config.json")
+                                .read_text(encoding="utf-8"))
+                for _r in _c.get("routing", {}).get("rules", []):
+                    _tags = _r.get("inboundTag") or []
+                    if _r.get("balancerTag"):
+                        break               # 先遇到 balancer 规则 = 没被钉住
+                    if "socks-auto" in _tags and _r.get("outboundTag"):
+                        pinned = _r["outboundTag"]
+                        break
+            except Exception:
+                pass
+            chk("F", "auto 入口是否被钉住", True,
+                f"已钉住 {pinned}(switch-node 的正常状态,热切换往返不适用)"
+                if pinned else "未钉住,跟随 balancer",
+                warn_only=True)
+            if not a.quick and (ov or sel) and not pinned:
                 cur = ov or sel
                 spare = next(c for c, _, _, _ in NODES if c != cur)
                 before = egress(10808)
