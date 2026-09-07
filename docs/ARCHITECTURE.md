@@ -20,11 +20,11 @@
         │
         ▼
 Xray 出站
-  ├─ proxy-la  -> USA-LAX-A1
-  ├─ proxy-ams -> NLD-AMS-A1
-  ├─ proxy-la2 -> USA-LAX-A2
-  ├─ proxy-nzl-akl-a1 -> NZL-AKL-A1
-  └─ proxy-{node-code} -> 动态新增节点
+  ├─ USA-LAX-A1
+  ├─ NLD-AMS-A1
+  ├─ USA-LAX-A2
+  ├─ NZL-AKL-A1
+  └─ {node-code} -> 动态新增节点
         │
         ▼
 VPS 入站

@@ -1,0 +1,90 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# PanAI-FreeVPN — 命令行切换默认出口
+# Copyright (C) 2021 PanAI
+#
+# ── 为什么重写 ────────────────────────────────────────────────────
+# 上一版是 `xray-default` 的薄壳,而 xray-default 写入的出站标签是
+# proxy-la / proxy-ams / proxy-la2 —— 那套缩写命名早已迁移成规范节点码
+# (USA-LAX-A1 等),它却没跟上。于是每次切换都会在 routing 里留下一条
+# 指向**不存在的出站**的规则,自动选路与故障切换一并失效,而且不报错。
+#
+# 2026-09-07 这条链路真的发作了:托盘的「诊断与修复」经
+# panai-freevpn-repair-root 调 `xray-default lax`,10:32 与 10:40 各写坏一次,
+# 随后 sing-box 连续 DNS 失败一小时十五分,TUN 于 11:59 被停。
+# `vpn-use` 是同一个故障的第二条用户入口 —— 只是当天没人从命令行切。
+#
+# 现在统一委托给 switch-node.py:它用规范节点码,并且有三条铁律
+# (direct/block 永不改写、专用口钉死到自己节点、其余跟随本次选择)。
+# ─────────────────────────────────────────────────────────────────
+set -euo pipefail
+
+SWITCH="${PANAI_SWITCH_SCRIPT:-$HOME/.local/share/panai-freevpn/switch-node.py}"
+[ -f "$SWITCH" ] || SWITCH=/usr/local/share/panai-freevpn/switch-node.py
+
+usage() {
+  cat <<'USAGE'
+用法:
+  sudo vpn-use auto            # 恢复自动选路(leastPing,节点失效自动切换)
+  sudo vpn-use usa-lax-a1
+  sudo vpn-use usa-lax-a2
+  sudo vpn-use nld-ams-a1
+  sudo vpn-use nzl-akl-a1
+  sudo vpn-use status
+
+说明:
+  统一切换 10808/10809 的默认出口,避免同一会话中 IP 跳动。
+  专用口(10818/10828/10838/10848)永远钉在各自节点,不受本命令影响。
+  节点码即出站标签,不再有 proxy-la / proxy-la2 这类缩写别名。
+USAGE
+}
+
+status() {
+  python3 - <<'PY'
+import json
+p = "/etc/xray-client/config.json"
+cfg = json.load(open(p, encoding="utf-8"))
+outs = {o.get("tag") for o in (cfg.get("outbounds") or []) if o.get("tag")}
+AUTO = ("socks-auto", "http-auto")
+
+def inb(r):
+    t = r.get("inboundTag") or []
+    return [t] if isinstance(t, str) else list(t)
+
+for r in cfg.get("routing", {}).get("rules", []) or []:
+    if not any(a in inb(r) for a in AUTO):
+        continue
+    if r.get("balancerTag"):
+        print("默认出口: 自动选路(balancer=%s)" % r["balancerTag"]); break
+    t = r.get("outboundTag")
+    if t in outs:
+        print("默认出口: %s(已钉住)" % t)
+    else:
+        # 这正是 2026-09-07 的故障态。状态命令必须能把它说出来,
+        # 否则"服务在跑、端口在听"会让人以为一切正常。
+        print("默认出口: %s —— !! 这个出站不存在,自动选路已失效" % t)
+        print("   现有出站: %s" % ", ".join(sorted(x for x in outs if x)))
+        print("   修:sudo vpn-use auto")
+    break
+else:
+    print("默认出口: 没有任何规则覆盖 socks-auto/http-auto —— 配置异常")
+PY
+}
+
+[ $# -eq 1 ] || { usage; exit 1; }
+
+case "$1" in
+  status) status; exit 0 ;;
+  -h|--help) usage; exit 0 ;;
+  auto|AUTO) TARGET=AUTO ;;
+  usa-lax-a1|lax|la)  TARGET=USA-LAX-A1 ;;
+  usa-lax-a2|la2)     TARGET=USA-LAX-A2 ;;
+  nld-ams-a1|ams)     TARGET=NLD-AMS-A1 ;;
+  nzl-akl-a1|akl|nzl) TARGET=NZL-AKL-A1 ;;
+  *) echo "未知节点: $1" >&2; usage; exit 1 ;;
+esac
+
+[ -f "$SWITCH" ] || { echo "找不到 switch-node.py($SWITCH)" >&2; exit 2; }
+echo "切换默认出口 → $TARGET"
+python3 "$SWITCH" "$TARGET"
+status

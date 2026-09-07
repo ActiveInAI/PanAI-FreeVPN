@@ -2,7 +2,7 @@
 # PanAI-FreeVPN · 桌面托盘指示器
 # 依赖: python3-gi, gir1.2-ayatanaappindicator3-0.1
 
-import gi, os, signal, subprocess, threading, time, urllib.request, socket, json, warnings, html, re, tempfile
+import gi, os, signal, subprocess, threading, time, urllib.request, socket, json, warnings, html, re, tempfile, sys
 import http.server
 from datetime import datetime
 from pathlib import Path
@@ -1067,87 +1067,96 @@ class ArchITokenVPNTray:
         ):
             self.run_cmd(c)
 
+    REPAIR_HELPER = "/usr/local/bin/panai-freevpn-repair-root"
+    REPAIR_CONTRACT = "panai-repair/2 no-node-change"
+
+    def _repair_helper_ok(self):
+        """机器上装的特权脚本是不是修好的那版。
+
+        必须读文件内容判断,**不能**用 `--version` 去问它:旧版没有子命令,
+        任何参数都会被忽略,然后它照样执行那个破坏性的重置
+        (`xray-default lax` → 换掉用户选的节点 + 把自动选路规则删掉,
+        换成指向不存在出站的规则)。问一句话的代价是触发一次故障。
+        """
+        try:
+            return self.REPAIR_CONTRACT in Path(self.REPAIR_HELPER).read_text(
+                encoding="utf-8", errors="ignore")
+        except Exception:
+            return False
+
     def diagnose_repair(self, widget):
-        """离线一键排查修复:全程仅本地检查 + 本地修复,不发任何网络请求,断网也能用。"""
+        """离线排查修复:全程本地检查,不发任何网络请求,断网也能用。
+
+        判据与处置都在 vpn_selfcheck 模块里,由测试覆盖。这里只做三件事:
+        跑一遍、按结果决定要不要调特权脚本、把结果讲给人听。
+        """
         def work():
             import time as _t
-            self.notify("开始离线排查修复…（约 5 秒,会弹一次密码框）")
+            self.notify("开始离线排查修复…（全程不联网）")
+            try:
+                sys.path.insert(0, str(APP_DIR))
+                import vpn_selfcheck as sc
+                import importlib
+                importlib.reload(sc)
+            except Exception as exc:
+                GLib.idle_add(self.show_dialog, "Arch-GPT-VPN ·离线排查修复",
+                              f"自检模块加载失败:{type(exc).__name__}: {exc}\n"
+                              f"(应为 {APP_DIR}/vpn_selfcheck.py)")
+                return
 
-            def is_active(s):
-                out, _ = self.run_cmd(f"systemctl is-active {s}")
-                return out.strip() == "active"
+            mode_state = str(APP_DIR / "mode.json")
+            before = sc.collect(mode_state=mode_state)
+            wanted = []
+            for r in before:
+                if r.failed and r.repair and r.repair not in wanted:
+                    wanted.append(r.repair)
 
-            def proxy_mode():
-                out, _ = self.run_cmd("gsettings get org.gnome.system.proxy mode")
-                return out.strip().strip("'")
+            acted, blocked = [], []
+            if wanted:
+                if not self._repair_helper_ok():
+                    # 装的是旧版。宁可不修,也不能调它 —— 它会把用户选的节点
+                    # 换掉,还可能换成一个不存在的出站(2026-09-07 就是这么坏的)。
+                    blocked = wanted
+                else:
+                    flags = {"restart_xray": "--restart-xray",
+                             "restart_tun": "--restart-tun",
+                             "stop_tun": "--stop-tun",
+                             "restore_balancer": "--restore-balancer"}
+                    argv = [flags[w] for w in wanted if w in flags]
+                    if argv:
+                        out, _ = self.run_cmd(
+                            "sudo -n %s %s" % (self.REPAIR_HELPER, " ".join(argv)),
+                            timeout=90)
+                        acted = argv
+                        _t.sleep(2)
 
-            # —— 修复前快照(全本地)——
-            b = (is_active("xray-client"), is_active("panai-freevpn-xray-tun.service"),
-                 Path("/sys/class/net/panai-freevpn").exists(),
-                 self.check_port(10809), self.check_port(10808), proxy_mode())
+            after = sc.collect(mode_state=mode_state) if acted else before
+            head, fatal, degraded, unknown = sc.summarize(after)
 
-            # —— 修复(全本地,无网络)——
-            # 原先这里会把 gsettings 系统代理重设为手动,注释写着"浏览器命根子"。
-            # 那是 TUN 之前的写法:如今浏览器走 TUN,不读 gsettings,这一步只会
-            # 把一个已退役的层悄悄打开,让"我明明关了"变成一个查不明白的现象。
-            #
-            # 2026-09-07:这里曾经调 panai-freevpn-repair-root,而那个脚本会
-            # `xray-default lax` —— 它把 routing 里那条
-            #   {inboundTag:[socks-auto,http-auto], balancerTag:"auto"}
-            # **删掉**,换成一条指向 `proxy-la` 的规则。而本机配置的出站叫
-            # USA-LAX-A1/A2、NLD-AMS-A1、NZL-AKL-A1,**从来没有 proxy-la**。
-            # 后果:自动选路与故障切换双双失效,流量落到兜底出站;
-            # 错误还被那个脚本里的 `2>/dev/null || true` 吞掉。
-            # 当天 10:32 与 10:40 真的发生了两次(有 config.json.switch-unified-default-*
-            # 备份为证)。所以"修复"不再重置出口节点 ——
-            # 一个会把用户选好的节点悄悄改掉、还可能改成不存在的出站的动作,
-            # 不配叫修复。只做重启这件确定安全的事。
-            self.run_cmd("sudo -n systemctl restart xray-client", timeout=30)
-            _t.sleep(1)
-            self.run_cmd("sudo -n systemctl restart panai-freevpn-xray-tun.service",
-                         timeout=30)
-            _t.sleep(3)
-            # 顺带体检:auto 入口指向的出站必须真实存在。这正是上面那个故障的判据 ——
-            # 只看服务活着是看不出来的,服务活得好好的,只是路由指向了虚空。
-            bad_tag = self._auto_outbound_missing()
+            lines = ["【离线排查修复】(全程未联网)", "", sc.format_report(after), ""]
+            if acted:
+                lines.append("已执行:" + "、".join(acted))
+            elif blocked:
+                lines += [
+                    "⚠ 检出问题但**未自动处置**:机器上装的特权脚本是旧版。",
+                    "",
+                    "旧版会把你选定的出口节点重置成 LA1,并把自动选路规则删掉、",
+                    "换成一条指向不存在出站的规则 —— 2026-09-07 就是这么坏的。",
+                    "在它被替换之前,托盘不会调用它。",
+                    "",
+                    "安装修好的版本(一次即可):",
+                    f"  sudo install -m755 {APP_DIR}/panai-freevpn-repair-root \\",
+                    f"       {self.REPAIR_HELPER}",
+                ]
+            else:
+                lines.append("无需处置。")
+            lines += ["", "本次不改动你选定的出口节点,也不改模式。",
+                      "换节点请用「切换节点」菜单;联网侧实测见「详细连接测试」。"]
 
-            # —— 修复后复检(全本地)——
-            a = (is_active("xray-client"), is_active("panai-freevpn-xray-tun.service"),
-                 Path("/sys/class/net/panai-freevpn").exists(),
-                 self.check_port(10809), self.check_port(10808), proxy_mode())
-
-            mk = lambda x: "✅" if x else "❌"
-            tun_want = self.current_mode() == "tun"
-            report = (
-                "【离线排查修复完成】(全程未联网)\n\n"
-                f"xray-client : {mk(b[0])} → {mk(a[0])}\n"
-                f"TUN 服务    : {mk(b[1])} → {mk(a[1])}"
-                f"{'' if tun_want else '（当前非 TUN 模式，未启动属正常）'}\n"
-                f"TUN 网卡    : {mk(b[2])} → {mk(a[2])}"
-                f"{'' if tun_want else '（同上）'}\n"
-                f"代理口10809 : {mk(b[3])} → {mk(a[3])}\n"
-                f"代理口10808 : {mk(b[4])} → {mk(a[4])}\n"
-                f"系统代理    : {b[5]} → {a[5]}（已退役，none 属正常）\n"
-                f"自动出口路由: {'❌ 指向不存在的出站 ' + bad_tag if bad_tag else '✅ 正常'}\n\n"
-                "已执行:xray-client 与 TUN 服务重启。\n"
-                "**不改动你选定的出口节点** —— 换节点请用「切换节点」菜单。\n"
-                "本次不改 gsettings 系统代理 —— TUN 已接管全部流量,浏览器不读它。\n"
-                + (f"\n⚠ 发现故障:自动入口(10808/10809)的路由指向 `{bad_tag}`,\n"
-                   f"   但配置里没有这个出站。自动选路与故障切换已失效。\n"
-                   f"   请用「切换节点」重新选一个节点,或联系管理员。\n"
-                   if bad_tag else "")
-                + "若仍打不开:先看「诊断与修复 → 详细连接测试」。"
-            )
-            # 判据只看**真正要紧且当前模式下应当为真**的项。
-            # 原判据是 `a[0] and a[1] and a[5] == "manual"`,有两处错:
-            #   · 要求系统代理为 manual —— 而同一份报告里写着"已退役,none 属正常",
-            #     于是修复成功时判据必然为假,永远提示"请看详情弹窗"。自相矛盾。
-            #   · 无条件要求 TUN 活着 —— 非 TUN 模式下它本来就不该活。
-            # 反过来,真正会让人用不了的两件事(端口没监听、路由指向虚空)却不在判据里。
-            ok = (a[0] and a[3] and a[4] and not bad_tag
-                  and (a[1] and a[2] if tun_want else True))
-            self.notify("排查修复完成" + ("，关键项全绿 ✅" if ok else "，请看详情弹窗"))
-            GLib.idle_add(self.show_dialog, "Arch-GPT-VPN ·离线排查修复", report)
+            self.notify("排查完成" + ("，全绿 ✅" if not fatal and not degraded
+                                     else "，请看详情弹窗"))
+            GLib.idle_add(self.show_dialog, "Arch-GPT-VPN ·离线排查修复",
+                          "\n".join(lines))
             self.update_status()
 
         threading.Thread(target=work, daemon=True).start()

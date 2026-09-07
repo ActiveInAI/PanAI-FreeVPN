@@ -1,0 +1,174 @@
+#!/bin/bash
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# PanAI-FreeVPN — 托盘「诊断与修复」的特权部分
+# Copyright (C) 2021 PanAI
+#
+# 安装位置 /usr/local/bin/panai-freevpn-repair-root,由 sudoers 免密放行,
+# 是托盘唯一能拿到 root 的入口。正因为唯一,它的内容必须经得起看。
+#
+# ── 2026-09-07 事故 ──────────────────────────────────────────────
+# 这个脚本的上一版第一行是:
+#     /usr/local/bin/xray-default lax 2>/dev/null || true
+# 它做了两件都不该做的事:
+#   1. 把用户选定的出口节点重置成 LA1 —— 修复不该替用户做决定;
+#   2. `xray-default` 写入的出站标签是 `proxy-la`,而本机配置的出站叫
+#      USA-LAX-A1/A2、NLD-AMS-A1、NZL-AKL-A1(命名早已迁移,xray-default 没跟上)。
+#      它还会把
+#          {"inboundTag":["socks-auto","http-auto"],"balancerTag":"auto"}
+#      整条删掉。结果:自动选路与故障切换双双失效,10808/10809 的流量被送往
+#      一个不存在的出站,而 `2>/dev/null || true` 把错误吞得干干净净。
+# 当天 10:32 与 10:40 各发生一次(config.json.switch-unified-default-* 有备份为证),
+# 随后 sing-box 连续 DNS 失败 1 小时 15 分,TUN 于 11:59 被停。
+#
+# ── 因此本版的两条规矩 ────────────────────────────────────────────
+# 一、绝不改变用户意图:不换节点、不换模式。
+# 二、绝不吞错误:每一步的失败都要能在退出码与输出里看见。
+#     `2>/dev/null || true` 是这次事故能瞒过所有人的直接原因。
+# ─────────────────────────────────────────────────────────────────
+set -uo pipefail
+
+# 版本标记。调用方(托盘)读这个字符串判断装的是不是修好的版本 ——
+# 旧版没有子命令,任何参数都会被它忽略然后照样执行破坏性的重置,
+# 所以**不能**用 `--version` 去问它,只能读文件内容。
+PANAI_REPAIR_CONTRACT="panai-repair/2 no-node-change"
+
+CONFIG="${PANAI_REPAIR_CONFIG:-/etc/xray-client/config.json}"
+XRAY_SERVICE=xray-client
+TUN_SERVICE=panai-freevpn-xray-tun.service
+# 测试开关:置 1 时只打印将要执行的服务动作,不真的动服务。
+# 加这个开关是因为 2026-09-07 验收本脚本时,测"恢复路由"这一条连带走到了
+# 重启分支,真的把开发机的 xray-client 重启了一次 —— 验证动作本身产生了副作用,
+# 这在生产机上是不可接受的。判据要能单独试,不能只能整条跑。
+NO_SERVICE="${PANAI_REPAIR_NO_SERVICE:-0}"
+RC=0
+say() { printf '%s\n' "$*"; }
+fail() { printf '!! %s\n' "$*" >&2; RC=1; }
+svc() {   # svc <动作> <单元>
+  if [ "$NO_SERVICE" = 1 ]; then say "  （演练）systemctl $1 $2"; return 0; fi
+  systemctl "$1" "$2"
+}
+
+usage() {
+  cat <<'USAGE'
+用法: panai-freevpn-repair-root [--restore-balancer] [--restart-xray] [--restart-tun] [--stop-tun]
+  不带参数 = 只重启 xray-client(最小、最常用的处置)。
+  --restore-balancer  仅当自动入口指向**不存在的出站**时,把它恢复为跟随 balancer。
+                      指向有效出站(=有人主动选了节点)时拒绝改动。
+本脚本不会更换你选定的节点,也不会改变模式。
+USAGE
+}
+
+# 恢复自动选路。判据与处置都在这里,不外调 —— 上一版正是外调了一个
+# 命名已经过时的工具,而调用方看不到它写了什么。
+restore_balancer() {
+  python3 - "$CONFIG" <<'PY'
+import json, os, sys, time
+p = sys.argv[1]
+AUTO = ("socks-auto", "http-auto")
+try:
+    cfg = json.load(open(p, encoding="utf-8"))
+except Exception as exc:
+    print("!! 配置读不到或解析失败: %s: %s" % (type(exc).__name__, exc)); sys.exit(2)
+
+outs = {o.get("tag") for o in (cfg.get("outbounds") or []) if o.get("tag")}
+rules = cfg.setdefault("routing", {}).setdefault("rules", [])
+
+def inb(r):
+    t = r.get("inboundTag") or []
+    return [t] if isinstance(t, str) else list(t)
+
+kind = tag = None
+for r in rules:
+    if not any(a in inb(r) for a in AUTO):
+        continue
+    if r.get("balancerTag"):
+        kind, tag = "balancer", r["balancerTag"]
+    elif r.get("outboundTag"):
+        kind, tag = "outbound", r["outboundTag"]
+    break
+
+if kind == "balancer":
+    print("自动入口已跟随 balancer(%s),无需恢复" % tag); sys.exit(0)
+if kind == "outbound" and tag in outs:
+    # 这是红线:钉在**存在**的出站 = 用户主动选了节点。不动。
+    print("自动入口钉在 %s,属用户选择,不动" % tag); sys.exit(0)
+
+bal = [b.get("tag") for b in (cfg.get("routing", {}).get("balancers") or [])]
+if "auto" not in bal:
+    print("!! 配置里没有名为 auto 的 balancer,无法恢复(现有: %s)" % bal); sys.exit(2)
+
+bak = "%s.bak-repair-%s" % (p, time.strftime("%Y%m%d-%H%M%S"))
+with open(bak, "w", encoding="utf-8") as f:
+    json.dump(cfg, f, ensure_ascii=False, indent=2)
+os.chmod(bak, 0o644)
+
+kept = [r for r in rules if not any(a in inb(r) for a in AUTO)]
+kept.insert(0, {"type": "field", "inboundTag": list(AUTO), "balancerTag": "auto"})
+cfg["routing"]["rules"] = kept
+tmp = p + ".tmp"
+with open(tmp, "w", encoding="utf-8") as f:
+    json.dump(cfg, f, ensure_ascii=False, indent=2)
+os.replace(tmp, p)
+print("已把自动入口恢复为跟随 balancer(原为 %s,备份 %s)" % (tag, os.path.basename(bak)))
+PY
+}
+
+DO_RESTORE=0; DO_XRAY=0; DO_TUN=0; DO_STOP_TUN=0
+if [ $# -eq 0 ]; then
+  DO_XRAY=1
+else
+  for a in "$@"; do
+    case "$a" in
+      --restore-balancer) DO_RESTORE=1 ;;
+      --restart-xray)     DO_XRAY=1 ;;
+      --restart-tun)      DO_TUN=1 ;;
+      --stop-tun)         DO_STOP_TUN=1 ;;
+      -h|--help)          usage; exit 0 ;;
+      *) fail "未知参数: $a"; usage; exit 2 ;;
+    esac
+  done
+fi
+
+if [ "$DO_RESTORE" = 1 ]; then
+  say "== 恢复自动选路 =="
+  restore_balancer || fail "恢复自动选路失败"
+  # 改过配置就必须校验。上一版改完直接重启,坏配置会让服务反复起停 ——
+  # RUNBOOK 第 2 节写着"配置校验不过就不要重启"。
+  if command -v xray-client >/dev/null 2>&1; then
+    if ! xray-client run -test -config "$CONFIG" >/dev/null 2>&1; then
+      fail "改动后配置自检不通过,已停止,不重启服务(请人工检查 $CONFIG)"
+      exit 1
+    fi
+    say "配置自检通过"
+  fi
+  DO_XRAY=1
+fi
+
+if [ "$DO_XRAY" = 1 ]; then
+  say "== 重启 $XRAY_SERVICE =="
+  svc restart "$XRAY_SERVICE" || fail "重启 $XRAY_SERVICE 失败"
+  if [ "$NO_SERVICE" != 1 ]; then
+    sleep 1
+    say "  状态: $(systemctl is-active "$XRAY_SERVICE")"
+    [ "$(systemctl is-active "$XRAY_SERVICE")" = active ] || fail "$XRAY_SERVICE 未能进入 active"
+  fi
+fi
+
+if [ "$DO_TUN" = 1 ]; then
+  say "== 重启 $TUN_SERVICE =="
+  svc restart "$TUN_SERVICE" || fail "重启 $TUN_SERVICE 失败"
+  if [ "$NO_SERVICE" != 1 ]; then
+    sleep 2
+    say "  状态: $(systemctl is-active "$TUN_SERVICE")"
+    [ "$(systemctl is-active "$TUN_SERVICE")" = active ] || fail "$TUN_SERVICE 未能进入 active"
+  fi
+fi
+
+if [ "$DO_STOP_TUN" = 1 ]; then
+  say "== 停止 $TUN_SERVICE(当前模式不该由它接管) =="
+  svc stop "$TUN_SERVICE" || fail "停止 $TUN_SERVICE 失败"
+  [ "$NO_SERVICE" = 1 ] || say "  状态: $(systemctl is-active "$TUN_SERVICE")"
+fi
+
+say "== 完成(退出码 $RC)=="
+exit $RC

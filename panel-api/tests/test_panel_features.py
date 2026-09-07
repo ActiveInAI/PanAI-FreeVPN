@@ -625,3 +625,141 @@ class QuotaPolicyTests(unittest.TestCase):
     def test_no_record_groups_shrunk_to_the_two_solo_roles(self):
         self.assertEqual(sorted(panai_node_quota.NO_REC_DEFAULT),
                          sorted(["架构专用", "全栈专用"]))
+
+
+class SelfCheckTests(unittest.TestCase):
+    """客户端离线自检。这一族测试的存在本身就是 2026-09-07 那次事故的产物:
+    原判据埋在 tray.py 的闭包里,没有任何测试能碰到它,于是"判据与自己的
+    说明互相矛盾"这种错误活了下来。
+    """
+
+    @staticmethod
+    def _sc():
+        spec = importlib.util.spec_from_file_location(
+            "vpn_selfcheck_under_test", ROOT / "src" / "vpn_selfcheck.py")
+        m = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = m
+        spec.loader.exec_module(m)
+        return m
+
+    @staticmethod
+    def _cfg(auto_rule, outbounds=("USA-LAX-A1", "USA-LAX-A2"), balancers=("auto",)):
+        return {
+            "outbounds": [{"tag": t, "settings": {"vnext": [{"address": "192.0.2.1"}]}}
+                          for t in outbounds] + [{"tag": "direct"}],
+            "routing": {
+                "rules": ([auto_rule] if auto_rule else []) + [
+                    {"inboundTag": ["socks-USA-LAX-A1"], "outboundTag": "USA-LAX-A1"}],
+                "balancers": [{"tag": b, "selector": list(outbounds)} for b in balancers],
+            },
+        }
+
+    def test_auto_route_is_order_sensitive(self):
+        """routing 第一条命中就生效。前面插一条 outboundTag 规则,
+        后面的 balancer 规则就被彻底架空 —— 这正是那次事故的做法。"""
+        sc = self._sc()
+        cfg = self._cfg(None)
+        cfg["routing"]["rules"] = [
+            {"inboundTag": ["socks-auto", "http-auto"], "outboundTag": "USA-LAX-A2"},
+            {"inboundTag": ["socks-auto", "http-auto"], "balancerTag": "auto"},
+        ]
+        self.assertEqual(sc.auto_route(cfg), ("outbound", "USA-LAX-A2"),
+                         "必须取第一条,不能因为后面有 balancer 规则就说它跟随 balancer")
+
+    def test_detects_the_2026_09_07_fault_exactly(self):
+        """auto 指向 proxy-la,而出站里只有节点码 —— 当天的真实故障态。"""
+        sc = self._sc()
+        cfg = self._cfg({"inboundTag": ["socks-auto", "http-auto"],
+                         "outboundTag": "proxy-la"})
+        kind, tag = sc.auto_route(cfg)
+        self.assertEqual((kind, tag), ("outbound", "proxy-la"))
+        self.assertNotIn(tag, sc.outbound_tags(cfg))
+        bad = sc.dangling_route_tags(cfg)
+        self.assertIn((0, "proxy-la"), bad, "指向不存在出站的规则必须被列出")
+
+    def test_valid_pin_is_not_a_fault(self):
+        """钉在**存在**的出站 = 有人主动选了节点,合理状态,不得报错。"""
+        sc = self._sc()
+        cfg = self._cfg({"inboundTag": ["socks-auto", "http-auto"],
+                         "outboundTag": "USA-LAX-A2"})
+        self.assertEqual(sc.dangling_route_tags(cfg), [])
+
+    def test_dangling_balancer_selector_is_caught(self):
+        """selector 少一个不会报错,只会让那个节点永远轮不到 —— 必须查出来。"""
+        sc = self._sc()
+        cfg = self._cfg({"inboundTag": ["socks-auto", "http-auto"],
+                         "balancerTag": "auto"})
+        cfg["routing"]["balancers"][0]["selector"].append("NZL-AKL-A1")
+        self.assertEqual(sc.dangling_balancer_selectors(cfg), [("auto", "NZL-AKL-A1")])
+
+    def test_repair_restores_balancer_when_pointing_nowhere(self):
+        sc = self._sc()
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "config.json"
+            p.write_text(json.dumps(self._cfg(
+                {"inboundTag": ["socks-auto", "http-auto"],
+                 "outboundTag": "proxy-la"})), encoding="utf-8")
+            ok, msg = sc.repair_restore_balancer(p)
+            self.assertTrue(ok, msg)
+            cfg = json.loads(p.read_text(encoding="utf-8"))
+            self.assertEqual(sc.auto_route(cfg), ("balancer", "auto"))
+            # 修复必须留下可回退的备份 —— 改配置不留后路等于赌一把
+            self.assertTrue(list(Path(tmp).glob("*.bak-selfcheck-*")))
+
+    def test_repair_refuses_to_override_a_deliberate_node_choice(self):
+        """这是本模块的红线:修复绝不改变用户意图。
+        auto 指向有效出站 = 用户选了节点,自动修复不得把它抹掉。"""
+        sc = self._sc()
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "config.json"
+            original = json.dumps(self._cfg(
+                {"inboundTag": ["socks-auto", "http-auto"],
+                 "outboundTag": "USA-LAX-A2"}))
+            p.write_text(original, encoding="utf-8")
+            ok, msg = sc.repair_restore_balancer(p)
+            self.assertFalse(ok)
+            self.assertIn("用户选择", msg)
+            self.assertEqual(p.read_text(encoding="utf-8"), original, "文件不得被改动")
+
+    def test_unreadable_config_is_unknown_not_failure(self):
+        """"没能核对"必须是第三种状态。折成通过是假绿灯,折成失败是误报,
+        两种都会让人学会忽略这一行。"""
+        sc = self._sc()
+        r = sc.Result("x", "示例", None, "读不到")
+        self.assertIsNone(r.ok)
+        self.assertFalse(r.failed, "无法核对不算失败")
+        head, fatal, degraded, unknown = sc.summarize([r])
+        self.assertEqual((fatal, degraded), ([], []))
+        self.assertEqual(len(unknown), 1)
+        self.assertIn("无法核对", head)
+        self.assertIn("❓", sc.format_report([r]))
+
+    def test_fatal_and_degraded_are_separated(self):
+        sc = self._sc()
+        rs = [sc.Result("a", "致命", False, "", sc.SEV_FATAL),
+              sc.Result("b", "降级", False, "", sc.SEV_DEGRADED),
+              sc.Result("c", "好的", True, "")]
+        head, fatal, degraded, unknown = sc.summarize(rs)
+        self.assertEqual([r.id for r in fatal], ["a"])
+        self.assertEqual([r.id for r in degraded], ["b"])
+        self.assertIn("致命", head)
+
+    def test_tun_expectation_follows_mode_not_a_hardcoded_true(self):
+        """原判据无条件要求 TUN active,于是代理模式下永远红。
+        新判据必须按 mode 决定 TUN 该不该活。"""
+        sc = self._sc()
+        with tempfile.TemporaryDirectory() as tmp:
+            cfgp = Path(tmp) / "config.json"
+            cfgp.write_text(json.dumps(self._cfg(
+                {"inboundTag": ["socks-auto", "http-auto"],
+                 "balancerTag": "auto"})), encoding="utf-8")
+            modep = Path(tmp) / "mode.json"
+            modep.write_text(json.dumps({"mode": "proxy"}), encoding="utf-8")
+            with mock.patch.object(sc, "service_active", return_value=False), \
+                 mock.patch.object(sc, "port_listening", return_value=True), \
+                 mock.patch.object(sc, "kernel_version", return_value=(26, 7, 28)):
+                rs = sc.collect(cfg_path=cfgp, mode_state=modep)
+            ids = {r.id: r for r in rs}
+            self.assertIn("tun.consistent", ids, "非 TUN 模式应走一致性判据")
+            self.assertNotIn("tun.service", ids, "非 TUN 模式不该要求 TUN 在跑")
+            self.assertTrue(ids["tun.consistent"].ok, "TUN 没跑,符合 proxy 模式")

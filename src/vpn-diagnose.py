@@ -35,19 +35,23 @@ NODES = {
         "label": "美国 洛杉矶",
         "country": "US",
         "ip": "203.0.113.10",
-        "outbound": "proxy-la",
+        "outbound": "USA-LAX-A1",
     },
     "NLD-AMS-A1": {
         "label": "荷兰 阿姆斯特丹",
         "country": "NL",
         "ip": "198.51.100.20",
-        "outbound": "proxy-ams",
+        "outbound": "NLD-AMS-A1",
     },
 }
 
 
 def node_outbound_tag(code, node):
-    return node.get("outbound") or f"proxy-{code.lower()}"
+    # outbound tag 即规范节点码。回退值曾经是 f"proxy-{code.lower()}" ——
+    # 那套缩写命名早已迁移,而诊断脚本按它去找出站,只会一律找不到、
+    # 把一个健康的节点报成"出站缺失"。2026-09-07 的事故正是这套残留命名
+    # 在 xray-default 里造成的:它写入的 proxy-la 在配置里根本不存在。
+    return node.get("outbound") or code
 
 
 def load_nodes():
