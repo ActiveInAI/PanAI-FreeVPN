@@ -656,6 +656,61 @@ class SelfCheckTests(unittest.TestCase):
             },
         }
 
+
+    # ---- TUN 豁免的无 root 核对(2026-09-08 新增) ----
+    #
+    # 背景:TUN 配置是 root-only,而托盘以用户身份跑自检,于是"节点端点已被
+    # TUN 豁免"这条最要紧的判据在托盘上永远显示"无法核对"。改用路由裁决兜底。
+    # 下面五条里第四条最关键 —— TUN 根本没接管路由时,四个端点当然都走物理
+    # 网卡,判据必须**弃权**而不是变绿。只验"能通过"会得到一个什么都不检查
+    # 也能通过的假绿灯,这正是本项目 2026-08-22 那批缺陷的共同形状。
+
+    _EPS = {"93.179.112.188", "185.239.69.219",
+            "104.194.83.102", "194.5.147.41"}
+
+    def _route_verdict(self, fake_dev):
+        m = self._sc()
+        m.route_dev = fake_dev
+        return m, m.tun_exclusion_by_route(set(self._EPS))
+
+    def test_tun_exclusion_by_route_passes_when_excluded(self):
+        m = self._sc()
+        tun, ctrl = m.TUN_IFACE, m.ROUTE_PROBE_CONTROLS
+        _, (ok, detail) = self._route_verdict(
+            lambda ip: tun if ip in ctrl else "eth0")
+        self.assertIs(ok, True, detail)
+
+    def test_tun_exclusion_by_route_fails_when_one_endpoint_captured(self):
+        """单个端点没被豁免就必须变红 —— 2026-09-07 断网正是这一种:
+        旧版 vpn-mode 写死三个 IP,漏了 NZL,去连它的流量被 TUN 吃掉。
+        """
+        m = self._sc()
+        tun, ctrl = m.TUN_IFACE, m.ROUTE_PROBE_CONTROLS
+        _, (ok, detail) = self._route_verdict(
+            lambda ip: tun if (ip in ctrl or ip == "194.5.147.41") else "eth0")
+        self.assertIs(ok, False)
+        self.assertIn("194.5.147.41", detail)
+
+    def test_tun_exclusion_by_route_fails_when_all_captured(self):
+        m = self._sc()
+        _, (ok, _) = self._route_verdict(lambda ip: m.TUN_IFACE)
+        self.assertIs(ok, False)
+
+    def test_tun_exclusion_abstains_when_tun_routes_nothing(self):
+        """对照组的意义:TUN 没接管路由时,端点"直连"什么也证明不了。
+        这时给绿灯等于把判据变成空转。必须返回 None(无法核对)。
+        """
+        _, (ok, detail) = self._route_verdict(lambda ip: "eth0")
+        self.assertIsNone(ok)
+        self.assertIn("对照组", detail)
+
+    def test_tun_exclusion_abstains_when_route_unavailable(self):
+        m = self._sc()
+        tun, ctrl = m.TUN_IFACE, m.ROUTE_PROBE_CONTROLS
+        _, (ok, _) = self._route_verdict(
+            lambda ip: tun if ip in ctrl else None)
+        self.assertIsNone(ok)
+
     def test_auto_route_is_order_sensitive(self):
         """routing 第一条命中就生效。前面插一条 outboundTag 规则,
         后面的 balancer 规则就被彻底架空 —— 这正是那次事故的做法。"""

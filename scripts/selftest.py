@@ -1012,6 +1012,34 @@ echo "UNIT $([ -f "$D/etc/systemd/system/panai-panel-api.service" ] && echo yes 
             chk("P", "本机客户端状态(spark02)", head.startswith("✅"),
                 head[:90], warn_only=True)
 
+
+        # 装在机器上的,和仓库里的,是不是同一份?
+        #
+        # 2026-09-07 断网就死在这个缝里:仓库版 vpn-mode.py 早已改成读
+        # nodes.json 自动豁免全部节点,而机器上跑的还是写死三个 IP 的旧版,
+        # 漏掉的那台一被 TUN 吃掉就是 "i/o timeout",看着像节点坏了。
+        # 仓库对、机器错,而**没有任何东西会去比对这两者** —— 补上。
+        appdir = pathlib.Path.home() / ".local/share/panai-freevpn"
+        tracked = ["tray.py", "vpn_selfcheck.py", "vpn_backup.py",
+                   "vpn-mode.py", "switch-node.py"]
+        drift, missing = [], []
+        for fn in tracked:
+            repo_f, inst_f = root / "src" / fn, appdir / fn
+            if not repo_f.exists():
+                continue
+            if not inst_f.exists():
+                missing.append(fn)
+            elif (repo_f.read_bytes() != inst_f.read_bytes()):
+                drift.append(fn)
+        note = []
+        if drift:
+            note.append("与仓库不一致:" + "、".join(drift))
+        if missing:
+            note.append("未安装:" + "、".join(missing))
+        chk("P", "客户端脚本已安装版与仓库一致",
+            not drift and not missing,
+            "、".join(note) if note else "%d 个脚本逐字节一致" % len(tracked))
+
     print("=" * 78)
     dt = time.time() - t0
     print(f"结论:{len(PASSES)} 项通过 · {len(WARNS)} 项提示 · {len(FAILS)} 项失败"

@@ -195,6 +195,50 @@ def dangling_balancer_selectors(cfg):
     return bad
 
 
+# 无 root 核对 TUN 豁免用的对照组:这些地址必须**有一个**确实被 TUN 抓走,
+# 才能证明"端点走物理网卡"是豁免的功劳,而不是 TUN 压根没接管路由。
+# 少了这个对照,TUN 全挂时四个端点也都"直连",判据会给出假绿灯 ——
+# 本项目 2026-08-22 那批缺陷,大半就是这么长期没被发现的。
+ROUTE_PROBE_CONTROLS = ("1.1.1.1", "8.8.8.8", "9.9.9.9")
+
+
+def route_dev(ip):
+    """问内核:去这个地址的包从哪个网卡出去。拿不到就返回 None。"""
+    try:
+        p = subprocess.run(["ip", "route", "get", str(ip)],
+                           capture_output=True, text=True, timeout=5)
+    except Exception:
+        return None
+    if p.returncode != 0:
+        return None
+    m = re.search(r"\bdev\s+(\S+)", p.stdout or "")
+    return m.group(1) if m else None
+
+
+def tun_exclusion_by_route(eps):
+    """用路由裁决核对节点端点是否被 TUN 豁免,不需要 root。
+
+    返回 (ok, detail)。ok 为 None 表示无法核对 —— 对照组没被 TUN 抓走,
+    说明此刻 TUN 没在接管路由,这时候"端点直连"什么也证明不了。
+    """
+    captured = [c for c in ROUTE_PROBE_CONTROLS if route_dev(c) == TUN_IFACE]
+    if not captured:
+        return None, ("对照组无一被 TUN 接管,此时端点走物理网卡证明不了豁免生效")
+    bad, unknown = [], []
+    for ip in sorted(eps):
+        dev = route_dev(ip)
+        if dev is None:
+            unknown.append(ip)
+        elif dev == TUN_IFACE:
+            bad.append(ip)
+    if unknown:
+        return None, "路由裁决取不到:" + "、".join(unknown)
+    if bad:
+        return False, "被 TUN 捕获(未豁免):" + "、".join(bad)
+    return True, (f"{len(eps)} 个端点经路由裁决全部直连"
+                  f"(对照组 {captured[0]} 确被 TUN 接管,判据非空转)")
+
+
 def node_endpoints(cfg):
     """配置里全部节点出站的服务端地址。防二次代理与 TUN 豁免都要用它。"""
     out = set()
@@ -300,11 +344,22 @@ def collect(cfg_path=CLIENT_CONFIG, mode_state=None, binary=XRAY_BIN):
     if eps:
         tun_cfg, tun_err = read_config(TUN_CONFIG)
         if tun_cfg is None:
-            # 读不到就说读不到。既不算通过也不算失败 —— 那份配置是 root-only,
-            # 用户身份跑自检读不到是**正常**的,把它报成故障只会训练人忽略红字。
-            add(Result("chain.tun_exclude", "节点端点已被 TUN 豁免(防二次代理)",
-                       None, f"无法核对:{tun_err}(该配置为 root-only,"
-                             f"用 sudo 跑本自检可核对)", SEV_DEGRADED, repair=None))
+            # 那份配置是 root-only,用户身份读不到是**正常**的。但托盘正是以
+            # 用户身份跑自检,若就此收工,这条最要紧的判据在托盘上永远是问号。
+            # 改问内核路由裁决 —— 它不需要 root,而且比读配置更有力:
+            # 读配置只证明"写对了",问路由证明"生效了"。
+            if want_tun and tun_if:
+                r_ok, r_detail = tun_exclusion_by_route(eps)
+                add(Result("chain.tun_exclude", "节点端点已被 TUN 豁免(防二次代理)",
+                           r_ok,
+                           (r_detail if r_ok is not False else r_detail)
+                           if r_ok is not None else
+                           f"无法核对:{r_detail};配置也读不到({tun_err})",
+                           SEV_DEGRADED, repair=None))
+            else:
+                add(Result("chain.tun_exclude", "节点端点已被 TUN 豁免(防二次代理)",
+                           None, f"无法核对:{tun_err}(该配置为 root-only,"
+                                 f"用 sudo 跑本自检可核对)", SEV_DEGRADED, repair=None))
         else:
             excl = set()
             for ib in tun_cfg.get("inbounds") or []:
