@@ -370,6 +370,75 @@ class ClientRoutingTests(unittest.TestCase):
         self.assertIn(expected, cfg["route"]["rules"][1]["ip_cidr"])
 
 
+
+    # ---- 托盘"当前节点"必须问真正管事的那一层(2026-09-08) ----
+    #
+    # 用户报:托盘显示的出口 IP 与当前节点不符。查下来是看错了层 ——
+    # routing 首条规则无条件把 socks-auto 钉到 USA-LAX-A2,balancer 因此
+    # 根本收不到这股流量,而它身上还挂着一个 USA-LAX-A1 的 override 残留。
+    # 托盘按 override 优先,于是显示了一个没有任何流量在走的节点。
+    #
+    # 这一族测试把顺序钉死:无条件 outboundTag 规则在场时,balancer 不得抢答。
+
+    @staticmethod
+    def _tray_ns():
+        src = (ROOT / "src" / "tray.py").read_text(encoding="utf-8")
+        ns = {"__file__": str(ROOT / "src" / "tray.py")}
+        exec(compile(src[:src.index("class ")], "tray", "exec"), ns)
+        return ns
+
+    def _route(self, rules):
+        return self._tray_ns()["auto_inbound_route"]({"routing": {"rules": rules}})
+
+    def test_auto_pinned_to_outbound_wins_over_balancer(self):
+        """本次故障的真实形状:第一条无条件规则说了算,balancer 不算数。"""
+        self.assertEqual(
+            self._route([
+                {"inboundTag": ["socks-auto", "http-auto"],
+                 "outboundTag": "USA-LAX-A2"},
+                {"balancerTag": "auto"},
+            ]),
+            ("outbound", "USA-LAX-A2"))
+
+    def test_auto_routed_to_balancer_defers_to_balancer(self):
+        """流量确实交给 balancer 时,才轮到它的 override 说话。"""
+        self.assertEqual(
+            self._route([{"inboundTag": ["socks-auto"], "balancerTag": "auto"}]),
+            ("balancer", "auto"))
+
+    def test_conditional_rule_does_not_speak_for_all_traffic(self):
+        """带 ip / domain 条件的规则只管它命中的那一小撮,
+        不能拿来回答"新连接总体走谁"。
+        """
+        for cond in ({"ip": ["1.2.3.4"]}, {"domain": ["example.com"]},
+                     {"protocol": ["bittorrent"]}, {"port": "443"}):
+            rules = [dict({"inboundTag": ["socks-auto"],
+                           "outboundTag": "USA-LAX-A2"}, **cond),
+                     {"inboundTag": ["socks-auto"], "balancerTag": "auto"}]
+            self.assertEqual(self._route(rules), ("balancer", "auto"),
+                             f"条件 {cond} 的规则被误当成了总体走向")
+
+    def test_first_match_wins(self):
+        self.assertEqual(
+            self._route([{"inboundTag": ["socks-auto"], "outboundTag": "NZL-AKL-A1"},
+                         {"inboundTag": ["socks-auto"], "outboundTag": "USA-LAX-A2"}]),
+            ("outbound", "NZL-AKL-A1"))
+
+    def test_no_auto_rule_means_cannot_tell(self):
+        self.assertEqual(
+            self._route([{"inboundTag": ["socks-USA-LAX-A1"],
+                          "outboundTag": "USA-LAX-A1"}]),
+            (None, None))
+
+    def test_tray_reports_contradiction_between_node_and_egress(self):
+        """判定出来的节点被实测出口证伪时,菜单正文必须说出来 ——
+        原先只把行标黄,正文照样断言,于是并排摆着两个互相矛盾的事实。
+        """
+        src = (ROOT / "src" / "tray.py").read_text(encoding="utf-8")
+        self.assertIn("与实际出口不符", src)
+        self.assertIn("上面这个判定不可信", src)
+
+
 class StaticSafetyTests(unittest.TestCase):
     def test_owner_group_rendering_uses_map_and_safe_action_ids(self):
         source = (PANEL_API / "dashboard" / "conn.html").read_text(encoding="utf-8")

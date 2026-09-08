@@ -81,6 +81,37 @@ BUILTIN_NODES = json.loads(json.dumps(NODES))
 # outbound tag 即规范节点码,不再有 proxy-la / proxy-la2 这类缩写别名
 
 
+# 会让规则"只对一部分流量生效"的条件。带这些的规则不能拿来回答
+# "新连接总体会走谁" —— 它只管它命中的那一小撮。
+_NARROWING = ("ip", "domain", "protocol", "port", "sourcePort",
+              "source", "user", "attrs")
+AUTO_INBOUNDS = {"socks-auto", "http-auto"}
+
+
+def auto_inbound_route(config):
+    """自动入口的流量,按 routing 实际会交给谁。
+
+    返回 ("outbound", 出站标签) / ("balancer", balancer标签) / (None, None)。
+
+    这条必须排在 balancer 之前问。Xray 路由**首条命中即生效**:一旦有
+    一条无条件规则把 socks-auto 直接钉到某个 outboundTag,balancer 就
+    再也收不到这股流量,它身上的 override 是个管不到任何东西的残留。
+    2026-09-08 托盘"当前节点"与出口 IP 不符,就是把那个残留当成了权威 ——
+    典型的看错层:override 只有在流量真能走到 balancer 时才算数。
+    """
+    for rule in (config.get("routing") or {}).get("rules") or []:
+        tags = set(rule.get("inboundTag") or [])
+        if not (AUTO_INBOUNDS & tags):
+            continue
+        if any(rule.get(k) for k in _NARROWING):
+            continue                      # 只管一小撮,不代表总体走向
+        if rule.get("outboundTag"):
+            return "outbound", rule["outboundTag"]
+        if rule.get("balancerTag"):
+            return "balancer", rule["balancerTag"]
+    return None, None
+
+
 def node_outbound_tag(code, node=None):
     node = node or {}
     return node.get("outbound") or code
@@ -357,25 +388,34 @@ class ArchITokenVPNTray:
         反查) > config(按配置推断)。前两者来自内核,是"新连接会走谁"的权威答案;
         egress 是"刚才实际走了谁"的实测证据,比读配置文件可靠。
         """
-        override, selected = self.balancer_selection()
-        if override:
-            return override, "pinned"
-        if selected:
-            return selected, "auto"
-        for code, node in NODES.items():
-            if node.get("ip") and self.current_ip == node["ip"]:
-                return code, "egress"
+        # 先问"自动入口的流量实际被交给谁"。这一步必须在 balancer 之前 ——
+        # 见 auto_inbound_route 的说明:路由首条命中即生效,一条无条件的
+        # outboundTag 规则会让 balancer 完全收不到流量,它的 override 就成了
+        # 管不到任何东西的残留。照旧先读 override,显示的就是一个没人走的节点。
+        kind = target = None
         try:
             with open("/etc/xray-client/config.json", "r", encoding="utf-8") as f:
                 config = json.load(f)
-            for rule in config.get("routing", {}).get("rules", []):
-                inbound_tags = set(rule.get("inboundTag", []))
-                if {"socks-auto", "http-auto"} & inbound_tags:
-                    code = OUTBOUND_TO_NODE.get(rule.get("outboundTag"))
-                    if code:
-                        return code, "config"
+            kind, target = auto_inbound_route(config)
         except Exception:
-            pass
+            config = None
+
+        if kind == "outbound":
+            code = OUTBOUND_TO_NODE.get(target)
+            if code:
+                return code, "pinned"
+
+        if kind == "balancer" or kind is None:
+            # 流量确实交给 balancer(或读不到配置,无从判断),这时它才是权威
+            override, selected = self.balancer_selection()
+            if override:
+                return override, "pinned"
+            if selected:
+                return selected, "auto"
+
+        for code, node in NODES.items():
+            if node.get("ip") and self.current_ip == node["ip"]:
+                return code, "egress"
 
         socks_port = self.read_gsetting("org.gnome.system.proxy.socks port")
         for code, node in NODES.items():
@@ -720,7 +760,19 @@ class ArchITokenVPNTray:
             node = NODES.get(self.active_node, {})
             node_text = (f"当前节点：{self.active_node} · {node.get('label', '')}"
                          f" · {SRC.get(self.node_source, '')}")
-            node_level = "ok" if self.current_ip == node.get("ip") else "warn"
+            # 判定出来的节点被实测出口证伪时,必须**说出来**。
+            # 原先只是把这行标黄,正文照样断言那个节点 —— 于是菜单上并排
+            # 摆着两个互相矛盾的事实,谁也不知道该信哪个。
+            if (re_match_ip(str(self.current_ip)) and node.get("ip")
+                    and self.current_ip != node["ip"]):
+                real = next((c for c, n in NODES.items()
+                             if n.get("ip") == self.current_ip), None)
+                node_text += ("\n    ⚠ 与实际出口不符：流量实走 "
+                              + (real or self.current_ip)
+                              + "，上面这个判定不可信")
+                node_level = "bad"
+            else:
+                node_level = "ok" if self.current_ip == node.get("ip") else "warn"
         else:
             node_text = "当前节点：未知 · 运行时 API 不可达且出口 IP 未匹配,不做猜测"
             node_level = "bad"
