@@ -226,6 +226,14 @@ print(json.dumps({
     "metrics": "metrics" in c,
     "routing_svc": "RoutingService" in ((c.get("api") or {}).get("services") or []),
     "dest": ((i.get("streamSettings") or {}).get("realitySettings") or {}).get("dest"),
+    # 凭据暴露面。config.json 里躺着全部账号的 UUID,而 UUID 就是 VLESS
+    # 凭据本体 —— 它的权限位是一件必须被判据盯住的事,不是运维习惯问题。
+    "cfg_mode": int(run("bash", "-c",
+        "stat -c %a /usr/local/etc/xray/config.json").strip() or "0", 8),
+    "log_mode": int(run("bash", "-c",
+        "stat -c %a /var/log/xray/access.log 2>/dev/null || echo 600").strip() or "0", 8),
+    "run_user": run("bash", "-c",
+        "ps -o user= -C xray 2>/dev/null | head -1").strip(),
 }, ensure_ascii=False))
 '''.replace("XB", '"/usr/local/bin/xray"')
 
@@ -252,6 +260,32 @@ def main():
 
     if run("A"):
         print("\nA 编制与额度")
+        # 面板配置不得留下与 nodes 分叉的遗留单数 node 字段。
+        #
+        # 2026-09-08 查出:config.json 里同时存在 node(单数)与 nodes(4 条),
+        # node 的地址与 nodes[0] 相同,**encryption 却不一样**。
+        # 三处代码(_nodes / all_nodes)都是"nodes 为空才回落到 node"的守卫,
+        # 所以此刻读不到它。但订阅生成正是走这条链路 —— 哪天 nodes 因为
+        # 一次编辑或迁移变空,面板就会静默拿一串过期的 encryption 去发订阅,
+        # 而链接上只是几个字符的差别,肉眼看不出。本项目已经栽过一次
+        # "部署脚本产出的新节点没有后量子加密",形状一模一样。
+        r = panel("python3 -c \"import json,hashlib;"
+                  "c=json.load(open('/etc/panai-panel/config.json'));"
+                  "n=c.get('node');ns=c.get('nodes') or [];"
+                  "h=lambda v: hashlib.sha256(str(v).encode()).hexdigest()[:12];"
+                  "print(json.dumps({'has':bool(n),'n':len(ns),"
+                  "'div':bool(n) and any((x.get('address')==n.get('address')) and "
+                  "(x.get('encryption')!=n.get('encryption')) for x in ns)}))\"",
+                  timeout=60)
+        try:
+            legacy = json.loads((r.stdout or "").strip().splitlines()[-1])
+        except Exception:
+            legacy = None
+        if legacy is not None:
+            chk("A", "面板配置无遗留单数 node 字段", not legacy["has"],
+                ("nodes 有 %d 条,却仍留着 node(单数)%s" %
+                 (legacy["n"], ",且 encryption 与同地址的 nodes 项不一致"
+                  if legacy["div"] else "")) if legacy["has"] else "只有 nodes")
         bad = [f"{g}:{pdata['groups'].get(g, 0)}≠{w}" for g, w in HEADCOUNT.items()
                if pdata["groups"].get(g, 0) != w]
         chk("A", "编制数量", not bad, "、".join(bad) if bad else f"共 {pdata['total']} 个")
@@ -379,6 +413,18 @@ def main():
             chk("C", f"{code} 能力(BT/内网/metrics/热改路由)",
                 all((d["bt"], d["priv"], d["metrics"], d["routing_svc"])),
                 f"BT={d['bt']} 内网={d['priv']} metrics={d['metrics']} Routing={d['routing_svc']}")
+            # 凭据文件不得全局可读。config.json 里是全部 229 个账号的 UUID,
+            # 而 UUID 就是 VLESS 凭据本体 —— 拿到即可冒充该账号上网。
+            # xray 以 nobody 运行,面向公网;配置若是 644,这个进程一旦被攻破
+            # 就能读走全部凭据。改成 root:nogroup 640 后 nobody 仍可读,
+            # 其他身份读不到。2026-09-08 查出四台全是 644。
+            cm = d.get("cfg_mode")
+            chk("C", f"{code} 凭据配置不得全局可读", cm is not None and not (cm & 0o007),
+                "config.json = %o%s" % (cm or 0,
+                    "(全局可读,应为 640 root:nogroup)" if (cm or 0) & 0o007 else ""))
+            lm = d.get("log_mode")
+            chk("C", f"{code} access.log 不得全局可读", lm is not None and not (lm & 0o007),
+                "access.log = %o · 运行身份 %s" % (lm or 0, d.get("run_user") or "?"))
 
     if run("D") and not a.quick:
         print("\nD 服务端准入(全量)")
