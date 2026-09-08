@@ -353,14 +353,23 @@ def network_violations(online, geo, roster):
         for ip in (on.get("ips") or {}):
             g = geo.get(ip) or {}
             k = f"{uuid}:{ip}"
-            if ip in _own_node_ips():          # 来源是我方节点 = 二次代理
+            if ip in _own_node_ips():          # 来源是我方节点 = 自代理信号
                 live.add(k)
                 strikes[k] = int(strikes.get(k, 0)) + 1
-                # 二次代理直接封号,不计次数、不看面板的处置开关:
-                # 断开对它没用 —— 下一秒它照样从同一条链路连回来。
+                # **只提示,不封号**(用户 2026-09-08 定)。
+                #
+                # 这个信号会被我方自己的流量触发,不只是账号方的转发。
+                # 2026-08-25 就误封过一次:方案专用某号被判二次代理封停,
+                # 4 小时后人工核实"触发源确认为运维排障流量误经我方
+                # NLD-AMS-A1 节点自代理,非账号方二次代理",只能人工恢复。
+                # 一个会把运维自己的排障流量算到用户头上的判据,不该有封号权。
+                #
+                # 真正的防护在内核:四台的 nft node4 集合按治理决令丢弃
+                # 节点间 443 互访(实测两个方向都不通),经自有节点串联这条路
+                # 本来就走不通。检测保留,是为了在那道防护失效时能被看见。
                 out.append({"uuid": uuid, "name": name, "ip": ip, "geo": g,
                             "level": "violation", "chain": True, "strikes": strikes[k],
-                            "disable": True, "kick": True})
+                            "disable": False, "kick": False})
                 continue
             if require and not _net_ok(g, require):
                 live.add(k)
@@ -532,18 +541,14 @@ def network_events(violations, roster=None, online=None):
                     f"　来源:{v['ip']} —— 这是我方节点地址,说明该设备先连了一层节点再接入\n"
                     f"　设备:{ctx}\n"
                     f"　后果:审计链断裂、同一份流量在两个节点各计一次\n")
-            if v.get("disable") and not never_auto_disable(v["name"]):
-                # 与并发超限共用同一条通知模板:同样是封号,收到的人需要的
-                # 信息完全一样。两处各写一份文案,迟早会有一份漏掉解封步骤。
-                e = ban_event(v["uuid"], v["name"], "二次代理(把本服务再转发出去)",
-                              base.split("\n", 1)[1], [v["ip"]])
-            else:
-                # 无限量组:面板的中心守卫会拒绝这次自动停用,所以这里绝不能
-                # 说"已封号"。说错了,收到的人会去解一个没被封的号。
-                e = _ev("network_violation", v["uuid"], v["name"],
-                        base + "　处置:仅告警未封号(该组由中心守卫豁免自动停用),"
-                               "如需停用请在面板手工操作", [v["ip"]],
-                        f"chain:{v['ip']}")
+            # 自代理一律只提示。这个信号会被我方自己的运维流量触发 ——
+            # 2026-08-25 真的因此误封过一个账号,4 小时后才人工核实并恢复。
+            e = _ev("network_violation", v["uuid"], v["name"],
+                    base + "　处置:仅提示,不封号 —— 该信号会被我方自身流量触发"
+                           "(2026-08-25 曾误封一次);真正的阻断在节点内核的"
+                           "node4 集合,节点间 443 互访已被丢弃。\n"
+                           "　请人工核实:是账号方转发,还是我方运维流量经节点自代理。",
+                    [v["ip"]], f"chain:{v['ip']}")
             e["at"] = at
             e["dm"] = sorted(set(list(e.get("dm") or []) + dm))
             evs.append(e)

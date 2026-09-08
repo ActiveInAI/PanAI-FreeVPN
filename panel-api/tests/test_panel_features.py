@@ -1113,9 +1113,16 @@ class ViolationKindTests(unittest.TestCase):
         self.assertEqual(panai_alert._violation_kind(g, {"cc": "CN"}), "外网登录")
 
 
-class ChainProxyBanTests(unittest.TestCase):
-    """二次代理封号与豁免。用户 2026-09-08 的口径:
-    职能组任何账号出现二次代理立即封号;不限制组与独任岗一律不得封号。
+class ChainSelfProxyTests(unittest.TestCase):
+    """我方节点自代理:**只提示,绝不封号**(用户 2026-09-08 定)。
+
+    改这条口径是有实据的:2026-08-25 方案专用某号被这个判据封停,
+    4 小时后人工核实"触发源确认为运维排障流量误经我方 NLD-AMS-A1 节点
+    自代理,非账号方二次代理",只能人工恢复。
+    这个信号会被我方自身流量触发,不该有封号权。
+
+    真正的阻断在内核:四台的 nft node4 集合丢弃节点间 443 互访
+    (实测两个方向都不通)。检测保留,是为了那道防护失效时能被看见。
     """
 
     def setUp(self):
@@ -1130,8 +1137,6 @@ class ChainProxyBanTests(unittest.TestCase):
             "never_auto_disable_groups": ["总经理专用", "董事长专用", "CTO专用",
                                           "全栈专用", "架构专用", "管理专用",
                                           "AI专用", "服务器专用", "会议室专用"],
-            # 覆盖面要与生产一致(17 组)。测试配置漏一组的后果是那一组
-            # 根本不触发,于是"它没被封号"这个绿灯其实什么都没验。
             "alerts": {"network_watch": {
                 "patterns": ["开发专用-", "总经理专用-", "服务器专用-",
                              "会议室专用-", "董事长专用-", "管理专用-"],
@@ -1142,33 +1147,54 @@ class ChainProxyBanTests(unittest.TestCase):
         uid = "00000000-0000-4000-8000-000000000001"
         online = {uid: {"ips": {self.NODE: {"last": 9999999999}}}}
         roster = {uid: {"name": name}}
-        return panai_alert.network_violations(online, {}, roster), roster, uid
+        return panai_alert.network_violations(online, {}, roster), roster
 
-    def test_functional_account_is_banned_immediately(self):
-        vio, roster, _ = self._vio("开发专用-007")
-        self.assertEqual(len(vio), 1)
-        self.assertTrue(vio[0]["chain"], "来源是自有节点即二次代理")
-        self.assertTrue(vio[0]["disable"], "职能组必须立即封号")
+    def test_self_proxy_never_bans_any_account(self):
+        """职能组也不封。这是本条口径的全部内容 ——
+        判据会被我方自身流量触发,对谁都不该有封号权。"""
+        for name in ("开发专用-007", "外援专用-001", "方案专用-005",
+                     "总经理专用-001", "服务器专用-002"):
+            vio, roster = self._vio(name)
+            if not vio:
+                continue                      # 不在检测名单里的组
+            self.assertTrue(vio[0]["chain"], name)
+            self.assertFalse(vio[0].get("disable"), "%s 不得封号" % name)
+            self.assertFalse(vio[0].get("kick"), "%s 不得断线" % name)
+
+    def test_self_proxy_alert_says_not_banned_and_asks_for_human_check(self):
+        vio, roster = self._vio("开发专用-007")
         e = panai_alert.network_events(vio, roster, {})[0]
-        self.assertEqual(e["type"], "account_ban")
-        self.assertIn("已被系统封停", e["msg"])
-        self.assertIn("启用账号", e["msg"], "封号通知必须带解封步骤")
+        self.assertEqual(e["type"], "network_violation")
+        self.assertNotIn("已被系统封停", e["msg"])
+        self.assertIn("仅提示,不封号", e["msg"])
+        self.assertIn("请人工核实", e["msg"],
+                      "误封过一次,通知必须提醒人去分辨是哪一种")
+        self.assertNotIn("启用账号", e["msg"], "没被封的号不该给解封步骤")
 
-    def test_unlimited_and_solo_groups_are_never_banned(self):
-        """守卫在面板 update_user 里,但**通知也不能说已封号** ——
-        说错了,收到的人会去解一个根本没被封的号。"""
-        for name in ("总经理专用-001", "服务器专用-002", "会议室专用-004"):
-            vio, roster, _ = self._vio(name)
-            self.assertTrue(panai_alert.never_auto_disable(name), name)
-            e = panai_alert.network_events(vio, roster, {})[0]
-            self.assertEqual(e["type"], "network_violation", name)
-            self.assertNotIn("已被系统封停", e["msg"], name)
-            self.assertIn("仅告警未封号", e["msg"], name)
-            self.assertNotIn("启用账号", e["msg"],
-                             "没被封的号不该给解封步骤")
+    def test_detection_itself_is_kept(self):
+        """降为只提示不等于不再检测 —— 内核那道防护失效时,这是唯一的可见性。"""
+        vio, _ = self._vio("开发专用-007")
+        self.assertEqual(len(vio), 1)
+        self.assertTrue(vio[0]["chain"])
 
-    def test_ban_message_has_no_duplicate_impact_line(self):
-        """正文里"影响"只能出现一次。两处各写一行,读的人会以为漏了什么。"""
-        vio, roster, _ = self._vio("开发专用-007")
-        msg = panai_alert.network_events(vio, roster, {})[0]["msg"]
-        self.assertEqual(msg.count("　影响:"), 1, msg)
+
+class MaxIpsBanStillActiveTests(unittest.TestCase):
+    """自代理降为只提示之后,**并发超限仍然封号** —— 别把两件事一起关掉。"""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.old = panai_admin.CFG
+        self.addCleanup(setattr, panai_admin, "CFG", self.old)
+        panai_admin.CFG = {"roster": str(Path(self.tmp.name) / "roster.json")}
+
+    def test_over_concurrency_still_produces_ban_candidates(self):
+        uid = "00000000-0000-4000-8000-000000000001"
+        now = int(time.time())
+        roster = {uid: {"name": "开发专用-007", "max_ips": 5, "enable": True}}
+        online = {uid: {"ips": {"198.51.100.%d" % i: {"last": now}
+                                for i in range(7)}}}
+        out = panai_admin.enforce_max_ips(online, {}, roster)
+        self.assertEqual(len(out), 1)
+        self.assertEqual(out[0]["max_ips"], 5)
+        self.assertEqual(len(out[0]["ips"]), 7)

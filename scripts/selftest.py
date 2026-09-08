@@ -952,6 +952,20 @@ echo "UNIT $([ -f "$D/etc/systemd/system/panai-panel-api.service" ] && echo yes 
         chk("P", "gen-guides.py 已退役", not (root / "scripts" / "gen-guides.py").exists(),
             "仍在 scripts/ 下" if (root / "scripts" / "gen-guides.py").exists() else "已移除")
 
+        # CLAUDE.md 记的本机身份必须与机器实况一致。
+        # 2026-09-08 发现两者分叉了:决令写着 服务器专用-002,而
+        # /etc/xray-client/identity.json 早已是 -006。决令文件是会被当成
+        # 事实来引用的,记错了比不记更糟 —— 后来的人会按它去查一个不存在的账号。
+        try:
+            ident = json.loads(pathlib.Path("/etc/xray-client/identity.json")
+                               .read_text(encoding="utf-8")).get("name")
+        except Exception:
+            ident = None
+        if ident:
+            doc = (root / "CLAUDE.md").read_text(encoding="utf-8")
+            chk("P", "CLAUDE.md 记的本机身份与 identity.json 一致",
+                ident in doc, "机器=%s%s" % (ident, "" if ident in doc else " · 决令里没有这个名字"))
+
         # 备份与恢复:让它**照真实配置跑一遍**,不是只看文件在不在。
         # "脚本存在"证明不了它能产出一个可校验、可恢复的包 ——
         # 本项目的规矩是能 dry-run 就别只读文件。
