@@ -572,7 +572,14 @@ def _geo_enrich(ips, geo):
     """
     if _GEO is None:
         return
-    todo = [ip for ip in ips if _is_public(ip) and ip not in geo]
+    # 未缓存的要查;**已缓存但缺新字段的也要重查**。
+    # 本地库是离线的,重查一次几乎不要钱,而不重查的代价是:
+    # 2026-09-08 加的 net_type / geo_reliable 只对新出现的 IP 生效,
+    # 老 IP 永远停在旧结论上 —— 于是"归属地精度提高了"这句话对现有账号全是假的。
+    # 判据里那些 `.get("net_type")` 会一直拿到 None、一直走关键词回退。
+    todo = [ip for ip in ips
+            if _is_public(ip)
+            and (ip not in geo or "net_type" not in (geo.get(ip) or {}))]
     for ip in todo:
         try:
             g = _GEO.lookup(ip)

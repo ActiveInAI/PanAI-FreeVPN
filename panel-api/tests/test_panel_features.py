@@ -918,3 +918,150 @@ class ConfigBackupTests(unittest.TestCase):
         self.assertEqual(len(hold), 3)
         self.assertEqual(len(drop), 3)
         self.assertEqual(len(list(d.glob("*.tar.gz"))), 3)
+
+
+class GeoAccuracyTests(unittest.TestCase):
+    """归属地精度。这一族守的是三条实测出来的缺陷。"""
+
+    @staticmethod
+    def _geo():
+        spec = importlib.util.spec_from_file_location(
+            "panai_geo_under_test", PANEL_API / "panai_geo.py")
+        m = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = m
+        spec.loader.exec_module(m)
+        return m
+
+    def test_datacenter_beats_carrier_keywords(self):
+        """判机房必须**先于**判运营商。
+
+        第一版这条测试拿腾讯云做输入,而 "TENCENT-NET-AP …" 里根本不含
+        任何运营商关键词 —— 顺序对它不起作用,测试怎么改代码顺序都是绿的。
+        负向测试把这件事暴露了出来:一条证明不了自己声称之事的测试,
+        比没有测试更糟,因为它让人以为这里有保护。
+        改用**两类关键词都含**的真实机构名:运营商自家的云。
+        """
+        g = self._geo()
+        for as_field in ("AS4809 CHINATELECOM-CTCLOUD China Telecom Cloud Computing",
+                         "AS4837 CHINA169-Backbone Unicom Cloud Data Center"):
+            blob = as_field.lower()
+            self.assertTrue(any(k in blob for k in g._DC_KEYS), as_field)
+            self.assertTrue(any(k in blob for k in g._TELECOM_KEYS),
+                            "输入必须同时含运营商关键词,否则测不出顺序")
+            self.assertEqual(g.classify_network(as_field)[0], g.NET_DATACENTER,
+                             "运营商自家的云仍然是机房,不是消费级宽带")
+        # 腾讯云单独再验一次:它是最常见的那个,但证明不了顺序
+        self.assertEqual(g.classify_network(
+            "AS45090 TENCENT-NET-AP Shenzhen Tencent Computer Systems")[0],
+            g.NET_DATACENTER)
+
+    def test_mobile_carrier_is_flagged_as_nat(self):
+        """移动蜂窝 = 运营商级 NAT。出口 IP 对应省级网关,不是任何一个基站。"""
+        g = self._geo()
+        for as_field in ("AS56046 CMNET-JIANGSU-AP China Mobile communications corporation",
+                         "AS56040 CMNET-GUANGDONG-AP China Mobile communications corporation"):
+            nt, nat = g.classify_network(as_field)
+            self.assertEqual(nt, g.NET_MOBILE, as_field)
+            self.assertTrue(nat, "移动蜂窝必须标成 NAT,否则距离判据会误报")
+
+    def test_fixed_broadband_is_not_nat(self):
+        g = self._geo()
+        nt, nat = g.classify_network("AS4134 CHINANET-BACKBONE No.31,Jin-rong Street")
+        self.assertEqual(nt, g.NET_BROADBAND)
+        self.assertFalse(nat)
+
+    def test_unknown_network_is_unknown_not_broadband(self):
+        """认不出来就说认不出来。默认归到固网会让机房 IP 悄悄变成"合规"。"""
+        g = self._geo()
+        self.assertEqual(g.classify_network("AS99999 SOMETHING-ELSE")[0], g.NET_UNKNOWN)
+        self.assertEqual(g.classify_network("")[0], g.NET_UNKNOWN)
+
+
+class ImpossibleTravelTests(unittest.TestCase):
+    """不可能旅行只能对**位置可信**的 IP 做。
+
+    2026-09-07 主群里有一条"1 分钟内从 China 到 China·Nanjing,相距 1154km,
+    折合时速 69291km/h" —— 人没动,动的是移动 NAT 的出口。
+    这类误报多了,真的异地共用反而没人看。
+    """
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.old = panai_alert.CFG
+        self.addCleanup(setattr, panai_alert, "CFG", self.old)
+        panai_alert.CFG = {"roster": str(Path(self.tmp.name) / "roster.json"),
+                           "alerts": {"types": {"new_ip": False, "multi_country": False,
+                                                "over_limit": False, "auto_block": False}}}
+
+    def _run(self, reliable):
+        uid = "00000000-0000-4000-8000-000000000001"
+        now = int(time.time())
+        online = {uid: {"ips": {"1.1.1.1": {"last": now - 600},
+                                "2.2.2.2": {"last": now}}}}
+        geo = {
+            "1.1.1.1": {"cc": "CN", "country": "中国", "city": "深圳市",
+                        "lat": 22.54, "lon": 114.06, "geo_reliable": reliable},
+            "2.2.2.2": {"cc": "CN", "country": "中国", "city": "南京市",
+                        "lat": 32.06, "lon": 118.80, "geo_reliable": reliable},
+        }
+        roster = {uid: {"name": "总经理专用-001"}}
+        hist = {uid: {"ips": {"1.1.1.1": {"first": now - 9999},
+                              "2.2.2.2": {"first": now - 9999}}}}
+        evs = panai_alert.detect(online, hist, geo, roster)
+        return [e for e in evs if e["type"] == "impossible_travel"]
+
+    def test_unreliable_location_produces_no_impossible_travel(self):
+        self.assertEqual(self._run(False), [],
+                         "移动 NAT 的位置不可用于距离判定")
+
+    def test_reliable_location_still_reports(self):
+        """把可信位置也一并静音就等于把这个判据关了 —— 必须仍然报。"""
+        hits = self._run(True)
+        self.assertEqual(len(hits), 1)
+        self.assertIn("疑似异地共用", hits[0]["msg"])
+
+    def test_previous_point_reliability_is_checked_too(self):
+        """两道守卫:**当前点**与**上一个点**都要位置可信。
+
+        负向测试发现只拆掉当前点那道,告警仍然不发 —— 因为上一个点那道
+        还拦着。这是好事(纵深),但也说明单拆一道测不出问题。
+        这条测试专门验第二道:当前点可信、上一个点不可信,必须不报。
+        """
+        uid = "00000000-0000-4000-8000-000000000001"
+        now = int(time.time())
+        online = {uid: {"ips": {"1.1.1.1": {"last": now - 600},
+                                "2.2.2.2": {"last": now}}}}
+        geo = {
+            "1.1.1.1": {"cc": "CN", "country": "中国", "city": "深圳市",
+                        "lat": 22.54, "lon": 114.06, "geo_reliable": False},
+            "2.2.2.2": {"cc": "CN", "country": "中国", "city": "南京市",
+                        "lat": 32.06, "lon": 118.80, "geo_reliable": True},
+        }
+        roster = {uid: {"name": "总经理专用-001"}}
+        hist = {uid: {"ips": {"1.1.1.1": {"first": now - 9999},
+                              "2.2.2.2": {"first": now - 9999}}}}
+        evs = [e for e in panai_alert.detect(online, hist, geo, roster)
+               if e["type"] == "impossible_travel"]
+        self.assertEqual(evs, [], "上一个点位置不可信时同样不能算距离")
+
+
+class ViolationKindTests(unittest.TestCase):
+    def test_datacenter_is_classified_from_net_type_not_keywords(self):
+        """同一个 IP,画像页与告警必须说同一件事。
+        两处各用关键词判一遍,迟早漂移成两种结论。"""
+        g = {"net_type": "datacenter", "isp": "China Telecom", "cc": "CN",
+             "region": "Guangdong"}
+        self.assertEqual(panai_alert._violation_kind(g, {"cc": "CN"}), "外网登录")
+
+    def test_mobile_is_judged_by_location_not_called_foreign(self):
+        g = {"net_type": "mobile", "isp": "China Mobile", "cc": "CN",
+             "region": "Jiangsu"}
+        self.assertEqual(
+            panai_alert._violation_kind(g, {"cc": "CN", "region": "Guangdong"}),
+            "异地登录")
+
+    def test_missing_net_type_falls_back_to_keywords(self):
+        """老缓存没有 net_type。升级不该让判定凭空消失。"""
+        g = {"isp": "Some Cloud", "as": "AS64500 SOMECLOUD", "cc": "CN"}
+        self.assertEqual(panai_alert._violation_kind(g, {"cc": "CN"}), "外网登录")

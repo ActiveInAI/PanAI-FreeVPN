@@ -400,11 +400,24 @@ _BIG3 = ("chinanet", "china telecom", "chinatelecom", "unicom", "chinaunicom",
 
 
 def _violation_kind(g, require):
-    """按严重性归类,一条只归最先命中的那一类。"""
-    blob = ((g.get("isp") or "") + " " + (g.get("as") or "")).lower()
+    """按严重性归类,一条只归最先命中的那一类。
+
+    网络类型优先用 panai_geo 算好的 net_type,而不是在这里重新用关键词猜。
+    两处各判一遍必然漂移:geo 那边把腾讯云判成 datacenter,这边靠
+    `_BIG3` 关键词却可能因为机构名里没有运营商字样而落进"外网登录",
+    或者反过来 —— 同一个 IP,画像页和告警说的不是一回事。
+    net_type 缺失(老缓存)时才回退到关键词,保证升级不丢判定。
+    """
+    nt = g.get("net_type")
+    if nt == "datacenter":
+        return "外网登录"          # 机房/云主机 = 账号跑在服务器上,不在人手里
+    if nt in ("mobile", "broadband", "edu"):
+        pass                       # 消费级网络,继续按地点判
+    else:
+        blob = ((g.get("isp") or "") + " " + (g.get("as") or "")).lower()
+        if blob and not any(k in blob for k in _BIG3):
+            return "外网登录"
     cc = (g.get("cc") or "").upper()
-    if blob and not any(k in blob for k in _BIG3):
-        return "外网登录"
     if require.get("cc") and cc and cc != require["cc"].upper():
         return "出境登录"
     if require.get("region") and (g.get("region") or "") != require["region"]:
@@ -602,9 +615,21 @@ def detect(online, history, geo, roster, auto_blocked=None):
                 events.append(_ev("new_ip", uuid, name,
                                   f"账号「{name}」出现全新 IP {ip} {tail}", [ip], ip))
             # 不可能旅行:与该账号上一处位置算距离÷时间=时速,超过飞机速度才报(正常出差不误报)
-            if T.get("impossible_travel", True) and lat is not None and lon is not None:
+            #
+            # 但**只对位置可信的 IP 做**。移动蜂窝是运营商级 NAT,出口 IP 对应
+            # 省级网关而不是任何一个基站:同一个人不动地方,一分钟内也能从
+            # 深圳"跳"到南京。2026-09-07 主群里那条"1 分钟内从 China 到
+            # China·Nanjing、相距 1154km、折合时速 69291km/h"就是这么来的 ——
+            # 人没动,动的是 NAT 出口。这类告警多了,真的异地共用反而没人看。
+            # 机房/云主机同理:位置是机房所在地,与使用者无关。
+            geo_ok = g.get("geo_reliable")
+            if geo_ok is None:            # 老缓存没有这个字段,退回原行为,不静默丢告警
+                geo_ok = True
+            if T.get("impossible_travel", True) and geo_ok \
+                    and lat is not None and lon is not None:
                 prev = lastloc.get(uuid)
-                if prev and prev.get("lat") is not None and prev.get("ip") != ip:
+                if prev and prev.get("lat") is not None and prev.get("ip") != ip \
+                        and prev.get("geo_reliable", True):
                     dist = _haversine(prev["lat"], prev["lon"], lat, lon)
                     dt_h = max(60, ipts - int(prev.get("ts", ipts))) / 3600.0
                     speed = dist / dt_h
@@ -615,7 +640,8 @@ def detect(online, history, geo, roster, auto_blocked=None):
                                           f"{cc or '?'}{'·' + city if city else ''}(相距 {int(dist)}km,折合时速 {int(speed)}km/h,超过飞机)",
                                           [prev.get("ip"), ip], f"{pcc}->{cc}:{ip}"))
                 if lat is not None:
-                    lastloc[uuid] = {"ip": ip, "lat": lat, "lon": lon, "cc": cc, "ts": ipts}
+                    lastloc[uuid] = {"ip": ip, "lat": lat, "lon": lon, "cc": cc,
+                                     "ts": ipts, "geo_reliable": geo_ok}
         seen[uuid] = sorted(known | set(ips))
     if T.get("auto_block", True):
         for ip in (auto_blocked or []):

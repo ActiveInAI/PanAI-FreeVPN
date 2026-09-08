@@ -35,6 +35,7 @@ import gzip
 import io
 import ipaddress
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -46,6 +47,73 @@ CITY_IDX = DATA / "city.idx"
 _ip2r = None
 _asn = None
 _city = None
+
+# ── 网络类型判定 ─────────────────────────────────────────────────────────
+# 判"这是不是本人在用"靠的不是城市,是**网络类型**。
+# 一个深圳电信的固网 IP 与一个深圳腾讯云的机房 IP,城市完全相同,
+# 含义天差地别:后者说明账号跑在服务器上,而不是在人手里。
+#
+# 判定只看 ASN 机构名。不看 ip2region 的运营商字段 —— 它把腾讯云标成
+# "中国电信",正是这个字段让「外网登录」判据长期失效。
+_MOBILE_KEYS = ("cmnet", "china mobile", "chinamobile", "cmcc",
+                "unicom-mobile", "china unicom.*mobile", "chinanet.*mobile")
+# 移动蜂窝的 ASN(大陆三家的移动业务)。命中即视为运营商级 NAT:
+# 成千上万人共用一个出口,IP 对应的是**省级网关**而不是任何一个基站。
+_MOBILE_AS = {
+    9808, 56040, 56041, 56042, 56044, 56046, 56047, 56048,  # 中国移动各省
+    24547, 24445, 56045, 132525,                             # 移动其它
+    9800, 4837,                                              # 联通(含移动业务)
+    56081, 56083, 56086, 56087, 56088, 56089, 56090,         # 移动
+    137872, 139080, 140105,
+}
+_TELECOM_KEYS = ("chinanet", "china telecom", "chinatelecom", "china169",
+                 "cncgroup", "unicom", "chinaunicom", "tietong", "chinatietong")
+# 机房 / 云 / 主机商。这一类出现在员工账号上,基本等于"账号跑在服务器上"。
+_DC_KEYS = ("tencent", "alibaba", "aliyun", "huawei cloud", "ucloud", "kingsoft",
+            "baidu", "amazon", "aws", "google", "microsoft", "azure", "digitalocean",
+            "linode", "vultr", "ovh", "hetzner", "choopa", "contabo", "leaseweb",
+            "colocation", "colocrossing", "datacamp", "m247", "cogent", "gtt",
+            "hosting", "server", "cloud", "vps", "idc", "data center", "datacenter",
+            "kuroit", "it7", "bandwagon", "kiwivm", "quadranet", "psychz")
+_EDU_KEYS = ("cernet", "education", "university", "academy", "cstnet", "cas ")
+
+NET_MOBILE = "mobile"          # 移动蜂窝(运营商级 NAT,位置不可信)
+NET_BROADBAND = "broadband"    # 固网宽带(位置相对可信)
+NET_DATACENTER = "datacenter"  # 机房 / 云主机
+NET_EDU = "edu"                # 教育科研网
+NET_UNKNOWN = "unknown"
+
+NET_LABEL = {NET_MOBILE: "移动蜂窝", NET_BROADBAND: "固网宽带",
+             NET_DATACENTER: "机房/云主机", NET_EDU: "教育科研网",
+             NET_UNKNOWN: "未知网络"}
+
+
+def classify_network(as_field, isp=""):
+    """按 ASN 机构名判网络类型。返回 (类型, 是否运营商级NAT)。
+
+    顺序有讲究:机房关键词要在运营商关键词**之前**判。
+    "TENCENT-NET-AP Shenzhen Tencent Computer Systems" 里既没有 chinanet,
+    但很多云厂商的机构名里确实带着母公司的运营商字样,先判机房才不会漏。
+    """
+    blob = ((as_field or "") + " " + (isp or "")).lower()
+    if not blob.strip():
+        return NET_UNKNOWN, False
+    asn = 0
+    m = re.match(r"as(\d+)", blob.strip())
+    if m:
+        asn = int(m.group(1))
+    if any(k in blob for k in _DC_KEYS):
+        return NET_DATACENTER, False
+    if any(k in blob for k in _EDU_KEYS):
+        return NET_EDU, False
+    if asn in _MOBILE_AS or any(re.search(k, blob) for k in _MOBILE_KEYS):
+        # 移动蜂窝 = 运营商级 NAT。城市判定不可信,距离类判据必须回避 ——
+        # 否则会得到"一分钟内从深圳到南京、时速 69291km/h"这种告警,
+        # 而人根本没动,动的是 NAT 出口。
+        return NET_MOBILE, True
+    if any(k in blob for k in _TELECOM_KEYS):
+        return NET_BROADBAND, False
+    return NET_UNKNOWN, False
 
 
 def _u32(ip):
@@ -250,12 +318,29 @@ def lookup(ip):
             out["as"] = f"{asn} {org}".strip()
             out["isp"] = org or None
 
+    # 2.5 网络类型。判"是不是本人在用"靠的是这个,不是城市。
+    out["net_type"], out["mobile_nat"] = classify_network(out["as"], out["isp"])
+    out["net_label"] = NET_LABEL.get(out["net_type"], out["net_type"])
+    out["region_src"] = "db-ip" if out["region"] else None
+    out["city_src"] = "db-ip" if out["city"] else None
+
     # 3. 中国大陆的省/市改用 ip2region —— 只覆盖这两项,不动国家与运营商
     if out["cc"] == "CN" and _ip2r:
         try:
             seg = (_ip2r.search(ip) or "").split("|")
         except Exception:
             seg = []
+        # ip2region 对某些中国 IP 只给 "中国|0|0|移动|CN" —— 省市都是 0。
+        # 原先这种情况会**保留 DB-IP 填的中国省市**,而这个模块的开篇就写着
+        # DB-IP 的中国数据不可靠。实测 39.144.156.30 因此被报成"江苏 Qinhong",
+        # 那是个不存在的地名,却会作为事实进入告警与画像。
+        # 所以:中国大陆 IP 一旦交给 ip2region,DB-IP 的省市就**必须让位** ——
+        # ip2region 说不知道,那就是不知道,不能拿一个已知不可靠的答案顶上。
+        if len(seg) >= 3:
+            if seg[1] in ("0", ""):
+                out["region"], out["region_src"] = None, None
+            if seg[2] in ("0", ""):
+                out["city"], out["city_src"] = None, None
         if len(seg) >= 3:
             g = [None if x in ("0", "") else x for x in seg]
             if g[0]:
@@ -278,11 +363,35 @@ def lookup(ip):
                 else:
                     r = PROVINCE_EN[r]
                 out["region"] = r
+                out["region_src"] = "ip2region"
             if g[2]:
                 out["city"] = g[2]
+                out["city_src"] = "ip2region"
 
     if not out["country"]:
         out["country"] = CC_NAME.get(out["cc"] or "", out["cc"])
+
+    # 位置可信度。距离类判据(不可能旅行)必须只在 geo_reliable 为真时才做 ——
+    # 移动蜂窝的出口 IP 对应省级网关,同一个人一分钟内可以"从深圳跳到南京",
+    # 而他根本没动。2026-09-07 主群里那条"时速 69291km/h"就是这么来的。
+    if out["mobile_nat"]:
+        out["confidence"] = "low"
+        out["geo_note"] = "移动蜂窝(运营商级 NAT):城市仅供参考,位置不可用于距离判定"
+    elif out["net_type"] == NET_DATACENTER:
+        out["confidence"] = "medium"
+        out["geo_note"] = "机房/云主机:位置是机房所在地,不代表使用者所在地"
+    elif out["city"] and out["city_src"] == "ip2region":
+        out["confidence"] = "high"
+        out["geo_note"] = ""
+    elif out["city"]:
+        out["confidence"] = "medium"
+        out["geo_note"] = ""
+    else:
+        out["confidence"] = "low"
+        out["geo_note"] = "无城市数据"
+    out["geo_reliable"] = (out["confidence"] == "high"
+                           or (out["confidence"] == "medium"
+                               and out["net_type"] != NET_DATACENTER))
     return out
 
 
