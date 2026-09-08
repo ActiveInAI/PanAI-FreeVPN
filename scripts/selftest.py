@@ -155,6 +155,17 @@ out["watch"] = {"groups": len(w.get("patterns") or []), "require": w.get("requir
                 "action": w.get("action"), "strikes": w.get("strikes"),
                 "raw_action": ((cfg.get("alerts") or {}).get("network_watch") or {}).get("action")}
 out["exempt"] = sorted(_al._acfg().get("exempt_accounts") or [])
+# 二次代理封号的**前提**是该组在 network_watch.patterns 里 ——
+# 漏一个组,它的二次代理永远检不出来,而且不报错。
+_pat = {p.rstrip("-") for p in (w.get("patterns") or [])}
+_func = {p.rstrip("-") for p in (cfg.get("quota_policy", {}).get("patterns") or [])}
+_never = set(cfg.get("never_auto_disable_groups") or [])
+_norec = set(cfg.get("no_traffic_record_groups") or [])
+out["func_not_watched"] = sorted(_func - _pat)
+# 非职能组、且不是免记录两岗的,都必须受守卫保护
+_allg = set(out["groups"])
+out["unguarded"] = sorted(_allg - _func - _never - _norec)
+out["func_guarded"] = sorted(_func & _never)
 
 dist, wrong, missing = Counter(), [], []
 for uid, m in roster.items():
@@ -313,6 +324,20 @@ def main():
         chk("A", "免记录组 = 架构/全栈 两个独任岗",
             sorted(pdata.get("no_record_groups") or []) == sorted(NO_RECORD_GROUPS),
             "、".join(pdata.get("no_record_groups") or []) or "空")
+        # 职能组必须全在入网检测范围内 —— 这是二次代理能被判出来的前提。
+        chk("A", "职能组全部在入网检测范围内",
+            not pdata.get("func_not_watched"),
+            "缺:" + "、".join(pdata.get("func_not_watched") or [])
+            if pdata.get("func_not_watched") else "10 组齐全")
+        # 反过来:非职能组必须全部受"永不自动封号"守卫
+        chk("A", "非职能组全部受永不封号守卫",
+            not pdata.get("unguarded"),
+            "未受保护:" + "、".join(pdata.get("unguarded") or [])
+            if pdata.get("unguarded") else "9 组齐全")
+        # 两个名单不能有交集,否则同一个组既该封又不许封
+        chk("A", "职能组与守卫组无交集", not pdata.get("func_guarded"),
+            "同时出现在两边:" + "、".join(pdata.get("func_guarded") or [])
+            if pdata.get("func_guarded") else "互斥")
         chk("A", "封号通知已配群与私发",
             (pdata.get("ban_notify") or {}).get("chat_ids", 0) >= 1
             and (pdata.get("ban_notify") or {}).get("dm", 0) >= 1,
