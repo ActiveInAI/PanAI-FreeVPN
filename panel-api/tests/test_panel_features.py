@@ -1111,3 +1111,64 @@ class ViolationKindTests(unittest.TestCase):
         """老缓存没有 net_type。升级不该让判定凭空消失。"""
         g = {"isp": "Some Cloud", "as": "AS64500 SOMECLOUD", "cc": "CN"}
         self.assertEqual(panai_alert._violation_kind(g, {"cc": "CN"}), "外网登录")
+
+
+class ChainProxyBanTests(unittest.TestCase):
+    """二次代理封号与豁免。用户 2026-09-08 的口径:
+    职能组任何账号出现二次代理立即封号;不限制组与独任岗一律不得封号。
+    """
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.old = panai_alert.CFG
+        self.addCleanup(setattr, panai_alert, "CFG", self.old)
+        self.NODE = "192.0.2.10"
+        panai_alert.CFG = {
+            "roster": str(Path(self.tmp.name) / "roster.json"),
+            "nodes": [{"code": "N1", "address": self.NODE}],
+            "never_auto_disable_groups": ["总经理专用", "董事长专用", "CTO专用",
+                                          "全栈专用", "架构专用", "管理专用",
+                                          "AI专用", "服务器专用", "会议室专用"],
+            # 覆盖面要与生产一致(17 组)。测试配置漏一组的后果是那一组
+            # 根本不触发,于是"它没被封号"这个绿灯其实什么都没验。
+            "alerts": {"network_watch": {
+                "patterns": ["开发专用-", "总经理专用-", "服务器专用-",
+                             "会议室专用-", "董事长专用-", "管理专用-"],
+                "require": {"cc": "CN"}}},
+        }
+
+    def _vio(self, name):
+        uid = "00000000-0000-4000-8000-000000000001"
+        online = {uid: {"ips": {self.NODE: {"last": 9999999999}}}}
+        roster = {uid: {"name": name}}
+        return panai_alert.network_violations(online, {}, roster), roster, uid
+
+    def test_functional_account_is_banned_immediately(self):
+        vio, roster, _ = self._vio("开发专用-007")
+        self.assertEqual(len(vio), 1)
+        self.assertTrue(vio[0]["chain"], "来源是自有节点即二次代理")
+        self.assertTrue(vio[0]["disable"], "职能组必须立即封号")
+        e = panai_alert.network_events(vio, roster, {})[0]
+        self.assertEqual(e["type"], "account_ban")
+        self.assertIn("已被系统封停", e["msg"])
+        self.assertIn("启用账号", e["msg"], "封号通知必须带解封步骤")
+
+    def test_unlimited_and_solo_groups_are_never_banned(self):
+        """守卫在面板 update_user 里,但**通知也不能说已封号** ——
+        说错了,收到的人会去解一个根本没被封的号。"""
+        for name in ("总经理专用-001", "服务器专用-002", "会议室专用-004"):
+            vio, roster, _ = self._vio(name)
+            self.assertTrue(panai_alert.never_auto_disable(name), name)
+            e = panai_alert.network_events(vio, roster, {})[0]
+            self.assertEqual(e["type"], "network_violation", name)
+            self.assertNotIn("已被系统封停", e["msg"], name)
+            self.assertIn("仅告警未封号", e["msg"], name)
+            self.assertNotIn("启用账号", e["msg"],
+                             "没被封的号不该给解封步骤")
+
+    def test_ban_message_has_no_duplicate_impact_line(self):
+        """正文里"影响"只能出现一次。两处各写一行,读的人会以为漏了什么。"""
+        vio, roster, _ = self._vio("开发专用-007")
+        msg = panai_alert.network_events(vio, roster, {})[0]["msg"]
+        self.assertEqual(msg.count("　影响:"), 1, msg)
