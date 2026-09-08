@@ -848,6 +848,11 @@ class ArchITokenVPNTray:
             ("查看实时日志", self.open_log),
             ("WebRTC 泄漏检测", self.open_webrtc_check),
         ])
+        self.append_submenu("💾 配置备份与恢复", [
+            ("一键备份当前配置", self.backup_config),
+            ("查看已有备份", self.list_backups),
+            ("从备份恢复（先演练，需确认）", self.restore_config),
+        ])
         self.append_submenu("📋 复制代理地址", [
             (f"SOCKS5  127.0.0.1:{AUTO_SOCKS_PORT}", self.copy_socks),
             (f"HTTP    127.0.0.1:{AUTO_HTTP_PORT}", self.copy_http),
@@ -1159,6 +1164,128 @@ class ArchITokenVPNTray:
                           "\n".join(lines))
             self.update_status()
 
+        threading.Thread(target=work, daemon=True).start()
+
+    # ---------------- 配置备份与恢复 ----------------
+    def _backup_mod(self):
+        sys.path.insert(0, str(APP_DIR))
+        import vpn_backup as vb
+        import importlib
+        importlib.reload(vb)
+        return vb
+
+    def backup_config(self, widget):
+        """一键备份。用户身份跑读不到 /etc/sing-box,产出的是**部分备份** ——
+        这件事必须在界面上说出来,不能让人以为手里有全套。"""
+        def work():
+            try:
+                vb = self._backup_mod()
+                tgz, man = vb.create()
+            except Exception as exc:
+                GLib.idle_add(self.show_dialog, "配置备份",
+                              f"备份失败:{type(exc).__name__}: {exc}")
+                return
+            lines = ["【配置备份完成】", "",
+                     f"文件:{tgz}",
+                     f"类型:{'部分备份' if man['partial'] else '完整备份'}",
+                     f"收进 {len(man['files'])} 个文件", ""]
+            for f in man["files"]:
+                lines.append(f"  ✅ {f['path']}")
+            if man["missing"]:
+                lines += ["", "以下没能收进来:"]
+                for m in man["missing"]:
+                    lines.append(f"  ⚠ {m['path']}")
+                    lines.append(f"       {m['why']} —— {m['reason']}")
+                lines += ["",
+                          "这是**部分备份**。要拿到完整的,请在终端执行:",
+                          f"  sudo python3 {APP_DIR}/vpn_backup.py backup"]
+            hold, drop = vb.prune(apply=True)
+            lines += ["", f"保留策略:最多 {vb.KEEP} 份且都在 3 个月内"
+                          f"（现存 {len(hold)} 份，本次清掉 {len(drop)} 份）"]
+            self.notify("配置备份完成" + ("（部分）" if man["partial"] else ""))
+            GLib.idle_add(self.show_dialog, "Arch-GPT-VPN · 配置备份", "\n".join(lines))
+        threading.Thread(target=work, daemon=True).start()
+
+    def list_backups(self, widget):
+        def work():
+            try:
+                vb = self._backup_mod()
+                items = sorted(vb.BACKUP_DIR.glob("panai-config-*.tar.gz"), reverse=True)
+            except Exception as exc:
+                GLib.idle_add(self.show_dialog, "已有备份", f"读取失败:{exc}")
+                return
+            if not items:
+                GLib.idle_add(self.show_dialog, "已有备份",
+                              "还没有备份。用「一键备份当前配置」做一个。")
+                return
+            lines = [f"备份目录:{vb.BACKUP_DIR}", ""]
+            for p in items:
+                try:
+                    m = vb.read_manifest(p)
+                    ok, _ = vb.verify(p)
+                    lines.append(
+                        f"{'✅' if ok else '❌'} {p.name}\n"
+                        f"     {'部分' if m.get('partial') else '完整'} · "
+                        f"{len(m.get('files', []))} 个文件 · "
+                        f"{'校验通过' if ok else '校验不通过,不可用于恢复'}"
+                        + (f" · {m['note']}" if m.get("note") else ""))
+                except Exception as exc:
+                    lines.append(f"❌ {p.name}\n     读不到清单:{type(exc).__name__}")
+            GLib.idle_add(self.show_dialog, "Arch-GPT-VPN · 已有备份", "\n".join(lines))
+        threading.Thread(target=work, daemon=True).start()
+
+    def restore_config(self, widget):
+        """恢复。**先演练给人看,确认后才写回。**
+
+        恢复是会改动生产配置的动作,而且改的是"能不能上网"这一层。
+        直接写回一份没验过的配置,后果是服务以坏配置反复起停 ——
+        RUNBOOK 第 2 节写着"配置校验不过就不要重启"。
+        所以流程固定为:验包 → 验 xray 配置 → 演练给人看 → 确认 → 拍快照 → 写回。
+        """
+        def work():
+            try:
+                vb = self._backup_mod()
+                items = sorted(vb.BACKUP_DIR.glob("panai-config-*.tar.gz"), reverse=True)
+            except Exception as exc:
+                GLib.idle_add(self.show_dialog, "从备份恢复", f"读取失败:{exc}")
+                return
+            if not items:
+                GLib.idle_add(self.show_dialog, "从备份恢复", "还没有任何备份。")
+                return
+            newest = items[0]
+            ok, log = vb.restore(newest, dry_run=True)
+            body = "\n".join(log)
+            if not ok:
+                GLib.idle_add(self.show_dialog, "从备份恢复 · 演练未通过",
+                              body + "\n\n未做任何改动。")
+                return
+            GLib.idle_add(self._confirm_restore, newest, body)
+        threading.Thread(target=work, daemon=True).start()
+
+    def _confirm_restore(self, path, preview):
+        d = Gtk.MessageDialog(transient_for=None, flags=0,
+                              message_type=Gtk.MessageType.WARNING,
+                              buttons=Gtk.ButtonsType.OK_CANCEL,
+                              text="从备份恢复配置?")
+        # 纯文本对话框不渲染 markdown。写 ** 只会把星号原样显示出来 ——
+        # 本项目在托盘确认框上栽过一次,这里不再用任何标记语法。
+        d.format_secondary_text(
+            f"将用 {path.name} 覆盖当前配置。\n"
+            f"写回前会自动给现状拍一张快照,可以再撤销回来。\n"
+            f"需要 root 的文件若写不进去会逐条列出,不会假装成功。\n\n"
+            + preview[:1200])
+        resp = d.run(); d.destroy()
+        if resp != Gtk.ResponseType.OK:
+            self.notify("已取消,未做任何改动")
+            return
+        def work():
+            vb = self._backup_mod()
+            ok, log = vb.restore(path, dry_run=False)
+            self.notify("配置恢复完成" if ok else "配置恢复未完全成功,请看详情")
+            GLib.idle_add(self.show_dialog, "Arch-GPT-VPN · 配置恢复",
+                          "\n".join(log) +
+                          "\n\n恢复后建议跑一次「一键排查修复」确认状态。")
+            self.update_status()
         threading.Thread(target=work, daemon=True).start()
 
     def restart_service(self, widget):

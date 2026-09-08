@@ -1,8 +1,10 @@
 import copy
 import importlib.util
 import json
+import os
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -763,3 +765,156 @@ class SelfCheckTests(unittest.TestCase):
             self.assertIn("tun.consistent", ids, "非 TUN 模式应走一致性判据")
             self.assertNotIn("tun.service", ids, "非 TUN 模式不该要求 TUN 在跑")
             self.assertTrue(ids["tun.consistent"].ok, "TUN 没跑,符合 proxy 模式")
+
+
+class ConfigBackupTests(unittest.TestCase):
+    """配置一键备份与恢复。
+
+    这一族测试守的核心是一条:**不完整的备份必须说出来**。
+    这套配置横跨三个权限域,用户身份跑一定读不到 /etc/sing-box。
+    一个叫"完整配置备份"却缺 TUN 配置的包,比没有备份更危险 ——
+    真要恢复那天,人会以为手里有全套。
+    """
+
+    @staticmethod
+    def _bk():
+        spec = importlib.util.spec_from_file_location(
+            "vpn_backup_under_test", ROOT / "src" / "vpn_backup.py")
+        m = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = m
+        spec.loader.exec_module(m)
+        return m
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+
+    def _with_items(self, bk, items):
+        old = bk.ITEMS
+        self.addCleanup(setattr, bk, "ITEMS", old)
+        bk.ITEMS = items
+
+    def test_missing_file_makes_the_package_partial_and_is_recorded(self):
+        bk = self._bk()
+        present = self.root / "present.json"
+        present.write_text('{"a":1}', encoding="utf-8")
+        self._with_items(bk, [(str(present), "x/present.json", "在的"),
+                              (str(self.root / "nope.json"), "x/nope.json", "不在的")])
+        tgz, man = bk.create(self.root / "out")
+        self.assertTrue(man["partial"], "缺文件就必须标 partial")
+        self.assertIn("-partial", tgz.name, "包名要让人一眼看出不是全套")
+        self.assertEqual([m["path"] for m in man["missing"]],
+                         [str(self.root / "nope.json")])
+        self.assertEqual(len(man["files"]), 1)
+
+    def test_complete_package_is_marked_full(self):
+        bk = self._bk()
+        f = self.root / "a.json"; f.write_text("{}", encoding="utf-8")
+        self._with_items(bk, [(str(f), "x/a.json", "唯一一项")])
+        tgz, man = bk.create(self.root / "out")
+        self.assertFalse(man["partial"])
+        self.assertIn("-full", tgz.name)
+
+    def test_package_is_owner_only(self):
+        """包里有账号 UUID(VLESS 凭据本体)与节点密钥,绝不能落成 644。
+        本项目刚在冷备上栽过一次:/tmp 里一份 644 的全量凭据包躺了 9 天。"""
+        bk = self._bk()
+        f = self.root / "a.json"; f.write_text("{}", encoding="utf-8")
+        self._with_items(bk, [(str(f), "x/a.json", "")])
+        tgz, _ = bk.create(self.root / "out")
+        self.assertEqual(oct(tgz.stat().st_mode)[-3:], "600")
+        self.assertEqual(oct((self.root / "out").stat().st_mode)[-3:], "700")
+
+    def test_verify_catches_tampering(self):
+        bk = self._bk()
+        f = self.root / "a.json"; f.write_text('{"v":1}', encoding="utf-8")
+        self._with_items(bk, [(str(f), "x/a.json", "")])
+        tgz, _ = bk.create(self.root / "out")
+        self.assertTrue(bk.verify(tgz)[0])
+        # 改掉包里的内容,校验必须变红 —— 否则清单里的 sha256 等于没写
+        import tarfile, io
+        extracted = self.root / "ex"; extracted.mkdir()
+        with tarfile.open(tgz, "r:gz") as tf:
+            tf.extractall(extracted, filter="data")
+        (extracted / "x/a.json").write_text('{"v":666}', encoding="utf-8")
+        with tarfile.open(tgz, "w:gz") as tf:
+            for p in sorted(extracted.rglob("*")):
+                if p.is_file():
+                    tf.add(p, arcname=str(p.relative_to(extracted)))
+        ok, problems = bk.verify(tgz)
+        self.assertFalse(ok)
+        self.assertTrue(any("校验和不符" in x for x in problems))
+
+    def test_restore_refuses_a_tampered_package(self):
+        bk = self._bk()
+        f = self.root / "a.json"; f.write_text("{}", encoding="utf-8")
+        self._with_items(bk, [(str(f), "x/a.json", "")])
+        tgz, _ = bk.create(self.root / "out")
+        with mock.patch.object(bk, "verify", return_value=(False, ["伪造的问题"])):
+            ok, log = bk.restore(tgz, dry_run=False)
+        self.assertFalse(ok)
+        self.assertIn("拒绝恢复", log[0])
+
+    def test_restore_refuses_when_xray_config_fails_its_own_test(self):
+        """RUNBOOK 第 2 节:配置校验不过就不要重启。恢复同理 ——
+        坏配置写进去再重启,只会让服务以坏配置反复起停。"""
+        bk = self._bk()
+        f = self.root / "config.json"; f.write_text('{"outbounds":[]}', encoding="utf-8")
+        self._with_items(bk, [(str(f), "xray/config.json", "")])
+        tgz, _ = bk.create(self.root / "out")
+        with mock.patch.object(bk, "_xray_test", return_value=(False, "bad config")):
+            ok, log = bk.restore(tgz, dry_run=False)
+        self.assertFalse(ok)
+        self.assertTrue(any("自检不通过,拒绝恢复" in x for x in log))
+
+    def test_unverifiable_xray_config_is_not_treated_as_passed(self):
+        """取不到 xray 二进制时是"没能验",不是"验过了"。
+        把没看到折成通过,正是本项目反复栽跟头的那类错误。"""
+        bk = self._bk()
+        f = self.root / "config.json"; f.write_text("{}", encoding="utf-8")
+        self._with_items(bk, [(str(f), "xray/config.json", "")])
+        tgz, _ = bk.create(self.root / "out")
+        with mock.patch.object(bk, "_xray_test", return_value=(None, "找不到二进制")):
+            ok, log = bk.restore(tgz, dry_run=True)
+        self.assertTrue(ok, "无法校验不该阻断演练")
+        self.assertTrue(any("无法校验" in x for x in log),
+                        "但必须在日志里如实说出来,不能静默当成通过")
+
+    def test_dry_run_writes_nothing(self):
+        bk = self._bk()
+        target = self.root / "live.json"
+        target.write_text('{"original":true}', encoding="utf-8")
+        self._with_items(bk, [(str(target), "x/live.json", "")])
+        tgz, _ = bk.create(self.root / "out")
+        target.write_text('{"changed":true}', encoding="utf-8")
+        ok, _ = bk.restore(tgz, dry_run=True)
+        self.assertTrue(ok)
+        self.assertEqual(json.loads(target.read_text(encoding="utf-8")),
+                         {"changed": True}, "演练不得写回")
+
+    def test_real_restore_round_trips_and_snapshots_first(self):
+        """恢复本身也要能撤销:写回前先给现状拍快照。"""
+        bk = self._bk()
+        target = self.root / "live.json"
+        target.write_text('{"v":1}', encoding="utf-8")
+        self._with_items(bk, [(str(target), "x/live.json", "")])
+        tgz, _ = bk.create(self.root / "out")
+        target.write_text('{"v":2}', encoding="utf-8")
+        ok, log = bk.restore(tgz, dry_run=False, snapshot_dir=self.root / "snap")
+        self.assertTrue(ok, log)
+        self.assertEqual(json.loads(target.read_text(encoding="utf-8")), {"v": 1})
+        self.assertTrue(any("已拍快照" in x for x in log))
+        self.assertTrue(list((self.root / "snap").glob("panai-config-*.tar.gz")))
+
+    def test_prune_keeps_three(self):
+        bk = self._bk()
+        d = self.root / "out"; d.mkdir()
+        for i in range(6):
+            p = d / ("panai-config-2026090%d-000000-full.tar.gz" % i)
+            p.write_bytes(b"x")
+            os.utime(p, (time.time() - i * 86400, time.time() - i * 86400))
+        hold, drop = bk.prune(d, apply=True)
+        self.assertEqual(len(hold), 3)
+        self.assertEqual(len(drop), 3)
+        self.assertEqual(len(list(d.glob("*.tar.gz"))), 3)

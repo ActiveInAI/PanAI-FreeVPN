@@ -794,10 +794,27 @@ def recent(n=20):
 
 # ---------- 自检:发一条测试告警(端点用) ----------
 def test_alert():
-    e = _ev("new_ip", "", "测试", "🔔 这是一条 Arch-GPT-VPN 告警自检消息(走全部已配路由)", [], "selftest")
+    """投递自检。**只私发管理员,不进任何群。**
+
+    2026-09-07 我用真实群验过一次投递,三条自检消息落进了部门群与告警主群,
+    只能逐条撤回。验证投递通不通是运维的事,不该占用同事的消息流 ——
+    而且一条写着"这是测试"的高危红字,比不测更容易让人以后忽略真的告警。
+    群路由只在**真事件**发生时才用。
+    """
+    a = _acfg()
+    e = _ev("new_ip", "", "自检", "🔔 Arch-GPT-VPN 告警投递自检(仅私发,未进任何群)",
+            [], "selftest")
     e["label"] = "🔔 自检"
-    e["severity"] = "high"   # 自检用高危,顺带验证 @人
-    ch = _push_event(e)
+    e["severity"] = "high"
+    dm = list((a.get("ban_notify") or {}).get("dm") or [])
+    for w in ("network_watch", "offsite_watch"):
+        dm += list((a.get(w) or {}).get("dm") or [])
+    ch = []
+    for who in dict.fromkeys(dm):
+        if _send_feishu_dm(e, who):
+            ch.append("feishu-dm")
+    if not dm:
+        ch.append("(未配置私发收件人,无处可发 —— 请先配 alerts.ban_notify.dm)")
     a = _acfg()
     return {"sent_channels": ch, "routes": len(_routes()),
             "feishu_configured": bool((a.get("feishu") or {}).get("app_secret")),

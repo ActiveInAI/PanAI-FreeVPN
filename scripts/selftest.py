@@ -927,6 +927,52 @@ echo "UNIT $([ -f "$D/etc/systemd/system/panai-panel-api.service" ] && echo yes 
         chk("P", "gen-guides.py 已退役", not (root / "scripts" / "gen-guides.py").exists(),
             "仍在 scripts/ 下" if (root / "scripts" / "gen-guides.py").exists() else "已移除")
 
+        # 备份与恢复:让它**照真实配置跑一遍**,不是只看文件在不在。
+        # "脚本存在"证明不了它能产出一个可校验、可恢复的包 ——
+        # 本项目的规矩是能 dry-run 就别只读文件。
+        r = subprocess.run(
+            [sys.executable, str(root / "src" / "vpn_backup.py"), "backup",
+             "--note", "selftest"],
+            capture_output=True, text=True, timeout=120)
+        made = "已生成" in (r.stdout or "")
+        chk("P", "配置备份可产出", made,
+            (r.stdout or r.stderr or "").strip().splitlines()[0][:90] if (r.stdout or r.stderr)
+            else "无输出")
+        if made:
+            import glob as _g
+            bks = sorted(_g.glob(str(pathlib.Path.home() /
+                                     ".local/share/panai-freevpn/backups/panai-config-*.tar.gz")),
+                         reverse=True)
+            if bks:
+                r2 = subprocess.run(
+                    [sys.executable, str(root / "src" / "vpn_backup.py"), "verify", bks[0]],
+                    capture_output=True, text=True, timeout=60)
+                chk("P", "备份包校验通过", "通过" in (r2.stdout or ""),
+                    (r2.stdout or "").strip()[:80])
+                # 恢复演练必须能跑通,且**绝不写回**
+                r3 = subprocess.run(
+                    [sys.executable, str(root / "src" / "vpn_backup.py"), "restore", bks[0]],
+                    capture_output=True, text=True, timeout=120)
+                chk("P", "恢复演练可跑通且未写回",
+                    r3.returncode == 0 and "未写回" in (r3.stdout or ""),
+                    "演练正常" if r3.returncode == 0 else (r3.stdout or r3.stderr)[-90:])
+
+        # 客户端离线自检本身也要能跑。它是托盘「诊断与修复」的判据来源,
+        # 它坏了,托盘给出的结论就是错的 —— 2026-09-07 就是这么出的事。
+        r = subprocess.run(
+            [sys.executable, str(root / "src" / "vpn_selfcheck.py")],
+            capture_output=True, text=True, timeout=120)
+        ran = "客户端配置可解析" in (r.stdout or "")
+        chk("P", "客户端离线自检可运行", ran,
+            "工具正常" if ran else (r.stderr or r.stdout or "")[-80:])
+        if ran:
+            # 工具能跑、和本机是否健康,是两件事。分开报 ——
+            # 合成一条会出现"PASS,详情:❌ 2 项致命"这种自相矛盾的行,
+            # 而自相矛盾的判据正是本项目今天刚栽过的那类错误。
+            head = (r.stdout or "").strip().splitlines()[0]
+            chk("P", "本机客户端状态(spark02)", head.startswith("✅"),
+                head[:90], warn_only=True)
+
     print("=" * 78)
     dt = time.time() - t0
     print(f"结论:{len(PASSES)} 项通过 · {len(WARNS)} 项提示 · {len(FAILS)} 项失败"
