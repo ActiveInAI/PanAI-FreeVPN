@@ -572,14 +572,18 @@ def _geo_enrich(ips, geo):
     """
     if _GEO is None:
         return
-    # 未缓存的要查;**已缓存但缺新字段的也要重查**。
-    # 本地库是离线的,重查一次几乎不要钱,而不重查的代价是:
-    # 2026-09-08 加的 net_type / geo_reliable 只对新出现的 IP 生效,
-    # 老 IP 永远停在旧结论上 —— 于是"归属地精度提高了"这句话对现有账号全是假的。
-    # 判据里那些 `.get("net_type")` 会一直拿到 None、一直走关键词回退。
+    # 未缓存的要查;**schema 落后的也要重查**。
+    # 本地库是离线的,重查一次几乎不要钱,而不重查的代价是:新字段只对新出现的
+    # IP 生效,老 IP 永远停在旧结论上 —— 于是"归属地精度提高了"这句话
+    # 对现有账号全是假的。
+    #
+    # 判据一开始写的是"缺 net_type 就重查",结果紧接着加 lat/lon 时又不重查了 ——
+    # 按**具体字段**判,每加一个字段都要改一次判据,漏改就静默失效。
+    # 按 schema 版本判则一次到位。
+    want = getattr(_GEO, "SCHEMA", 1)
     todo = [ip for ip in ips
             if _is_public(ip)
-            and (ip not in geo or "net_type" not in (geo.get(ip) or {}))]
+            and int((geo.get(ip) or {}).get("schema") or 0) < want]
     for ip in todo:
         try:
             g = _GEO.lookup(ip)
@@ -822,9 +826,12 @@ def ban_account(uuid, roster, mark, ips=()):
 
 
 def _disable_account(v, roster):
-    """兼容旧调用点:二次代理封号。"""
+    """入网违规封号。留痕要写清**是哪一类**,不能一律写"二次代理" ——
+    机房接入与二次代理是两回事,事后翻 comment 的人分不出来就无从判断。
+    """
+    kind = "二次代理" if v.get("chain") else (v.get("kind") or "入网违规")
     return ban_account(v.get("uuid"), roster,
-                       f"二次代理封号 来源{v.get('ip')}", [v.get("ip")])
+                       f"{kind}封号 来源{v.get('ip')}", [v.get("ip")])
 
 
 # ---- 实时在线 IP(statsonlineiplist,每节点)----

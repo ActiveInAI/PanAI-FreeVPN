@@ -375,10 +375,22 @@ def network_violations(online, geo, roster):
                 # 那一行是这条规则以前绕不过去的原因:面板把 action 调成 alert,
                 # 外网登录照样被限速,因为那个分支根本不看 action。
                 act = str(watch.get("action") or "alert").lower()
-                out.append({"uuid": uuid, "name": name, "ip": ip, "geo": g,
-                            "level": "violation", "strikes": strikes[k], "kind": kind,
-                            "throttle": (act == "throttle"),
-                            "kick": (act == "kick" and strikes[k] >= strikes_need)})
+                # 「登录地点」与「账号跑在服务器上」是两件事,处置也分开配。
+                #   action              —— 管地点(出境/异地/非电信),现行口径 alert
+                #   server_source_action —— 管机房与第三方代理接入
+                # 合成一个开关的后果:要么为了拦二次代理而把出差的人一起限速,
+                # 要么为了让人全球能连而把架在服务器上的账号一并放行。
+                if kind in ("机房接入", "第三方代理接入"):
+                    act = str(watch.get("server_source_action") or "alert").lower()
+                item = {"uuid": uuid, "name": name, "ip": ip, "geo": g,
+                        "level": "violation", "strikes": strikes[k], "kind": kind,
+                        "throttle": (act == "throttle"),
+                        "kick": (act == "kick" and strikes[k] >= strikes_need)}
+                if act == "ban" and kind in ("机房接入", "第三方代理接入"):
+                    # 封号仍要过面板的中心守卫(auto=true 对不限制组一律拒绝),
+                    # 所以这里只表达意图,落地与否由那道守卫决定。
+                    item["disable"] = True
+                out.append(item)
                 continue
             strikes.pop(k, None)
             if warn_if and not _net_ok(g, warn_if):
@@ -409,9 +421,19 @@ def _violation_kind(g, require):
     net_type 缺失(老缓存)时才回退到关键词,保证升级不丢判定。
     """
     nt = g.get("net_type")
+    # 机房 / 第三方代理 = **账号跑在服务器上,不在人手里**。
+    # 这不是"登录地点"问题,与"所有账号允许全球网络登录"的决令不冲突 ——
+    # 那条说的是人在哪都可以连,不是"账号可以架在服务器上对外转发"。
+    # 两者混为一谈的后果:要么把出差的人误伤,要么把二次代理放行。
+    if nt == "proxy":
+        return "第三方代理接入"
     if nt == "datacenter":
-        return "外网登录"          # 机房/云主机 = 账号跑在服务器上,不在人手里
-    if nt in ("mobile", "broadband", "edu"):
+        return "机房接入"
+    if nt == "carrier_idc":
+        # 运营商 IDC 段同时装着云主机与企业专线,单凭它下不了"跑在服务器上"
+        # 的结论 —— 实测公司自己的机房专线就在这类段里。只提示,继续按地点判。
+        pass
+    if nt in ("mobile", "broadband", "edu", "carrier_idc"):
         pass                       # 消费级网络,继续按地点判
     else:
         blob = ((g.get("isp") or "") + " " + (g.get("as") or "")).lower()
@@ -533,10 +555,22 @@ def network_events(violations, roster=None, online=None):
             key = f"netwarn:{v['ip']}"
         else:
             kind = v.get("kind") or "非授权网络"
+            if v.get("disable") and not never_auto_disable(v["name"]):
+                # 机房/第三方代理接入且配置为封号。与二次代理走同一条通知模板,
+                # 收到的人需要的信息完全一样(尤其是解封步骤)。
+                e = ban_event(v["uuid"], v["name"], kind,
+                              f"　网络:{net}\n　地址:{v['ip']} · {where}\n"
+                              f"　设备:{ctx}\n", [v["ip"]])
+                e["at"] = at
+                e["dm"] = sorted(set(list(e.get("dm") or []) + dm))
+                evs.append(e)
+                continue
             if v.get("throttle"):
                 act = f",已限速至 {_RATE_SOFT_TEXT}(不断线)"
             elif v.get("kick"):
                 act = ",已断开该账号连接"
+            elif v.get("disable"):
+                act = ",该组由中心守卫豁免自动停用,仅告警;如需停用请在面板手工操作"
             else:
                 act = ",仅提示不处置(全球网络均允许登录)"
             msg = (f"账号「{v['name']}」{kind}\n"

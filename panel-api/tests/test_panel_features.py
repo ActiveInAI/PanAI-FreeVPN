@@ -970,6 +970,32 @@ class GeoAccuracyTests(unittest.TestCase):
         self.assertEqual(nt, g.NET_BROADBAND)
         self.assertFalse(nat)
 
+    def test_carrier_idc_is_not_enough_to_conclude_server(self):
+        """运营商 IDC 段同时装着云主机与**企业专线**,不足以判"跑在服务器上"。
+
+        这条是实测逼出来的:第一版把 "idc"/"server" 直接塞进机房关键词,
+        结果 11 个账号被判成跑在服务器上,其中包括总经理 ——
+        而群里明确说过"机房专线也可以",那多半就是公司自己的专线。
+        按那个结论去封号,会封掉在公司专线上正常办公的人。
+        拆开之后同一批数据只剩 6 个账号,总经理不在其中。
+        """
+        g = self._geo()
+        for as_field in ("AS4837 UNICOM-SHENZHEN-IDC China Unicom Guangdong IDC",
+                         "AS4134 CT-DONGGUAN-IDC CHINANET Guangdong province"):
+            nt, _ = g.classify_network(as_field)
+            self.assertEqual(nt, g.NET_CARRIER_IDC, as_field)
+            self.assertNotIn(nt, g.SERVER_SIDE,
+                             "运营商 IDC 段不得用来下「跑在服务器上」的结论")
+
+    def test_real_cloud_still_counts_as_server_side(self):
+        """拆分不能把真云厂商一起放过 —— 那样等于把判据关了。"""
+        g = self._geo()
+        for as_field in ("AS45090 TENCENT-NET-AP Shenzhen Tencent Computer Systems",
+                         "AS36352 AS-COLOCROSSING"):
+            nt, _ = g.classify_network(as_field)
+            self.assertEqual(nt, g.NET_DATACENTER, as_field)
+            self.assertIn(nt, g.SERVER_SIDE)
+
     def test_unknown_network_is_unknown_not_broadband(self):
         """认不出来就说认不出来。默认归到固网会让机房 IP 悄悄变成"合规"。"""
         g = self._geo()
@@ -1049,10 +1075,30 @@ class ImpossibleTravelTests(unittest.TestCase):
 class ViolationKindTests(unittest.TestCase):
     def test_datacenter_is_classified_from_net_type_not_keywords(self):
         """同一个 IP,画像页与告警必须说同一件事。
-        两处各用关键词判一遍,迟早漂移成两种结论。"""
+        两处各用关键词判一遍,迟早漂移成两种结论。
+
+        注意判定结果是「机房接入」而不是笼统的「外网登录」:
+        机房接入说的是"账号跑在服务器上",与"人在哪登录"是两件事,
+        处置也分开配(server_source_action / action)。合成一类的后果是
+        要么为了拦服务器接入把出差的人一起限速,要么反过来一起放行。
+        """
         g = {"net_type": "datacenter", "isp": "China Telecom", "cc": "CN",
              "region": "Guangdong"}
-        self.assertEqual(panai_alert._violation_kind(g, {"cc": "CN"}), "外网登录")
+        self.assertEqual(panai_alert._violation_kind(g, {"cc": "CN"}), "机房接入")
+
+    def test_third_party_proxy_is_its_own_kind(self):
+        """第三方代理商与机房分开:机房可能是公司自己的跳板,代理商不是。"""
+        g = {"net_type": "proxy", "isp": "NordVPN", "cc": "NL"}
+        self.assertEqual(panai_alert._violation_kind(g, {"cc": "CN"}),
+                         "第三方代理接入")
+
+    def test_location_kinds_are_unchanged(self):
+        """地点类判定不受这次拆分影响 —— 它们仍然只提示不处置。"""
+        g = {"net_type": "broadband", "isp": "China Telecom", "cc": "CN",
+             "region": "Jiangsu"}
+        self.assertEqual(
+            panai_alert._violation_kind(g, {"cc": "CN", "region": "Guangdong"}),
+            "异地登录")
 
     def test_mobile_is_judged_by_location_not_called_foreign(self):
         g = {"net_type": "mobile", "isp": "China Mobile", "cc": "CN",

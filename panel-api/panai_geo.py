@@ -48,6 +48,19 @@ _ip2r = None
 _asn = None
 _city = None
 
+# 查询结果的 schema 版本。**每次给 lookup() 加字段就要 +1。**
+# 缓存按它判断要不要重查:不加版本号的话,新字段只对新出现的 IP 生效,
+# 老 IP 永远停在旧结论上 —— 于是"精度提高了"这句话对现有账号全是假的。
+# 2026-09-08 连着踩了两次:先加 net_type,缓存不重查;换成按 net_type 判,
+# 紧接着加 lat/lon,又不重查了。用版本号才不会有第三次。
+#   1 = country/cc/region/city/isp/as
+#   2 = + net_type/mobile_nat/confidence/geo_reliable
+#   3 = + lat/lon/geo_precision/coord_note/geo_sources
+#   4 = + net_type 增加 proxy 一类(第三方 VPN/代理与机房分开)
+#   5 = + carrier_idc 一类(运营商 IDC 段可能是企业专线,与真云厂商分开)
+#   6 = + 两库省份冲突时改用省级质心(geo_precision=province)
+SCHEMA = 6
+
 # ── 网络类型判定 ─────────────────────────────────────────────────────────
 # 判"这是不是本人在用"靠的不是城市,是**网络类型**。
 # 一个深圳电信的固网 IP 与一个深圳腾讯云的机房 IP,城市完全相同,
@@ -73,27 +86,129 @@ _DC_KEYS = ("tencent", "alibaba", "aliyun", "huawei cloud", "ucloud", "kingsoft"
             "baidu", "amazon", "aws", "google", "microsoft", "azure", "digitalocean",
             "linode", "vultr", "ovh", "hetzner", "choopa", "contabo", "leaseweb",
             "colocation", "colocrossing", "datacamp", "m247", "cogent", "gtt",
-            "hosting", "server", "cloud", "vps", "idc", "data center", "datacenter",
+            "hosting", "cloud", "vps", "data center", "datacenter",
             "kuroit", "it7", "bandwagon", "kiwivm", "quadranet", "psychz")
+# 运营商自己的 IDC 段。**必须与真云厂商分开**,原因是实测发现的:
+# 中国的企业宽带 / 机房专线经常就分配在 UNICOM-SHENZHEN-IDC、CT-DONGGUAN-IDC
+# 这类段里 —— 也就是说这个段里既有云主机,也有公司办公专线。
+#
+# 2026-09-08 我把 "idc"/"server" 直接塞进 _DC_KEYS,结果 11 个账号被判成
+# "跑在服务器上",其中包括总经理 —— 而群里明确说过"机房专线也可以",
+# 那多半就是公司自己的专线。按这个结论去封号会封掉正常办公的人。
+#
+# 所以单列一类:它只是**可能**是服务器,不足以据此处置,只能提示 + 人工看。
+_CARRIER_IDC_KEYS = ("-idc", "idc ", " idc", "idc-", "-server", "server ")
 _EDU_KEYS = ("cernet", "education", "university", "academy", "cstnet", "cas ")
+# 第三方 VPN / 代理 / 匿名网络的运营方。与"机房"分开一类,因为含义不同:
+# 机房可能是公司自己的跳板机,而这些是**专门卖代理的**,出现在员工账号上
+# 基本只有一种解释 —— 我们的服务正被经由另一层代理使用,或者反过来被转发出去。
+_PROXY_KEYS = ("nordvpn", "expressvpn", "surfshark", "cyberghost", "privateinternet",
+               "mullvad", "protonvpn", "proton ag", "windscribe", "ivpn",
+               "tunnelbear", "hidemyass", "purevpn", "vyprvpn", "torguard",
+               "astrill", "strongvpn", "zenmate", "hotspot shield", "anchorfree",
+               "psiphon", "lantern", "shadowsocks", "v2ray", "trojan-go",
+               "packethub", "datapacket", "flokinet", "njal.la", "1337",
+               "privatelayer", "perfect privacy", "oxylabs", "brightdata",
+               "luminati", "smartproxy", "soax", "iproyal", "packetstream",
+               "proxyrack", "zenrows", "webshare",
+               "tor exit", "tor-exit", "torservers", "relay")
+# Tor 出口与公开代理常见的 ASN(可路由的、以匿名转发为业务)
+_PROXY_AS = {
+    60729,    # Zwiebelfreunde / Tor
+    43350,    # NForce(大量 Tor 出口)
+    4224,     # Calyx Institute
+    53667,    # FranTech / BuyVM(大量代理)
+    62744,    # Quintex Alliance(Tor)
+    197422,   # Tetaneutral(Tor)
+    208294,   # Markus Koch(Tor)
+    205100,   # F3 Netze(Tor)
+}
 
 NET_MOBILE = "mobile"          # 移动蜂窝(运营商级 NAT,位置不可信)
 NET_BROADBAND = "broadband"    # 固网宽带(位置相对可信)
-NET_DATACENTER = "datacenter"  # 机房 / 云主机
+NET_DATACENTER = "datacenter"  # 真云厂商 / 主机商机房
+NET_CARRIER_IDC = "carrier_idc"  # 运营商 IDC 段(可能是企业专线,不足以据此处置)
+NET_PROXY = "proxy"            # 第三方 VPN / 代理 / 匿名网络
 NET_EDU = "edu"                # 教育科研网
 NET_UNKNOWN = "unknown"
 
 NET_LABEL = {NET_MOBILE: "移动蜂窝", NET_BROADBAND: "固网宽带",
-             NET_DATACENTER: "机房/云主机", NET_EDU: "教育科研网",
-             NET_UNKNOWN: "未知网络"}
+             NET_DATACENTER: "云主机/主机商", NET_CARRIER_IDC: "运营商IDC段(可能是企业专线)",
+             NET_PROXY: "第三方代理/VPN",
+             NET_EDU: "教育科研网", NET_UNKNOWN: "未知网络"}
+
+# 这两类出现在员工账号上,都意味着"账号不在人手里,在一台服务器上"。
+# 判据要用它,而不是各处再写一遍集合 —— 写两遍必然漂移。
+# 足以支撑"账号跑在服务器上"这个结论的两类。
+# **运营商 IDC 段不在其中** —— 它同时装着云主机和企业专线,
+# 用它下结论会误伤在公司专线上办公的人。
+SERVER_SIDE = (NET_DATACENTER, NET_PROXY)
+
+
+# 中国省级质心。**这张表是从生产数据推出来的,不是手写的。**
+#
+# 用途:中国大陆 IP 的坐标来自 DB-IP,而 DB-IP 的中国定位不可靠 ——
+# 两库省份不一致时坐标必须丢弃,丢弃之后就没有坐标可用于距离判定。
+# 这张表是那种情况下的退路:按 ip2region 判定的省给一个省级坐标。
+#
+# 推导方法(scripts 里可复算):对每条 DB-IP 的 CN 段,用 ip2region 查它属于哪个省,
+# 把该省全部 DB-IP 坐标取中位数。三道闸门,缺一不可:
+#   1. 两库都得说是中国 —— 不加这条,表里会混进 California / England;
+#   2. 剔除全局兜底坐标(39.9042,116.407)—— DB-IP 把 14.3%% 的中国 IP 兜底放在北京,
+#      不剔除的话河北、内蒙古、台湾的中位数会正好等于北京;
+#   3. 离散度闸门:中位数 2° 半径内样本占比须 ≥55%% —— 内蒙古、台湾、香港、河北
+#      的样本散布全国,中位数落在江西或安徽,毫无意义。
+#
+# 33 个省进,29 个出。**被拒的四个就是没有,不编。**
+# 精度是省级(±100~300km),只够支撑 300km 起判的"不可能旅行",
+# 不能用来说"这个人在哪个区"。
+PROVINCE_CENTROID = {
+    "Anhui": (31.851, 117.229),
+    "Beijing": (39.9222, 116.36),
+    "Chongqing": (29.5657, 106.551),
+    "Fujian": (26.0998, 119.297),
+    "Gansu": (36.0594, 103.826),
+    "Guangdong": (23.1317, 113.266),
+    "Guangxi": (24.3255, 109.415),
+    "Guizhou": (26.5982, 106.717),
+    "Hainan": (20.0442, 110.242),
+    "Heilongjiang": (45.7452, 126.642),
+    "Henan": (34.7472, 113.633),
+    "Hubei": (30.5776, 114.305),
+    "Hunan": (28.1142, 112.983),
+    "Jiangsu": (32.0584, 118.842),
+    "Jiangxi": (28.6742, 115.91),
+    "Jilin": (43.8378, 125.389),
+    "Liaoning": (41.7922, 123.429),
+    "Ningxia": (38.4712, 106.259),
+    "Qinghai": (36.6209, 101.78),
+    "Shaanxi": (34.2649, 108.954),
+    "Shandong": (36.6518, 117.12),
+    "Shanghai": (31.2304, 121.474),
+    "Shanxi": (37.8706, 112.563),
+    "Sichuan": (30.6509, 104.076),
+    "Tianjin": (39.0851, 117.199),
+    "Tibet": (29.6472, 91.1174),
+    "Xinjiang": (43.7934, 87.6271),
+    "Yunnan": (25.0453, 102.71),
+    "Zhejiang": (30.0464, 120.154),
+}
+# 明确记下没有质心的省,让下游知道"这里是真的没有",而不是查表漏了。
+PROVINCE_NO_CENTROID = ("Hebei", "Inner Mongolia", "Taiwan", "Hong Kong")
 
 
 def classify_network(as_field, isp=""):
     """按 ASN 机构名判网络类型。返回 (类型, 是否运营商级NAT)。
 
-    顺序有讲究:机房关键词要在运营商关键词**之前**判。
-    "TENCENT-NET-AP Shenzhen Tencent Computer Systems" 里既没有 chinanet,
-    但很多云厂商的机构名里确实带着母公司的运营商字样,先判机房才不会漏。
+    判定顺序是有讲究的,从最具体到最宽泛:
+
+        代理商 → 机房 → 教育网 → 移动蜂窝 → 固网 → 未知
+
+    · **代理商在机房之前**:很多代理商自己就租机房,机构名里同时带着
+      "cloud/hosting"和自己的品牌。先判机房会把 NordVPN 归成普通云主机,
+      而两者含义不同 —— 云主机可能是公司自己的跳板,代理商不是。
+    · **机房在运营商之前**:运营商自家的云(CHINATELECOM-CTCLOUD、
+      CHINA169 Unicom Cloud)两类关键词都含,判反了会把云主机放行成消费级宽带。
     """
     blob = ((as_field or "") + " " + (isp or "")).lower()
     if not blob.strip():
@@ -102,8 +217,17 @@ def classify_network(as_field, isp=""):
     m = re.match(r"as(\d+)", blob.strip())
     if m:
         asn = int(m.group(1))
+    # 代理商要在机房**之前**判:很多代理商本身就租机房,机构名里常同时带着
+    # "cloud/hosting"与自己的品牌名。先判机房就会把 NordVPN 归成普通云主机,
+    # 而这两件事的含义不同 —— 云主机可能是公司自己的跳板,代理商不是。
+    if asn in _PROXY_AS or any(k in blob for k in _PROXY_KEYS):
+        return NET_PROXY, False
     if any(k in blob for k in _DC_KEYS):
         return NET_DATACENTER, False
+    # 运营商 IDC 要在运营商关键词之前判,否则会被归成普通固网宽带,
+    # 那样连"可能是服务器"这个提示都没有了。
+    if any(k in blob for k in _CARRIER_IDC_KEYS):
+        return NET_CARRIER_IDC, False
     if any(k in blob for k in _EDU_KEYS):
         return NET_EDU, False
     if asn in _MOBILE_AS or any(re.search(k, blob) for k in _MOBILE_KEYS):
@@ -235,7 +359,16 @@ def build(asn_tsv_gz, city_csv_gz, out_dir=None):
             s, e = _u32(p[0]), _u32(p[1])
             if s is None or e is None:
                 continue
-            rows.append((s, e, f"{p[3]}\t{p[4]}\t{p[5]}"))
+            # DB-IP City Lite 共 8 列:start,end,continent,country,stateprov,city,lat,lon。
+            # 第 7、8 列的经纬度**一直就在源数据里**,只是从来没被存进索引 ——
+            # 于是"不可能旅行"判据要 lat 才做,而本地库永远给不出 lat,
+            # 这条判据对所有新 IP 实际上早就不工作了,只在 ip-api 时代的
+            # 旧缓存条目上还会触发。存进来,它才真的能用。
+            lat = p[6] if len(p) > 6 else ""
+            lon = p[7] if len(p) > 7 else ""
+            if lat in ("0", "0.0"):        # DB-IP 用 0,0 表示未知,不是几内亚湾
+                lat = lon = ""
+            rows.append((s, e, f"{p[3]}\t{p[4]}\t{p[5]}\t{lat}\t{lon}"))
     rows.sort(key=lambda r: r[0])
     n2, s2 = _write_idx(out / "city.idx", rows)
     return {"asn": (n1, s1), "city": (n2, s2)}
@@ -299,16 +432,24 @@ def lookup(ip):
         return None
     _load()
     out = {"country": None, "cc": None, "region": None, "city": None,
-           "isp": None, "as": None}
+           "isp": None, "as": None, "lat": None, "lon": None}
+    dbip_region = None          # DB-IP 自己判的省,留着与 ip2region 交叉验证
 
-    # 1. 国家与(境外)省市:DB-IP
+    # 1. 国家与(境外)省市 + 经纬度:DB-IP
     if _city:
         r = _city.query(v)
         if r:
-            cc, region, city = (r.split("\t") + ["", ""])[:3]
+            f = (r.split("\t") + ["", "", "", "", ""])[:5]
+            cc, region, city, lat, lon = f
             out["cc"] = cc or None
             out["region"] = region or None
             out["city"] = city or None
+            dbip_region = region or None
+            try:
+                if lat and lon:
+                    out["lat"], out["lon"] = float(lat), float(lon)
+            except ValueError:
+                pass
 
     # 2. 运营商与 ASN:IPtoASN(BGP 路由表的事实)
     if _asn:
@@ -371,15 +512,63 @@ def lookup(ip):
     if not out["country"]:
         out["country"] = CC_NAME.get(out["cc"] or "", out["cc"])
 
+    # 中国大陆的坐标要**交叉验证**才能用。
+    #
+    # 坐标来自 DB-IP,而 DB-IP 的中国定位不可靠(它把 39.144.156.30 判成
+    # "江苏 Qinhong",那是个不存在的地名;把奥克兰判成西西里)。
+    # 城市名我们已经改用 ip2region 了,但坐标没有第二个来源可换 ——
+    # 唯一诚实的做法是拿两家的**省**互相对一下:
+    #   · 两家说的是同一个省 → DB-IP 至少定位到了对的省,坐标可用(市级精度);
+    #   · 两家不一致        → DB-IP 定错了,它的坐标也就没有意义,丢掉。
+    # 丢掉比留着强:一个错的坐标会算出错的距离,而错的距离会变成
+    # "时速 69291km/h"这种没人会再看的告警。
+    out["geo_sources"] = []
+    if out["region_src"]:
+        out["geo_sources"].append(out["region_src"])
+    if out["lat"] is not None:
+        out["geo_sources"].append("db-ip:coord")
+    if out["cc"] == "CN" and out["lat"] is not None:
+        if dbip_region and out["region"] and dbip_region != out["region"]:
+            # 两库省份不一致 = DB-IP 定错了,它给的坐标随之作废。
+            # 但直接留空会让"不可能旅行"对这类 IP 彻底失效(114.114.114.114
+            # 就是这种情况:城市判得对是南京,坐标却被 DB-IP 放到了山东)。
+            # 退路是按 **ip2region 判定的省**给一个省级质心 —— 那张表是从
+            # 生产数据推出来并过了三道闸门的,不是手写的。
+            cen = PROVINCE_CENTROID.get(out["region"])
+            if cen:
+                out["lat"], out["lon"] = cen
+                out["coord_note"] = (
+                    "DB-IP 判为 %s、ip2region 判为 %s,两家不一致;"
+                    "已改用 %s 的省级质心(精度 ±100~300km)"
+                    % (dbip_region, out["region"], out["region"]))
+                out["geo_sources"] = [x for x in out["geo_sources"]
+                                      if x != "db-ip:coord"] + ["province-centroid"]
+                out["_province_coord"] = True
+            else:
+                out["lat"] = out["lon"] = None
+                out["coord_note"] = (
+                    "DB-IP 判为 %s、ip2region 判为 %s,两家不一致;"
+                    "%s 无可信省级质心(样本过散),坐标不可用"
+                    % (dbip_region, out["region"], out["region"]))
+                out["geo_sources"] = [x for x in out["geo_sources"]
+                                      if x != "db-ip:coord"]
+        elif dbip_region and out["region"]:
+            out["coord_note"] = "两家省份一致(%s),坐标按市级精度采信" % out["region"]
+    out["geo_precision"] = ("province" if out.pop("_province_coord", False)
+                            else ("city" if out["lat"] is not None else "none"))
+    out["schema"] = SCHEMA
+
     # 位置可信度。距离类判据(不可能旅行)必须只在 geo_reliable 为真时才做 ——
     # 移动蜂窝的出口 IP 对应省级网关,同一个人一分钟内可以"从深圳跳到南京",
     # 而他根本没动。2026-09-07 主群里那条"时速 69291km/h"就是这么来的。
     if out["mobile_nat"]:
         out["confidence"] = "low"
         out["geo_note"] = "移动蜂窝(运营商级 NAT):城市仅供参考,位置不可用于距离判定"
-    elif out["net_type"] == NET_DATACENTER:
+    elif out["net_type"] in SERVER_SIDE:
         out["confidence"] = "medium"
-        out["geo_note"] = "机房/云主机:位置是机房所在地,不代表使用者所在地"
+        out["geo_note"] = ("第三方代理/VPN:位置是代理出口,与使用者无关"
+                           if out["net_type"] == NET_PROXY else
+                           "机房/云主机:位置是机房所在地,不代表使用者所在地")
     elif out["city"] and out["city_src"] == "ip2region":
         out["confidence"] = "high"
         out["geo_note"] = ""
@@ -389,9 +578,15 @@ def lookup(ip):
     else:
         out["confidence"] = "low"
         out["geo_note"] = "无城市数据"
-    out["geo_reliable"] = (out["confidence"] == "high"
-                           or (out["confidence"] == "medium"
-                               and out["net_type"] != NET_DATACENTER))
+    # geo_reliable 的含义收窄为:**这个位置能不能用来算距离**。
+    # 因此它必须同时满足三条:可信度够、不是机房、而且**真的有坐标**。
+    # 少了最后一条,判据会对着一堆 lat=None 的 IP 说"位置可信",
+    # 而下游的距离计算根本跑不起来 —— 一个永远为真却永远不起作用的标志,
+    # 比标错更难查。
+    out["geo_reliable"] = bool(
+        out["lat"] is not None
+        and (out["confidence"] == "high"
+             or (out["confidence"] == "medium" and out["net_type"] not in SERVER_SIDE)))
     return out
 
 
