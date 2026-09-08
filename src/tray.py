@@ -984,7 +984,26 @@ class ArchITokenVPNTray:
 
     def hot_switch(self, code):
         """经运行时 API 改选出口:不重启进程、已有连接不中断、也不需要 root。
-        code 为 AUTO 时撤销钉住,回到 leastPing 自动选路。"""
+        code 为 AUTO 时撤销钉住,回到 leastPing 自动选路。
+
+        前提是流量真的走得到 balancer。routing 里若有一条无条件规则把
+        socks-auto 直接钉到某个 outboundTag,balancer 就收不到这股流量,
+        这时 `xray api bo` **照样返回 0**,出口却纹丝不动 —— 而托盘会据此
+        报"已切换出口 →(热切换,已有连接不中断)"。
+
+        2026-09-08 查到的那个 USA-LAX-A1 override 残留正是这么来的:
+        有人切过一次 A1,托盘说切好了,流量从头到尾在 A2。
+        报告 API 的退出码,不等于报告那件事真的发生了。
+        """
+        try:
+            with open("/etc/xray-client/config.json", "r", encoding="utf-8") as f:
+                kind, target = auto_inbound_route(json.load(f))
+        except Exception:
+            kind = target = None
+        if kind == "outbound":
+            return False, (f"自动入口已被 routing 直接钉在 {target},"
+                           f"balancer 收不到这股流量 —— 改 balancer 不会动出口。"
+                           f"要换节点得改那条规则,走下面的重启路径。")
         arg = "-r" if code == "AUTO" else code
         out, rc = self.run_cmd(
             f"/usr/local/bin/xray api bo -s=127.0.0.1:10855 -b=auto {arg}", timeout=10)

@@ -439,6 +439,77 @@ class ClientRoutingTests(unittest.TestCase):
         self.assertIn("上面这个判定不可信", src)
 
 
+
+    # ---- 热切换必须先确认 balancer 真的管得着(2026-09-08) ----
+    #
+    # `xray api bo` 设 override 一定返回 0,哪怕 balancer 根本收不到流量。
+    # 托盘据此报"已切换出口 →(热切换,已有连接不中断)" —— 出口纹丝不动。
+    # 2026-09-08 在本机查到的 USA-LAX-A1 override 残留就是这么攒出来的:
+    # 有人切过一次 A1,托盘说切好了,流量从头到尾在 A2。
+    # 报告 API 的退出码,不等于报告那件事真的发生了。
+
+    def _hot(self, cfg_path=None):
+        import textwrap
+        src = (ROOT / "src" / "tray.py").read_text(encoding="utf-8")
+        if cfg_path is not None:
+            src = src.replace('"/etc/xray-client/config.json"', repr(str(cfg_path)))
+        ns = {"__file__": str(ROOT / "src" / "tray.py")}
+        exec(compile(src[:src.index("class ")], "tray", "exec"), ns)
+        i = src.index("    def hot_switch(self, code):")
+        j = src.index("    def confirm_restart_switch")
+        exec(compile(textwrap.dedent(src[i:j]), "m", "exec"), ns)
+
+        class F:
+            def __init__(self): self.called = []
+            def run_cmd(self, cmd, timeout=None):
+                self.called.append(cmd)
+                return "", 0
+        F.hot_switch = ns["hot_switch"]
+        return F()
+
+    def _write_cfg(self, rules):
+        d = Path(tempfile.mkdtemp())
+        p = d / "config.json"
+        p.write_text(json.dumps({"routing": {"rules": rules}}), encoding="utf-8")
+        return p
+
+    def test_hot_switch_refuses_when_balancer_is_bypassed(self):
+        """自动入口被无条件规则钉死时,热切换改不动出口 ——
+        必须拒绝,而且**不能发出那条无效的 api bo**(发了就会留下残留)。
+        """
+        cfg = self._write_cfg([{"inboundTag": ["socks-auto", "http-auto"],
+                                "outboundTag": "USA-LAX-A2"}])
+        f = self._hot(cfg)
+        ok, msg = f.hot_switch("USA-LAX-A1")
+        self.assertFalse(ok)
+        self.assertEqual(f.called, [], "拒绝了却仍然发了 api bo,残留照样产生")
+        self.assertIn("USA-LAX-A2", msg)
+
+    def test_hot_switch_still_works_when_balancer_governs(self):
+        cfg = self._write_cfg([{"inboundTag": ["socks-auto", "http-auto"],
+                                "balancerTag": "auto"}])
+        f = self._hot(cfg)
+        ok, _ = f.hot_switch("USA-LAX-A1")
+        self.assertTrue(ok)
+        self.assertTrue(any("api bo" in c and "USA-LAX-A1" in c for c in f.called))
+
+    def test_hot_switch_auto_also_refuses_when_bypassed(self):
+        """撤销钉住同样改不动出口,不能报成功。"""
+        cfg = self._write_cfg([{"inboundTag": ["socks-auto"],
+                                "outboundTag": "USA-LAX-A2"}])
+        f = self._hot(cfg)
+        ok, _ = f.hot_switch("AUTO")
+        self.assertFalse(ok)
+        self.assertEqual(f.called, [])
+
+    def test_hot_switch_auto_sends_remove_when_governing(self):
+        cfg = self._write_cfg([{"inboundTag": ["socks-auto"], "balancerTag": "auto"}])
+        f = self._hot(cfg)
+        ok, _ = f.hot_switch("AUTO")
+        self.assertTrue(ok)
+        self.assertTrue(any(" -r" in c for c in f.called))
+
+
 class StaticSafetyTests(unittest.TestCase):
     def test_owner_group_rendering_uses_map_and_safe_action_ids(self):
         source = (PANEL_API / "dashboard" / "conn.html").read_text(encoding="utf-8")
