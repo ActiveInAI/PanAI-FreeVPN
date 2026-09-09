@@ -3,15 +3,27 @@
 # Copyright (C) 2021 PanAI
 """Shared node-placement policy for PanAI-FreeVPN panel jobs."""
 
+import logging
+
+log = logging.getLogger(__name__)
+
 
 def all_nodes(cfg):
+    """全部节点。只认 cfg['nodes'],缺失或为空时**拒绝回落到单节点**。
+
+    2026-09-08 移除了对遗留 cfg['node'] 的回落。那个字段与 nodes[0] 是同一台
+    A1(address/pbk/sid/sni 全同),但 encryption 串长期发散;而
+    encryption_sentinel 只遍历 all_nodes() 的结果,恰恰看不见它 ——
+    于是"漂移哨兵"守不住这个会漂移的字段。一旦 nodes 变空,旧代码会静默降级
+    成单节点、并用那串错的 encryption 生成订阅,而链接肉眼看不出差别。
+
+    宁可返回空列表让调用方显式失败(订阅为空是看得见的),
+    也不要悄悄降级成一台、还发错密钥。
+    """
     nodes = cfg.get("nodes")
     if nodes:
         return nodes
-    node = dict(cfg.get("node", {}))
-    if node:
-        node.setdefault("local", True)
-        return [node]
+    log.error("config 缺少 nodes —— 拒绝回落到遗留单节点 cfg['node']")
     return []
 
 

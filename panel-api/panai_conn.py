@@ -27,6 +27,8 @@ import urllib.error   # 显式导入:靠 request 间接带出 error 能跑但不
 from datetime import datetime
 from pathlib import Path
 
+from node_policy import all_nodes as _policy_all_nodes
+
 CFG = {}
 _LOCK = threading.RLock()
 _STARTED = False
@@ -144,12 +146,8 @@ def _purge_no_record(hist, audit, binding):
 
 # ---- 节点 ----
 def _nodes():
-    ns = CFG.get("nodes")
-    if ns:
-        return ns
-    n = dict(CFG.get("node", {}))
-    n.setdefault("local", True)
-    return [n]
+    # 统一走 node_policy:nodes 缺失时返回空并告警,不再静默回落遗留单节点。
+    return _policy_all_nodes(CFG)
 
 
 def _node_code(n):
