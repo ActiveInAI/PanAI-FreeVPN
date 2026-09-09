@@ -234,6 +234,16 @@ print(json.dumps({
         "stat -c %a /var/log/xray/access.log 2>/dev/null || echo 600").strip() or "0", 8),
     "run_user": run("bash", "-c",
         "ps -o user= -C xray 2>/dev/null | head -1").strip(),
+    # per-user 计量策略。一旦是关的,**所有人都会显示零流量,而系统看起来
+    # 完全正常** —— 配额、超量降速、账单全部静默失真。这是本项目最怕的
+    # 那类失效:没有报错,只有一片安静的零。
+    "stats_user": all(
+        (v or {}).get("statsUserUplink") and (v or {}).get("statsUserDownlink")
+        for v in ((c.get("policy") or {}).get("levels") or {}).values()
+    ) and bool(((c.get("policy") or {}).get("levels") or {})),
+    "client_levels": sorted({cl.get("level", 0)
+        for ib in c.get("inbounds", [])
+        for cl in ((ib.get("settings") or {}).get("clients") or [])}),
 }, ensure_ascii=False))
 '''.replace("XB", '"/usr/local/bin/xray"')
 
@@ -425,6 +435,15 @@ def main():
             lm = d.get("log_mode")
             chk("C", f"{code} access.log 不得全局可读", lm is not None and not (lm & 0o007),
                 "access.log = %o · 运行身份 %s" % (lm or 0, d.get("run_user") or "?"))
+            # 计量策略必须开着,且客户端用的 level 必须被策略覆盖。
+            # 少了后半条,策略"开着"但客户端在别的 level 上 —— 判据为真、
+            # 目标仍是假,正是本项目规约里点名的那种查了等于没查。
+            lv_ok = set(d.get("client_levels") or [0]) <= {0}
+            chk("C", f"{code} per-user 计量策略已开启",
+                bool(d.get("stats_user")) and lv_ok,
+                "statsUser=%s · 客户端 level=%s%s" % (
+                    d.get("stats_user"), d.get("client_levels"),
+                    "" if lv_ok else " ← 有客户端不在 level 0,策略可能没覆盖到"))
 
     if run("D") and not a.quick:
         print("\nD 服务端准入(全量)")
