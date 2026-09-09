@@ -214,12 +214,20 @@ def thresholds(pol):
             float(pol.get("total_gb", 300)) * GB)
 
 
-def _adm():
-    """延迟导入:本模块也在 cron 里跑,导入失败不该让整轮计量崩掉。"""
+def _adm(cfg=None):
+    """延迟导入:本模块也在 cron 里跑,导入失败不该让整轮计量崩掉。
+
+    **必须把 cfg 交给它**。以前不交,panai_admin.CFG 就是空的,它的 _nodes()
+    在旧代码里会回落成 [{"local": True}] —— 于是配额脚本下发的 nft 只打到
+    A1 本机,另外三台从来没收到过,而日志里一切正常。
+    2026-09-09 node_policy 改成失败关闭后,这条终于以 ERROR 的形式露出来。
+    """
     import importlib.util as iu
     s = iu.spec_from_file_location("panai_admin", "/opt/panai-panel/panai_admin.py")
     m = iu.module_from_spec(s)
     s.loader.exec_module(m)
+    if cfg is not None:
+        m.init(cfg)
     return m
 
 
@@ -271,9 +279,9 @@ def plan(cfg, roster, store, cur_thr):
     return out
 
 
-def apply(changes, key):
+def apply(changes, key, cfg):
     """落地:超额节点上限速;历史 nodes_blocked 经面板 API 清空(会重下发订阅)。"""
-    adm = _adm()
+    adm = _adm(cfg)
     done = 0
     soft_txt = adm.RATE_SOFT.replace("mbytes/second", "MB/s").replace("kbytes/second", "KB/s")
     hard_txt = adm.RATE_HARD.replace("mbytes/second", "MB/s").replace("kbytes/second", "KB/s")
@@ -330,7 +338,7 @@ def main():
         log("配额:无需变更")
         return 0
     log(f"配额:{len(changes)} 个账号需要调整")
-    apply(changes, cfg.get("admin_key", ""))
+    apply(changes, cfg.get("admin_key", ""), cfg)
     return 0
 
 
