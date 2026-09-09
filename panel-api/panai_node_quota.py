@@ -107,11 +107,26 @@ def node_stats(cfg, node):
     except Exception as exc:
         log(f"  {node.get('code')} 统计读取失败({type(exc).__name__}),本轮跳过该节点")
         return None
+    rows = data.get("stat") or []
     agg = {}
-    for item in data.get("stat") or []:
-        m = STAT_RE.match(item.get("name") or "")
+    user_rows = 0
+    for item in rows:
+        name = item.get("name") or ""
+        if name.startswith("user>>>"):
+            user_rows += 1
+        m = STAT_RE.match(name)
         if m:
             agg[m.group(1)] = agg.get(m.group(1), 0) + int(item.get("value") or 0)
+    # 第三个坑(2026-09-09 补):查询成功、也确实回了 user>>> 行,但一条都
+    # **解析不出来**。STAT_RE 写死要求 email 是 36 位 UUID —— 哪天 email
+    # 改成别的(比如换成账号名以免明文 UUID 进日志),这条正则就一条也匹配不上,
+    # agg 是空字典,而空字典会被当成"这个节点没有流量"记进账:
+    # 全员零用量、永不限速、且毫无报错。
+    # 有 user>>> 行却解析出零条 = 解析失败,不是没有流量。
+    if user_rows and not agg:
+        log(f"  {node.get('code')} 统计有 {user_rows} 条 user>>> 记录却一条都解析不出 —— "
+            f"疑似 email 格式已变(STAT_RE 期望 36 位 UUID),本轮跳过该节点")
+        return None
     return agg
 
 

@@ -55,6 +55,10 @@ XRAY = "/usr/local/bin/xray"
 API = "127.0.0.1:10855"
 BAL = "auto"
 TARGET_XRAY = "26.7.28"
+# 客户端内核的后量子起始版本。低于它的 Xray 内核握不上 ML-KEM-768,
+# 症状是"连不上、查不出" —— 服务端不报错,客户端也只说超时。
+PQ_MIN_CLIENT = (26, 3, 27)
+REPO = pathlib.Path(__file__).resolve().parent.parent
 
 # 2026-09-07 编制口径:访客专用→外援专用;会议室专用由职能组转入不限制组。
 FUNC_GROUPS = ["开发专用", "方案专用", "深化专用", "材料专用", "商务专用",
@@ -392,6 +396,44 @@ def main():
             if dual else "配置层管范围与判据 · 覆盖层管运营开关,互不重叠")
         chk("A", "已设有效期的账号", True, f"{pdata['expiring']}/{pdata['total']}", warn_only=True)
 
+        # 静默失联:拉过订阅、却从未产生过一个字节。
+        #
+        # 内核低于 ML-KEM-768 起始版的客户端**握不上手**,症状是"连不上、
+        # 查不出" —— 服务端不报错,同事只看到超时,通常也不会来报。
+        # 订阅请求的 User-Agent 补不了这一课:实测 51 个样本里 42 个是通用
+        # Mozilla/5.0,而 v2rayN/7.21.3 报的是 GUI 版本不是内核版本,
+        # 拿它当内核版本就是用代理指标冒充结果指标。
+        # 可靠的信号是这个:拉了订阅 = 装过;零流量 = 从没握上手。
+        #
+        # 用 last 不用 used:used 是**本计费期**用量,会在跨月和人工重置时归零
+        # (2026-09-09 15:00 就重置过一次),拿它判断"从未连上"会把全员误报。
+        # last 是当前计数器读数,反映自该节点 xray 启动以来的累计,才是这里要的。
+        # 只提示不失败 —— 也可能是领了号还没开始用,需要人去问一句。
+        r = panel("python3 -c \"import json,time;"
+                  "a=json.load(open('/etc/panai-panel/sub-audit.json'));"
+                  "s=json.load(open('/etc/panai-panel/node-user-traffic.json'));"
+                  "R=json.load(open('/etc/panai-panel/roster.json'));"
+                  "used={};"
+                  "[used.__setitem__(u, used.get(u,0)+ (v or {}).get('last',0)) "
+                  "for b in (s.get('nodes') or {}).values() for u,v in b.items()];"
+                  "seen={};"
+                  "[seen.__setitem__(e['uuid'], max(seen.get(e['uuid'],0), e.get('ts') or 0)) "
+                  "for e in (a.get('events') or []) if e.get('uuid')];"
+                  "out=[[ (R.get(u) or {}).get('name') or u[:8], "
+                  "time.strftime('%m-%d', time.localtime(t))] "
+                  "for u,t in seen.items() if used.get(u,0)==0 and (R.get(u) or {}).get('enable',True)];"
+                  "print(json.dumps(sorted(out)))\"", timeout=60)
+        try:
+            silent = json.loads((r.stdout or "").strip().splitlines()[-1])
+        except Exception:
+            silent = None
+        if silent is not None:
+            chk("A", "无「拉过订阅却零流量」的账号", not silent,
+                ("、".join("%s(%s)" % (n, d) for n, d in silent[:6])
+                 + ("… 共 %d 个" % len(silent) if len(silent) > 6 else ""))
+                if silent else "订阅拉取者全部有流量记录",
+                warn_only=True)
+
     if run("B"):
         print("\nB 订阅")
         s = pdata["sub"]
@@ -420,6 +462,20 @@ def main():
             chk("C", f"{code} 服务与 443", d["active"] == "active" and d["listen443"] != "0",
                 f"{d['active']} · 已建立 {d['established']} 条")
             chk("C", f"{code} 后量子加密", d["pq"], "ML-KEM-768" if d["pq"] else "未启用")
+            # 服务端开了 ML-KEM-768,客户端内核低于某个版本就**握不上手**,
+            # 表现是"连不上、查不出",不会有任何一侧报错。
+            # 客户端下限写在 src/vpn_selfcheck.py 的 KERNEL_MIN 里,
+            # 它必须真的存在、且不低于引入该能力的版本 —— 两个常量各说各话,
+            # 等于没有下限。TARGET_XRAY 只管服务端,管不到同事的客户端。
+            if d["pq"]:
+                import re as _re
+                _sc = (REPO / "src" / "vpn_selfcheck.py").read_text(encoding="utf-8")
+                _m = _re.search(r"KERNEL_MIN\s*=\s*\((\d+),\s*(\d+),\s*(\d+)\)", _sc)
+                _kmin = tuple(int(x) for x in _m.groups()) if _m else None
+                chk("C", f"{code} 客户端内核下限已钉住且不低于后量子起始版",
+                    bool(_kmin) and _kmin >= PQ_MIN_CLIENT,
+                    ("KERNEL_MIN=%d.%d.%d(后量子起始 %d.%d.%d)" % (_kmin + PQ_MIN_CLIENT))
+                    if _kmin else "src/vpn_selfcheck.py 里找不到 KERNEL_MIN")
             chk("C", f"{code} 能力(BT/内网/metrics/热改路由)",
                 all((d["bt"], d["priv"], d["metrics"], d["routing_svc"])),
                 f"BT={d['bt']} 内网={d['priv']} metrics={d['metrics']} Routing={d['routing_svc']}")
