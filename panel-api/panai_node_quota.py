@@ -143,8 +143,20 @@ def collect(cfg, skip=()):
     period = time.strftime("%Y-%m")
     store = load_json(STORE, {})
     if store.get("period") != period:
-        log(f"  进入新计费期 {period},每节点用量归零")
-        store = {"period": period, "nodes": {}}
+        # 跨月只把 used 归零,**last 必须留下**。
+        #
+        # last 是"上次读到的计数器读数",也就是本期的基线。原来跨月时连它
+        # 一起清成 0,于是新月第一次轮询算的是 total - 0 = 自 xray 启动以来的
+        # 全部累计 —— 整月的账在月初一次性记到新月头上。
+        # 2026-09-09 实测:管理专用-001 四台的 used 与原始计数器完全相等,
+        # 而它在全部归档日志里一行都没有(流量发生在日志保留窗口之外),
+        # 正是这条 bug 的现场。后果是拿上个月的流量去触发这个月的降速。
+        prev = store.get("nodes") or {}
+        log(f"  进入新计费期 {period},用量归零(保留计数器基线 {sum(len(b or {}) for b in prev.values())} 条)")
+        store = {"period": period,
+                 "nodes": {code: {u: {"used": 0, "last": int((r or {}).get("last") or 0)}
+                                  for u, r in (book or {}).items()}
+                           for code, book in prev.items()}}
     skip = set(skip or ())
     purged = 0
     for code in list((store.get("nodes") or {})):

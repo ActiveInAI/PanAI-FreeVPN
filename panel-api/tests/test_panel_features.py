@@ -1393,3 +1393,115 @@ class MaxIpsBanStillActiveTests(unittest.TestCase):
         self.assertEqual(len(out), 1)
         self.assertEqual(out[0]["max_ips"], 5)
         self.assertEqual(len(out[0]["ips"]), 7)
+
+
+class TrafficAccountingTests(unittest.TestCase):
+    """跨月基线与日志解析。两条都是 2026-09-09 从"conn-history 有缺口"
+    这个现象一路查下去挖出来的 —— 现象在连接历史,病根一个在计量、
+    一个在正则。
+    """
+
+    GB = 2 ** 30
+
+    @staticmethod
+    def _rollover(store, period, totals, keep_baseline=True):
+        """复刻 panai_node_quota.collect 的跨月 + 累加两步。"""
+        store = copy.deepcopy(store)
+        if store.get("period") != period:
+            if keep_baseline:
+                prev = store.get("nodes") or {}
+                store = {"period": period,
+                         "nodes": {c: {u: {"used": 0,
+                                           "last": int((r or {}).get("last") or 0)}
+                                       for u, r in (b or {}).items()}
+                                   for c, b in prev.items()}}
+            else:                     # 修复前的行为,只用于证明它确实会算错
+                store = {"period": period, "nodes": {}}
+        for code, cur in totals.items():
+            book = store["nodes"].setdefault(code, {})
+            for uuid, total in cur.items():
+                rec = book.setdefault(uuid, {"used": 0, "last": 0})
+                if total < rec["last"]:
+                    rec["used"] += total
+                else:
+                    rec["used"] += total - rec["last"]
+                rec["last"] = total
+        return store
+
+    def _used(self, store):
+        return store["nodes"]["A1"]["u1"]["used"] / self.GB
+
+    def _aug(self):
+        return {"period": "2026-08",
+                "nodes": {"A1": {"u1": {"used": 6 * self.GB, "last": 6 * self.GB}}}}
+
+    def test_rollover_keeps_counter_baseline(self):
+        """跨月只清 used,last 必须留下当基线。
+
+        清掉 last,新月第一次轮询算的就是 total-0 = 自 xray 启动以来的全部
+        累计,整月的账在月初一次性砸到新月头上。2026-09-09 实测现场:
+        管理专用-001 四台 used 与原始计数器完全相等,而它在全部归档日志里
+        一行都没有 —— 流量发生在日志保留窗口之外,却被记成本月用量。
+        """
+        s = self._rollover(self._aug(), "2026-09", {"A1": {"u1": 6 * self.GB}})
+        self.assertAlmostEqual(self._used(s), 0.0, places=2)
+
+    def test_old_rollover_really_was_wrong(self):
+        """反过来钉住:不保留基线时确实会把上月的账算进本月。
+        没有这一条,上面那条测的可能是一个本来就对的实现。
+        """
+        s = self._rollover(self._aug(), "2026-09", {"A1": {"u1": 6 * self.GB}},
+                           keep_baseline=False)
+        self.assertAlmostEqual(self._used(s), 6.0, places=2)
+
+    def test_rollover_then_real_usage_counts_only_delta(self):
+        s = self._rollover(self._aug(), "2026-09", {"A1": {"u1": 6 * self.GB}})
+        s = self._rollover(s, "2026-09", {"A1": {"u1": 8 * self.GB}})
+        self.assertAlmostEqual(self._used(s), 2.0, places=2)
+
+    def test_counter_reset_still_accumulates(self):
+        """计数器回退 = xray 重启,回退后的读数要整段加上,不能算成负数。"""
+        s = self._rollover(self._aug(), "2026-09", {"A1": {"u1": 6 * self.GB}})
+        s = self._rollover(s, "2026-09", {"A1": {"u1": 8 * self.GB}})
+        s = self._rollover(s, "2026-09", {"A1": {"u1": 1 * self.GB}})
+        self.assertAlmostEqual(self._used(s), 3.0, places=2)
+
+    def test_brand_new_account_is_fully_counted(self):
+        """全新账号的计数器本来就从 0 起,它的读数就是它的用量,不能被基线吃掉。"""
+        s = self._rollover({"period": "2026-09", "nodes": {}}, "2026-09",
+                           {"A1": {"u1": 5 * self.GB}})
+        self.assertAlmostEqual(self._used(s), 5.0, places=2)
+
+    # ---- access.log 解析 ----
+
+    def _ip(self, line):
+        m = panai_conn._RE_XRAY.match(line)
+        return m.group("ip") if m else None
+
+    def test_parser_accepts_tcp_udp_prefixed_source(self):
+        """xray 对 UDP 连接写的是 "from tcp:<ip>:<port> accepted udp:..."。
+        原正则要求 from 后直接跟 IP,这类行整段漏掉 —— 2026-09-09 实测
+        A1 漏 72 行、AMS 565 行、A2 147 行、NZL 13 行。
+        """
+        self.assertEqual(self._ip(
+            "2026/09/09 00:40:12.082722 from tcp:5.6.7.8:11541 accepted "
+            "udp:9.9.9.9:123 [vless-in >> direct] email: bbb"), "5.6.7.8")
+        self.assertEqual(self._ip(
+            "2026/09/09 00:40:12.082722 from udp:5.6.7.9:11541 accepted "
+            "udp:9.9.9.9:123 [vless-in >> direct] email: ccc"), "5.6.7.9")
+
+    def test_parser_takes_source_not_destination(self):
+        """目的地也是 IP 时必须仍然抓来源。抓错了,连接历史记的就是
+        用户访问了哪里,异地登录判定会拿目的地当用户位置。
+        """
+        self.assertEqual(self._ip(
+            "2026/09/09 00:00:03.579386 from tcp:11.22.33.44:64370 accepted "
+            "tcp:55.66.77.88:80 [vless-in >> direct] email: ddd"), "11.22.33.44")
+
+    def test_parser_still_handles_plain_and_ipv6(self):
+        self.assertEqual(self._ip(
+            "2026/09/09 00:00:26.995330 from 1.2.3.4:51831 accepted "
+            "tcp:chatgpt.com:443 [vless-in >> direct] email: aaa"), "1.2.3.4")
+        self.assertEqual(self._ip(
+            "2026/09/09 00:00:03.579386 from tcp:[2001:db8::1]:64370 accepted "
+            "tcp:1.1.1.1:80 [vless-in >> direct] email: eee"), "[2001:db8::1]")

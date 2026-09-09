@@ -262,7 +262,11 @@ def _read_incremental(node, path, off_key, offsets):
 # ---- 解析 xray access.log:from <ip>:<port> ... email: <uuid> ----
 _RE_XRAY = re.compile(
     r"^(?P<ts>\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2})"
-    r".*?\bfrom (?P<ip>\[[0-9a-fA-F:]+\]|\d{1,3}(?:\.\d{1,3}){3}):\d+"
+    # 来源前面可能带 tcp:/udp: 前缀。xray 对 UDP 连接写的是
+    # "from tcp:1.2.3.4:11541 accepted udp:..." —— 原正则要求 from 后面
+    # 直接跟 IP,这类行全部漏掉。2026-09-09 实测:A1 漏 72 行、AMS 漏 565 行、
+    # A2 漏 147 行、NZL 漏 13 行,而漏掉的正是走 UDP 的那部分流量。
+    r".*?\bfrom (?:tcp:|udp:)?(?P<ip>\[[0-9a-fA-F:]+\]|\d{1,3}(?:\.\d{1,3}){3}):\d+"
     r".*?\bemail:\s*(?P<email>\S+)")
 
 
