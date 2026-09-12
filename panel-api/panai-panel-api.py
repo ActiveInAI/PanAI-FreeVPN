@@ -1168,6 +1168,38 @@ class H(BaseHTTPRequestHandler):
                                         "hint": e.hint_key})
             except Exception as e:
                 return self._send(400, {"detail": str(e)})
+        # 客户端在**连接成功时**自动上报坐标。与 /loc/report 的区别只在凭据:
+        # 那条用一次性 token(网页场景,客户手里没有账号凭据),这条用 UUID
+        # 本身 —— 我们自己的客户端本来就持有它。免鉴权,闸门同样三道。
+        if p == "/loc/auto/":
+            if panai_locfix is None:
+                return self._send(503, {"detail": "定位模块未就绪"})
+            n = int(self.headers.get("Content-Length", 0) or 0)
+            if n > panai_locfix.MAX_BODY:
+                return self._send(413, {"detail": "上报体过大"})
+            try:
+                b = json.loads(self.rfile.read(n).decode("utf-8") or "{}")
+            except Exception:
+                return self._send(400, {"detail": "上报体不是合法 JSON"})
+            uid = (b or {}).get("uuid", "")
+            # 免记录账号一律不收 —— 与签发口同一条决令,两个入口都要拦,
+            # 只拦一个等于没拦。
+            if panai_conn is not None:
+                try:
+                    if uid in panai_conn._no_record_uuids():
+                        return self._send(403, {"detail": "该账号属于免记录组,不采集位置"})
+                except Exception:
+                    return self._send(503, {"detail": "无法确认免记录归属,拒绝收取"})
+            try:
+                return self._send(200, panai_locfix.report_auto(
+                    uid, b, ua=self.headers.get("User-Agent", ""),
+                    src_ip=self._client_ip()))
+            except panai_locfix.NotAccurateEnough as e:
+                return self._send(422, {"detail": str(e),
+                                        "accuracy_m": e.accuracy_m,
+                                        "hint": e.hint_key})
+            except Exception as e:
+                return self._send(400, {"detail": str(e)})
         if not self._auth():
             return self._send(401, {"detail": "unauthorized"})
         m = re.match(r"^/admin/loc_invite/([0-9a-fA-F-]{36})/$", p)

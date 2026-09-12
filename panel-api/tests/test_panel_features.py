@@ -2130,5 +2130,57 @@ class LocationNoRecordTests(unittest.TestCase):
         self.assertIn(other, kept, "不在免记录组的账号不该被误清")
 
 
+class LocationAutoReportTests(unittest.TestCase):
+    """客户端连接成功时自动上报。
+
+    网页那条路径要求每个客户手动开链接授权 —— 229 个全球客户,运营上
+    不成立。真正要的是:客户装我们自己的客户端、安装时授权一次,
+    之后**每次连上 VPN 自动上报**。
+
+    这里守的是:两条采集路径必须共用同一套判定,不能分叉。
+    """
+
+    U1 = "11111111-2222-3333-4444-555555555555"
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        panai_locfix.init({"roster": os.path.join(self.tmp.name, "roster.json"),
+                           "sub_base": "https://sub.example/"})
+
+    def test_auto_report_needs_no_invite_token(self):
+        """客户端持有 UUID,不需要一次性链接 —— 那是网页场景的东西。"""
+        r = panai_locfix.report_auto(self.U1, {"lat": 22.5, "lon": 114.0, "accuracy": 11})
+        self.assertTrue(r["ok"])
+        self.assertEqual(panai_locfix.fix_for(self.U1)["accuracy_m"], 11)
+
+    def test_auto_report_obeys_the_same_50m_gate(self):
+        """**门槛必须是同一个。** 两条路径各写一套判定,迟早有一条悄悄
+        放行不合格的坐标,而且不会报错。"""
+        with self.assertRaises(panai_locfix.NotAccurateEnough):
+            panai_locfix.report_auto(self.U1, {"lat": 22.5, "lon": 114.0, "accuracy": 300})
+        self.assertIsNone(panai_locfix.fix_for(self.U1))
+        self.assertEqual(panai_locfix.attempt_for(self.U1)["reason"], "converging")
+
+    def test_auto_report_still_marks_data_self_reported(self):
+        """换了采集入口不代表数据变可信 —— 模拟定位照样能伪造。"""
+        panai_locfix.report_auto(self.U1, {"lat": 22.5, "lon": 114.0, "accuracy": 11})
+        self.assertIs(panai_locfix.fix_for(self.U1)["self_reported"], True)
+
+    def test_auto_report_rejects_bad_uuid(self):
+        for bad in ("", None, "not-a-uuid", "../../etc/passwd", "11111111"):
+            with self.subTest(uuid=bad):
+                with self.assertRaises(ValueError):
+                    panai_locfix.report_auto(bad, {"lat": 1, "lon": 1, "accuracy": 9})
+
+    def test_both_paths_share_one_implementation(self):
+        """判据锁住"共用"这件事本身 —— 防止日后有人把其中一条复制出去改。"""
+        import inspect
+        src = inspect.getsource(panai_locfix.report_auto)
+        self.assertIn("_store_fix", src, "自动上报必须走共用实现")
+        self.assertIn("_store_fix", inspect.getsource(panai_locfix.report),
+                      "网页上报必须走同一份共用实现")
+
+
 if __name__ == "__main__":
     unittest.main()

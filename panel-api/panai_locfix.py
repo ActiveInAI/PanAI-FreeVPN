@@ -295,21 +295,11 @@ def _record_attempt(uuid, acc, hint_key, ua, src_ip, now):
     _save(ATTEMPTS, att)
 
 
-def report(token, payload, ua="", src_ip=""):
-    """收一次上报。
+def _store_fix(uuid, payload, ua, src_ip):
+    """校验 → 门槛 → 落盘。**两条采集路径(网页 / 客户端)共用这一份。**
 
-    **只有达到 ACCEPT_MAX_M 才入库,也只有这时才消费 token。**
-    没达标的记一笔尝试、保留链接,让客户换个地方再试 —— 一条只能用一次的
-    链接配上"室内必然失败",等于要求管理员为每个客户反复补发。
-
-    返回 {ok, source, accuracy_m}。未达标抛 NotAccurateEnough(带可执行提示),
-    其余不合格抛 ValueError —— **不静默落一条残缺记录**。
+    分成两套实现的话,迟早有一条悄悄放行不合格的坐标,而且不会报错。
     """
-    if src_ip and not _rate_ok(src_ip):
-        raise ValueError("请求过于频繁")
-    uuid = _take_invite(token)
-    if not uuid:
-        raise ValueError("链接无效或已过期,请向管理员重新索取")
     if not isinstance(payload, dict):
         raise ValueError("上报体格式不对")
     try:
@@ -321,7 +311,7 @@ def report(token, payload, ua="", src_ip=""):
         raise ValueError("坐标超出地球范围")
     source = classify(payload.get("accuracy"))
     if source is None:
-        # 浏览器没给精度 = 我们不知道这个坐标多准。存下来只会被下游当成准的。
+        # 没给精度 = 我们不知道这个坐标多准。存下来只会被下游当成准的。
         raise ValueError("设备未提供可用的定位精度,拒收")
     acc = round(float(payload.get("accuracy")), 1)
     now = int(time.time())
@@ -329,12 +319,10 @@ def report(token, payload, ua="", src_ip=""):
     # ── 硬门槛:达不到就不入库 ────────────────────────────────────
     # 客户满世界跑,IP 位置本来就没有参考价值;这时再存一个 ±3km 的坐标,
     # 面板上就会出现一个**看起来精确、实则连城市都可能错**的点。
-    # 宁可显示"未达标(±800m,已试 3 次)",那是可处置的信息。
     if acc > ACCEPT_MAX_M:
         hint_key, hint = _hint_for(acc)
         _record_attempt(uuid, acc, hint_key, ua, src_ip, now)
-        # %d 会把 50.1 截成 50,于是消息变成"±50 米未达到 ±50 米要求" ——
-        # 客户看到的是一句自相矛盾的话,只会来问。小数位如实显示。
+        # %d 会把 50.1 截成 50,消息变成"±50 米未达到 ±50 米要求"这种自相矛盾的话
         shown = ("%.1f" % acc).rstrip("0").rstrip(".")
         raise NotAccurateEnough(
             "当前精度 ±%s 米,未达到 ±%d 米要求。%s" % (shown, int(ACCEPT_MAX_M), hint),
@@ -356,8 +344,47 @@ def report(token, payload, ua="", src_ip=""):
     att = _load(ATTEMPTS, {})
     if att.pop(uuid, None) is not None:
         _save(ATTEMPTS, att)
-    _burn_invite(token)
     return {"ok": True, "source": source, "accuracy_m": acc, "ts": now}
+
+
+def report(token, payload, ua="", src_ip=""):
+    """收一次上报。
+
+    **只有达到 ACCEPT_MAX_M 才入库,也只有这时才消费 token。**
+    没达标的记一笔尝试、保留链接,让客户换个地方再试 —— 一条只能用一次的
+    链接配上"室内必然失败",等于要求管理员为每个客户反复补发。
+
+    返回 {ok, source, accuracy_m}。未达标抛 NotAccurateEnough(带可执行提示),
+    其余不合格抛 ValueError —— **不静默落一条残缺记录**。
+    """
+    if src_ip and not _rate_ok(src_ip):
+        raise ValueError("请求过于频繁")
+    uuid = _take_invite(token)
+    if not uuid:
+        raise ValueError("链接无效或已过期,请向管理员重新索取")
+    r = _store_fix(uuid, payload, ua, src_ip)
+    _burn_invite(token)          # 只有达标才走到这里 —— 未达标在 _store_fix 里抛出
+    return r
+
+
+def report_auto(uuid, payload, ua="", src_ip=""):
+    """客户端在**连接成功时**自动上报,无需一次性链接。
+
+    与 :func:`report` 的唯一区别是**凭什么信这条上报**:
+      report      —— 一次性 token(网页,客户手里没有账号凭据)
+      report_auto —— 账号 UUID 本身(我们自己的客户端,它本来就持有该凭据)
+
+    UUID 就是 VLESS 凭据本体;能拿出它的人本来就能用这个账号连 VPN,
+    所以按它认证不会放大攻击面。**但这不等于数据可信** —— 坐标依旧是
+    设备自报、可被模拟定位伪造,self_reported 标记照打,
+    :func:`assert_not_enforcement` 的中心守卫照拦。
+
+    精度门槛、存储、保留期、未达标留痕全部与 report() 共用同一套实现 ——
+    两条采集路径分叉出两套判定,迟早会有一条悄悄放行不合格的坐标。
+    """
+    if not UUID_RE.match(str(uuid or "")):
+        raise ValueError("uuid 格式不对")
+    return _store_fix(uuid, payload, ua, src_ip)
 
 
 def attempt_for(uuid):
