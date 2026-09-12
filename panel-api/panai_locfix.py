@@ -523,7 +523,7 @@ btn.onclick = function () {
   // 手机的**第一个**读数常常是 1-3km 的网络粗定位,GPS 随后才锁上并收敛。
   // 所以不能一见到 >=APPROX 就判"授权档位不对" —— 那会把本该成功的正常流程
   // 掐死在第一秒。必须给它一段观察期:熬过 GRACE 还纹丝不动,才是授权问题。
-  var T0 = Date.now(), GRACE = 25000;
+  var T0 = Date.now(), GRACE = 25000, lastErr = null;
 
   function stop(){ if (watch !== null) { navigator.geolocation.clearWatch(watch); watch = null; } }
   function retryable(text){
@@ -562,12 +562,18 @@ btn.onclick = function () {
     },
     function (err) {
       if (done) return;
+      lastErr = err;
+      // **只有"用户拒绝"才立刻终止。** 其余一律继续等到 DEADLINE ——
+      // Android 在 GPS 还没锁上时会先抛 POSITION_UNAVAILABLE(code 2),
+      // 十几秒后才给出定位。一收到就放弃,等于在 GPS 正要工作的瞬间
+      // 把自己掐断,客户看到的是"设备取不到位置"而其实再等等就有了。
+      // 规范上 watchPosition 的错误回调本来就可以反复触发。
       if (err.code === 1) return retryable(
-        '你拒绝了定位授权。请在浏览器地址栏的权限图标里允许"位置",然后重试。\n'
+        '你拒绝了定位授权。请在地址栏的权限图标(或浏览器设置)里允许"位置",然后重试。\n'
       + 'Location permission denied. Allow it from the address-bar permission icon, then retry.');
-      if (best) { stop(); done = true; return send(best); }   // 有结果就先用,别丢了成果
-      retryable('设备暂时取不到位置(可能在室内或未开启定位服务)。请到室外重试。\n'
-        + 'No position available (indoors, or location services off). Please retry outdoors.');
+      // code 2/3 视为**暂时**失败:继续等,只更新提示让客户知道还在试
+      say('尚未取得定位,仍在继续尝试…请到室外或窗边,保持页面打开。\n'
+        + 'No fix yet, still trying - move outdoors or by a window and keep this page open.');
     },
     { enableHighAccuracy: true, timeout: DEADLINE, maximumAge: 0 }
   );
@@ -593,8 +599,26 @@ btn.onclick = function () {
     if (done) return;
     if (best && best.coords.accuracy <= TARGET) { stop(); done = true; return send(best); }
     if (best) { stop(); done = true; return send(best); }  // 交给服务端判定并给出提示
-    retryable('定位超时,未能取得卫星定位。请到室外、开阔处重试。\n'
-      + 'Timed out without a satellite fix. Please retry outdoors in the open.');
+    // 一次定位都没拿到。把**真实原因**说出来 —— 笼统一句"取不到位置"
+    // 既不能指导客户,也让远端无法诊断。
+    var why = {2: '设备取不到位置(定位服务未开启,或室内无卫星信号)',
+               3: '定位超时(信号弱)'}[lastErr && lastErr.code]
+              || '未能取得定位';
+    var en  = {2: 'Position unavailable (location services off, or indoors)',
+               3: 'Timed out (weak signal)'}[lastErr && lastErr.code]
+              || 'No fix obtained';
+    var tail = '\n\n请依次检查:\n'
+             + '  1. 系统「定位服务」总开关已打开\n'
+             + '  2. 本浏览器的位置权限为「允许」且是「精确位置」\n'
+             + '  3. 人在室外或窗边,保持页面打开 30 秒以上';
+    if (navigator.permissions && navigator.permissions.query) {
+      navigator.permissions.query({name: 'geolocation'}).then(function (st) {
+        retryable(why + '(err=' + (lastErr ? lastErr.code : 'none')
+                + ', 权限=' + st.state + ')' + tail + '\n\n' + en);
+      }).catch(function () { retryable(why + tail + '\n\n' + en); });
+    } else {
+      retryable(why + tail + '\n\n' + en);
+    }
   }, DEADLINE);
 
   function send(pos) {

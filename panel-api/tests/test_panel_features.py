@@ -1998,6 +1998,44 @@ class LocationPageGlobalTests(unittest.TestCase):
         self.assertIsNotNone(m, "GRACE 必须是个明确常量")
         self.assertGreaterEqual(int(m.group(1)), 20000, "观察期太短,GPS 还没冷启动完")
 
+    def test_transient_position_error_does_not_abort_the_attempt(self):
+        """**只有"用户拒绝"才终止,code 2/3 必须继续等。**
+
+        Android 在 GPS 还没锁上时会先抛 POSITION_UNAVAILABLE(code 2),
+        十几秒后才给出定位。旧实现一收到就 retryable() 并停掉 watch ——
+        等于在 GPS 正要工作的瞬间把自己掐断,客户看到"设备取不到位置",
+        而其实再等 10 秒就有了。2026-09-12 用户手机上真的栽在这里,
+        用 Playwright 按 Android 时序复现后确认。
+
+        规范上 watchPosition 的错误回调本来就可以反复触发。
+        """
+        m = re.search(r"<script>(.*?)</script>", self.page, re.S)
+        js = m.group(1)
+        cb = js[js.index("function (err) {"):]
+        cb = cb[:cb.index("},")]
+        # 拒绝授权(code 1)必须终止
+        self.assertIn("err.code === 1", cb)
+        self.assertIn("retryable(", cb.split("err.code === 1")[1][:200],
+                      "code 1 必须走 retryable 立即终止")
+        # 而错误回调里**不得**有无条件的终止/提交路径
+        after = cb.split("err.code === 1")[1]
+        tail = after[after.index(";") + 1:] if ";" in after else after
+        self.assertNotIn("stop()", tail,
+                         "非拒绝类错误不该停掉 watch —— GPS 可能还在锁星")
+        self.assertNotIn("send(", tail,
+                         "非拒绝类错误不该直接提交")
+
+    def test_final_failure_reports_the_real_cause(self):
+        """彻底失败时要报出真实错误码与权限状态。
+
+        一句笼统的"取不到位置"既不能指导客户(他不知道该开哪个开关),
+        也让远端无法诊断 —— 客户在地球另一端,我们只能靠他念屏幕上的字。
+        """
+        self.assertIn("lastErr", self.page, "没有记录最后一次错误")
+        self.assertIn("navigator.permissions", self.page, "没有查权限状态")
+        self.assertIn("定位服务", self.page)
+        self.assertIn("精确位置", self.page)
+
     def test_page_message_thresholds_match_the_backend(self):
         """页面的实时提示必须与后端 _hint_for 用同一套阈值。
 
