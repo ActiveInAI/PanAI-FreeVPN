@@ -59,7 +59,8 @@ _city = None
 #   4 = + net_type 增加 proxy 一类(第三方 VPN/代理与机房分开)
 #   5 = + carrier_idc 一类(运营商 IDC 段可能是企业专线,与真云厂商分开)
 #   6 = + 两库省份冲突时改用省级质心(geo_precision=province)
-SCHEMA = 6
+#   7 = + ASN 机构名带城市时纠 ip2region 的市级漂移(深圳↔汕头)(city_src=asn-org)
+SCHEMA = 7
 
 # ── 网络类型判定 ─────────────────────────────────────────────────────────
 # 判"这是不是本人在用"靠的不是城市,是**网络类型**。
@@ -419,6 +420,41 @@ CC_NAME = {"CN": "China", "US": "United States", "NL": "Netherlands",
            "HK": "Hong Kong", "SG": "Singapore", "JP": "Japan", "TW": "Taiwan"}
 
 
+# ---- ASN 机构名里的城市 → 中文市名(纠 ip2region 的市级漂移)----
+# ip2region 对中国大陆同一 ASN 的地址块会把市判花:AS134774
+# CHINANET-GUANGDONG-SHENZHEN-MAN(机构名直译"深圳城域网")名下,
+# 113.84.136.140 被判"汕头"、183.39.99.14 被判"深圳" —— 同库同运营商,
+# 市却裂成两个。而 ASN 机构名(IPtoASN,BGP 事实)明确写着 SHENZHEN。
+# 于是:机构名显式带城市 token、且与 ip2region 的市在**同省内**不一致时,
+# 以机构名的城市为准。只纠市、不改省;机构名不带城市 token(如通用的
+# CHINANET-BACKBONE)就不动,ip2region 保留。省内限定=绝不跨省纠正,
+# 避免拿 AS 的注册城市顶掉另一个省的真实位置。
+# (city_cn, province_en) —— province_en 与 PROVINCE_EN 的取值一致。
+_ORG_CITY = {
+    "shenzhen": ("深圳市", "Guangdong"), "shenzen": ("深圳市", "Guangdong"),
+    "guangzhou": ("广州市", "Guangdong"), "dongguan": ("东莞市", "Guangdong"),
+    "foshan": ("佛山市", "Guangdong"), "zhuhai": ("珠海市", "Guangdong"),
+    "huizhou": ("惠州市", "Guangdong"), "zhongshan": ("中山市", "Guangdong"),
+    "jiangmen": ("江门市", "Guangdong"), "shantou": ("汕头市", "Guangdong"),
+    "zhanjiang": ("湛江市", "Guangdong"), "maoming": ("茂名市", "Guangdong"),
+    "zhaoqing": ("肇庆市", "Guangdong"), "meizhou": ("梅州市", "Guangdong"),
+    "shanwei": ("汕尾市", "Guangdong"), "heyuan": ("河源市", "Guangdong"),
+    "yangjiang": ("阳江市", "Guangdong"), "qingyuan": ("清远市", "Guangdong"),
+    "chaozhou": ("潮州市", "Guangdong"), "jieyang": ("揭阳市", "Guangdong"),
+    "yunfu": ("云浮市", "Guangdong"), "shaoguan": ("韶关市", "Guangdong"),
+}
+_ORG_CITY_RE = re.compile(r"\b(" + "|".join(sorted(_ORG_CITY, key=len, reverse=True)) + r")\b")
+
+
+def _city_from_org(as_field, isp=""):
+    """从 ASN 机构名里取显式城市 token → (中文市名, 省)。取不到回 (None, None)。"""
+    blob = ((as_field or "") + " " + (isp or "")).lower()
+    m = _ORG_CITY_RE.search(blob)
+    if not m:
+        return None, None
+    return _ORG_CITY[m.group(1)]
+
+
 def lookup(ip):
     """回 {country, cc, region, city, isp, as} —— 字段与原 ip-api 结果同名,
     上层判据一行都不用改。查不到的字段留 None,不猜。
@@ -516,6 +552,18 @@ def lookup(ip):
             if g[2]:
                 out["city"] = g[2]
                 out["city_src"] = "ip2region"
+
+    # 3.5 市级纠偏:ASN 机构名显式带城市、且与当前市在同省内不一致 → 以机构名为准。
+    # 只对中国大陆生效;省不一致不纠(注册城市 ≠ 所在省时宁可不动)。
+    if out["cc"] == "CN":
+        org_city, org_prov = _city_from_org(out["as"], out["isp"])
+        if org_city and (out["region"] in (org_prov, None)) and out["city"] != org_city:
+            out["city_drift"] = out["city"]          # 留痕:被纠掉的原市名(便于复核)
+            out["city"] = org_city
+            out["city_src"] = "asn-org"
+            if out["region"] is None:
+                out["region"] = org_prov
+                out["region_src"] = out["region_src"] or "asn-org"
 
     if not out["country"]:
         out["country"] = CC_NAME.get(out["cc"] or "", out["cc"])

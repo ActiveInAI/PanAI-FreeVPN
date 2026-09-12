@@ -20,6 +20,7 @@
 import json
 import concurrent.futures
 import shlex
+import panai_identity
 import os
 import re
 import secrets
@@ -236,6 +237,15 @@ def vless_link(uid, name, meta=None):
     return vless_link_for(uid, name, ns[0]) if ns else ""
 
 
+def _alias(uid, meta):
+    """该账号在节点上使用的 email。email 会原样进 access.log,所以不能是 uuid。
+
+    meta 取不到时回落 uuid —— 加用户比"名字好看"重要,
+    宁可这一个账号维持旧形态,也不要因为拿不到名字就加不进去。
+    """
+    return panai_identity.email_for(uid, meta or {})
+
+
 def _sync_user_to_node(uid, code, op, meta=None):
     """只对单个节点执行加/删。用于落点差量同步,避免波及无关节点。"""
     key = CFG.get("node_ssh_key", "/root/.ssh/id_ed25519")
@@ -245,12 +255,12 @@ def _sync_user_to_node(uid, code, op, meta=None):
             continue
         try:
             if n.get("local"):
-                subprocess.run([helper, op, uid], capture_output=True, text=True, timeout=20)
+                subprocess.run([helper, op, uid, _alias(uid, meta)], capture_output=True, text=True, timeout=20)
             else:
                 subprocess.run(
                     ["ssh", "-i", key, "-o", "StrictHostKeyChecking=no",
                      "-o", "BatchMode=yes", "-o", "ConnectTimeout=8",
-                     f"root@{n['address']}", f"{helper} {op} {uid}"],
+                     f"root@{n['address']}", f"{helper} {op} {uid} {shlex.quote(_alias(uid, meta))}"],
                     capture_output=True, text=True, timeout=30)
         except Exception:
             pass
@@ -267,12 +277,12 @@ def _sync_user_to_nodes(uid, op, meta=None):
     for n in targets:
         try:
             if n.get("local"):
-                r = subprocess.run([helper, op, uid], capture_output=True, text=True, timeout=20)
+                r = subprocess.run([helper, op, uid, _alias(uid, meta)], capture_output=True, text=True, timeout=20)
             else:
                 r = subprocess.run(
                     ["ssh", "-i", key, "-o", "StrictHostKeyChecking=no",
                      "-o", "ConnectTimeout=8", "-o", "BatchMode=yes",
-                     f"root@{n['address']}", f"{helper} {op} {uid}"],
+                     f"root@{n['address']}", f"{helper} {op} {uid} {shlex.quote(_alias(uid, meta))}"],
                     capture_output=True, text=True, timeout=25)
             if "OK" in (r.stdout or ""):
                 ok += 1
@@ -822,7 +832,14 @@ def node_traffic():
                 "remaining_gb": None, "used_gb": None, "quota_gb": None,
                 "low": False, "threshold_gb": threshold,
                 "provider": n.get("provider") or ("kiwivm" if n.get("veid") else "other"),
-                "source": "none"}
+                "source": "none",
+                # 「节点/加密」页的加密标注:此前不返回这两项,页面恒显红「加密参数缺失/
+                # 传输安全未标注」。节点配置里 encryption(mlkem768 串)在即为已加密;
+                # REALITY 由 pbk+sid 标识(节点配置无独立 security 字段)。真实内核状态
+                # 见 /admin/kernel/。纯显示标注,不参与任何加密/准入判定。
+                "vless_encryption": bool(n.get("encryption")),
+                "transport_security": ("reality" if (n.get("pbk") and n.get("sid"))
+                                       else (n.get("security") or None))}
         vn = _vnstat_traffic(n)
         if vn:
             item.update(vn)

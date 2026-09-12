@@ -28,6 +28,27 @@ from datetime import datetime
 from pathlib import Path
 
 from node_policy import all_nodes as _policy_all_nodes
+import panai_identity as _ident_mod
+
+
+def _ident():
+    return _ident_mod
+
+
+_LOGGED_ONCE = set()
+
+
+def _log_once(key, msg):
+    """同一种异常只吼一次。在线表每 15 秒重算一次,不去重会把日志刷爆,
+    而刷爆的日志等于没有日志 —— 本项目 2026-09-07 已经被告警风暴教过一次。
+    """
+    if key in _LOGGED_ONCE:
+        return
+    _LOGGED_ONCE.add(key)
+    try:
+        print("[panai_conn] " + msg, flush=True)
+    except Exception:
+        pass
 
 CFG = {}
 _LOCK = threading.RLock()
@@ -277,7 +298,15 @@ def _xray_ts(s):
         return int(time.time())
 
 
-def _ingest_xray(text, code, hist):
+def _ingest_xray(text, code, hist, index=None):
+    """把 access.log 的连接记录并入 hist,**按 uuid 归集**。
+
+    日志里的 email 从 2026-09-09 起是账号名而不是 uuid。hist 全库以 uuid
+    为键(免记录清理、违规判定、面板展示都按 uuid 取),这里不映射就会
+    在同一份库里混进以名字为键的记录 —— 同一个人被记成两个人,
+    而两边都"看起来正常"。
+    """
+    unknown = set()
     for line in text.splitlines():
         m = _RE_XRAY.search(line)
         if not m:
@@ -286,6 +315,12 @@ def _ingest_xray(text, code, hist):
         if not _is_public(ip):
             continue
         email = m.group("email")
+        if index is not None:
+            uid = _ident().uuid_for(email, index)
+            if uid is None:
+                unknown.add(email)
+                continue
+            email = uid
         ts = _xray_ts(m.group("ts"))
         u = hist.setdefault(email, {"ips": {}, "clients": {}})
         rec = u["ips"].setdefault(ip, {"first": ts, "last": ts, "count": 0, "nodes": [], "src": []})
@@ -296,6 +331,10 @@ def _ingest_xray(text, code, hist):
             rec["nodes"].append(code)
         if "xray" not in rec.setdefault("src", []):
             rec["src"].append("xray")
+    if unknown:
+        _log_once("ingest_unknown_email",
+                  "access.log 里有 %d 个 email 在名册中查不到,其连接记录未计入:%s"
+                  % (len(unknown), "、".join(sorted(unknown)[:5])))
 
 
 # ---- 解析 nginx combined 日志中的订阅抓取(含 UA)----
@@ -682,7 +721,7 @@ def collect_once():
         code = _node_code(n)
         xt, xo = _read_incremental(n, CFG["xray_access_log"], f"{code}:xray", offs)
         if xt:
-            _ingest_xray(xt, code, hist)
+            _ingest_xray(xt, code, hist, _ident().build_index(_load_roster()))
         offs[f"{code}:xray"] = xo
         nt, no = _read_incremental(n, CFG["nginx_access_log"], f"{code}:nginx", offs)
         if nt:
@@ -951,15 +990,30 @@ def online_ip_map():
                         # 某台不通不该让整张表都拿不到 —— 在线信息是尽力而为的,
                         # 少一台的数据远好过一条都没有。
                         results.append((_node_code(n), {}))
+        # 节点回报的键是 email。2026-09-09 起 email 是账号名而不是 uuid,
+        # 而**所有调用方都按 uuid 取**(enforce_max_ips、面板在线数…)。
+        # 不在这里归一,迁移之后 online.get(uuid) 对所有人返回空 ——
+        # 并发超限检测看到零个 IP,于是永不封号,且毫无报错。
+        # 唯一会封号的那条规则被静默关掉,是这次迁移最大的风险点。
+        index = _ident().build_index(_load_roster())
+        unknown = set()
         for code, per_node in results:
             for email, ips in (per_node or {}).items():
-                slot = m.setdefault(email, {"nodes": [], "ips": {}})
+                uid = _ident().uuid_for(email, index)
+                if uid is None:
+                    unknown.add(email)   # 归属不明:宁可漏也要先看得见
+                    continue
+                slot = m.setdefault(uid, {"nodes": [], "ips": {}})
                 if code not in slot["nodes"]:
                     slot["nodes"].append(code)
                 for ip, ts in (ips or {}).items():
                     prev = slot["ips"].get(ip)
                     slot["ips"][ip] = {"node": code,
                                        "last": max(int(ts or 0), (prev or {}).get("last", 0))}
+        if unknown:
+            _log_once("online_unknown_email",
+                      "在线用户里有 %d 个 email 在名册中查不到,其在线记录未计入:%s"
+                      % (len(unknown), "、".join(sorted(unknown)[:5])))
         _ONLINE["ts"] = time.time()
         _ONLINE["data"] = m
         return m

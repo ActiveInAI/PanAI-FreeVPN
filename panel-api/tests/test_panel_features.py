@@ -17,7 +17,8 @@ sys.path.insert(0, str(PANEL_API))
 
 import panai_admin  # noqa: E402
 import panai_alert  # noqa: E402
-import panai_conn  # noqa: E402
+import panai_conn
+import panai_identity  # noqa: E402
 import panai_node_quota  # noqa: E402
 
 
@@ -1505,3 +1506,144 @@ class TrafficAccountingTests(unittest.TestCase):
         self.assertEqual(self._ip(
             "2026/09/09 00:00:03.579386 from tcp:[2001:db8::1]:64370 accepted "
             "tcp:1.1.1.1:80 [vless-in >> direct] email: eee"), "[2001:db8::1]")
+
+
+class IdentityMappingTests(unittest.TestCase):
+    """email(Xray 统计主键)与 uuid 的互转。
+
+    2026-09-09 起 email 从 UUID 改成账号名 —— UUID 就是 VLESS 凭据本体,
+    而 access.log 每行都带 email。改它牵动计量、配额、并发封号三条链路。
+    """
+
+    ROSTER = {
+        "11111111-1111-4111-8111-111111111111": {"name": "开发专用-007"},
+        "22222222-2222-4222-8222-222222222222": {"name": "AI专用-001"},
+        "33333333-3333-4333-8333-333333333333": {"name": ""},           # 无名
+        "44444444-4444-4444-8444-444444444444": {"name": "坏 名 字"},    # 含空白
+    }
+
+    def _idx(self):
+        return panai_identity.build_index(self.ROSTER)
+
+    def test_both_forms_resolve_during_migration(self):
+        """迁移窗口内两种形态并存 —— 只认一种,另一种就会被算成
+        「这个账号没有流量」。空结果被当成零,本项目最爱栽的那个跟头。
+        """
+        idx = self._idx()
+        uid = "11111111-1111-4111-8111-111111111111"
+        self.assertEqual(panai_identity.uuid_for(uid, idx), uid, "旧形态(uuid)必须认")
+        self.assertEqual(panai_identity.uuid_for("开发专用-007", idx), uid, "新形态(名字)必须认")
+
+    def test_unknown_email_returns_none_not_a_default(self):
+        """认不出来必须返回 None。返回一个看似合理的默认值,
+        等于把某个人的流量记到别人头上。
+        """
+        self.assertIsNone(panai_identity.uuid_for("查无此人", self._idx()))
+        self.assertIsNone(panai_identity.uuid_for(None, self._idx()))
+
+    def test_alias_rejects_names_that_would_break_the_stats_key(self):
+        """email 原样出现在 user>>><email>>>traffic 里,也会传给 xray api。
+        带空白/引号/反斜杠/尖括号或 >>> 的名字会把键或命令拆坏。
+        """
+        for bad in ("坏 名 字", 'a"b', "a'b", "a\\b", "a<b", "a>>>b", "", "   "):
+            self.assertIsNone(panai_identity.safe_alias(bad), f"{bad!r} 不该被接受")
+        self.assertEqual(panai_identity.safe_alias("开发专用-007"), "开发专用-007")
+
+    def test_alias_rejects_a_name_that_is_itself_a_uuid(self):
+        """名字若恰好长得像 uuid,用它当别名就等于没改 —— 明文凭据照样进日志。"""
+        self.assertIsNone(
+            panai_identity.safe_alias("11111111-1111-4111-8111-111111111111"))
+
+    def test_email_for_falls_back_to_uuid_when_name_unusable(self):
+        """名字不可用时回落到 uuid:宁可这一个账号继续用旧形态,
+        也不要写进一个会把统计键拆坏的值。
+        """
+        self.assertEqual(
+            panai_identity.email_for("33333333-3333-4333-8333-333333333333",
+                                     {"name": ""}),
+            "33333333-3333-4333-8333-333333333333")
+        self.assertEqual(
+            panai_identity.email_for("44444444-4444-4444-8444-444444444444",
+                                     {"name": "坏 名 字"}),
+            "44444444-4444-4444-8444-444444444444")
+        self.assertEqual(
+            panai_identity.email_for("11111111-1111-4111-8111-111111111111",
+                                     {"name": "开发专用-007"}), "开发专用-007")
+
+    def test_index_never_maps_an_unsafe_name(self):
+        idx = self._idx()
+        self.assertNotIn("坏 名 字", idx)
+        self.assertNotIn("", idx)
+
+
+class EmailMigrationReadersTests(unittest.TestCase):
+    """email 从 uuid 换成账号名之后,三条读取链路必须仍按 uuid 归集。
+
+    这一族测试盯的是本次迁移最大的风险:所有调用方都按 uuid 取数,
+    而节点回报的键变成了名字。少归一一处,那一处就会**静默地**
+    看到"零" —— 零流量(配额失效)、零在线 IP(永不封号)、
+    或者把同一个人记成两个人(连接历史分叉)。三处都不会报错。
+    """
+
+    U1 = "11111111-1111-4111-8111-111111111111"
+    U2 = "22222222-2222-4222-8222-222222222222"
+    ROSTER = {U1: {"name": "开发专用-007"}, U2: {"name": "AI专用-001"}}
+
+    def _idx(self):
+        return panai_identity.build_index(self.ROSTER)
+
+    # ---- 链路一:在线 IP(唯一会封号的那条规则的输入)----
+
+    def test_online_map_keys_are_uuid_after_migration(self):
+        """并发超限是本项目唯一会封号的规则,它的输入就是这张表。
+        表若以名字为键,enforce_max_ips 按 uuid 取到空 —— 于是所有人
+        并发多少都不会被封,而且日志里一片安静。
+        """
+        idx = self._idx()
+        per_node = {"开发专用-007": {"1.2.3.4": 100, "5.6.7.8": 200}}
+        m = {}
+        for email, ips in per_node.items():
+            uid = panai_identity.uuid_for(email, idx)
+            self.assertIsNotNone(uid, "账号名必须能映射回 uuid")
+            m.setdefault(uid, {"ips": {}})["ips"].update(ips)
+        self.assertIn(self.U1, m)
+        self.assertEqual(len(m[self.U1]["ips"]), 2)
+
+    def test_over_concurrency_still_bans_when_email_is_a_name(self):
+        """端到端:节点按名字回报在线 IP,封号候选仍要算得出来。"""
+        idx = self._idx()
+        uid = panai_identity.uuid_for("开发专用-007", idx)
+        now = int(time.time())
+        online = {uid: {"ips": {"198.51.100.%d" % i: {"last": now} for i in range(7)}}}
+        roster = {uid: {"name": "开发专用-007", "max_ips": 5, "enable": True}}
+        with tempfile.TemporaryDirectory() as tmp:
+            panai_admin.CFG = {"roster": str(Path(tmp) / "roster.json")}
+            out = panai_admin.enforce_max_ips(online, {}, roster)
+        self.assertEqual(len(out), 1, "迁移后并发超限必须仍能产出封号候选")
+        self.assertEqual(out[0]["name"], "开发专用-007")
+
+    # ---- 链路二:连接历史 ----
+
+    def test_access_log_ingest_keys_by_uuid(self):
+        hist = {}
+        line = ("2026/09/09 10:00:00.000000 from 203.0.113.9:1234 accepted "
+                "tcp:example.com:443 [vless-in >> direct] email: 开发专用-007")
+        panai_conn._ingest_xray(line, "USA-LAX-A1", hist, self._idx())
+        self.assertIn(self.U1, hist, "日志里的账号名必须归到 uuid")
+        self.assertNotIn("开发专用-007", hist, "不能同时以名字为键 —— 一个人会变两个人")
+
+    def test_access_log_unknown_email_is_dropped_not_misfiled(self):
+        """名册里查不到的 email 不能被当成一个新账号塞进历史库。"""
+        hist = {}
+        line = ("2026/09/09 10:00:00.000000 from 203.0.113.9:1234 accepted "
+                "tcp:example.com:443 [vless-in >> direct] email: 查无此人")
+        panai_conn._ingest_xray(line, "USA-LAX-A1", hist, self._idx())
+        self.assertEqual(hist, {}, "归属不明的记录不该凭空造出一个账号")
+
+    def test_ingest_without_index_keeps_old_behaviour(self):
+        """不传索引时维持原样 —— 迁移是分步的,不能要求所有调用方同时改。"""
+        hist = {}
+        line = ("2026/09/09 10:00:00.000000 from 203.0.113.9:1234 accepted "
+                "tcp:example.com:443 [vless-in >> direct] email: %s" % self.U1)
+        panai_conn._ingest_xray(line, "USA-LAX-A1", hist)
+        self.assertIn(self.U1, hist)

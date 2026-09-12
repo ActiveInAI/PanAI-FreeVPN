@@ -14,6 +14,7 @@ import time
 from pathlib import Path
 
 from node_policy import all_nodes as _policy_all_nodes
+import panai_identity as _ident
 
 CFG = {}
 _LOCK = threading.RLock()
@@ -501,7 +502,16 @@ def kick(uuid):
     key = CFG.get("node_ssh_key", "/root/.ssh/id_ed25519")
     ok = 0
     # 取该 uuid 的 client 定义(用于重新加回)
-    client = {"id": uuid, "email": uuid, "level": 0}
+    # email 不能再写 uuid:它会原样出现在 access.log 每一行,
+    # 而 uuid 就是 VLESS 凭据本体,日志外泄即账号外泄(2026-09-09 起改用账号名)。
+    # 取不到名字时回落 uuid —— 宁可这一个账号维持旧形态,
+    # 也不要写进一个会把统计键拆坏的值。
+    try:
+        _roster = json.loads(Path(CFG["roster"]).read_text(encoding="utf-8"))
+    except Exception:
+        _roster = {}          # 读不到就回落 uuid,不因取名字失败而加不回用户
+    _meta = _roster.get(uuid) or {}
+    client = {"id": uuid, "email": _ident.email_for(uuid, _meta), "level": 0}
     for n in _nodes():
         try:
             # 删(断连)

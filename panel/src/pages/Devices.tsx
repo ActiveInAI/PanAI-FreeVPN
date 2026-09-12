@@ -47,6 +47,25 @@ function clientLabel(ip: ConnIp) {
   return [c.app, c.os, c.version].filter(Boolean).join(' / ');
 }
 
+// 账号的全部可观测设备(来自订阅拉取的 UA):同一 app+版本+系统去重,
+// 按出现次数排序。格式「app 版本 / 系统」。版本源里没有就不显示(如 V2RayTun
+// 只带平台不带版本);系统家族来自 UA。这是「所有已连接设备」的可观测全集 ——
+// 走静态配置、不拉订阅的设备(如本机 xray-client)与纯 VLESS 连接不带 UA,
+// 协议上取不到,采集边界横幅已说明。
+function deviceLabels(u: ConnUser): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const c of [...u.clients].filter((x) => x.kind === 'client')
+    .sort((a, b) => (b.count ?? 0) - (a.count ?? 0))) {
+    const label = [[c.app, c.version].filter(Boolean).join(' '), c.os]
+      .filter(Boolean).join(' / ');
+    if (!label || seen.has(label)) continue;
+    seen.add(label);
+    out.push(label);
+  }
+  return out;
+}
+
 function StatCard({ label, value, hint }: { label: string; value: React.ReactNode; hint?: string }) {
   return (
     <Card sx={{ flex: 1, minWidth: 160 }}>
@@ -192,7 +211,7 @@ export default function Devices() {
             <TableBody>
               {filtered.map((u: ConnUser) => {
                 const expanded = open === u.uuid;
-                const app = u.clients.find((c) => c.kind === 'client');
+                const devices = deviceLabels(u);
                 return (
                   <Fragment key={u.uuid}>
                     <TableRow hover>
@@ -223,7 +242,13 @@ export default function Devices() {
                       </TableCell>
                       <TableCell>{u.online_nodes?.join(', ') || '—'}</TableCell>
                       <TableCell>
-                        {app ? `${app.app}${app.os ? ' / ' + app.os : ''}` : '—'}
+                        {devices.length === 0 ? '—' : (
+                          <Stack direction="row" spacing={0.5} sx={{ flexWrap: 'wrap', gap: 0.5 }}>
+                            {devices.map((d) => (
+                              <Chip key={d} size="small" variant="outlined" label={d} />
+                            ))}
+                          </Stack>
+                        )}
                       </TableCell>
                       <TableCell align="right">
                         <Tooltip title="一键下线(断开当前全部连接)">

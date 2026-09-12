@@ -48,7 +48,11 @@ CFG_PATH = "/etc/panai-panel/config.json"
 STORE = Path("/etc/panai-panel/node-user-traffic.json")
 API_BASE = "http://127.0.0.1:9009"
 GB = 10 ** 9
-STAT_RE = re.compile(r"user>>>([0-9a-fA-F-]{36})>>>traffic>>>(uplink|downlink)")
+# email 不再一定是 UUID:2026-09-09 起改用账号名,免得明文凭据进 access.log。
+# 所以这里不能再写死 36 位十六进制 —— 那样迁移之后一条也匹配不上,
+# 而匹配不上会被当成"这个节点没有流量",全员零用量且毫无报错。
+# 捕获到的是 email,再经 panai_identity 映射回 uuid。
+STAT_RE = re.compile(r"user>>>(.+?)>>>traffic>>>(uplink|downlink)$")
 
 
 def log(msg):
@@ -71,8 +75,12 @@ def save_store(store):
     os.chmod(STORE, 0o600)
 
 
-def node_stats(cfg, node):
-    """取该节点的每用户累计流量(字节,上下行合计)。读不到返回 None。
+def node_stats(cfg, node, index=None):
+    """取该节点的每用户累计流量(字节,上下行合计),**按 uuid 归集**。读不到返回 None。
+
+    节点回报的键是 email。2026-09-09 起 email 是账号名而不是 uuid,
+    所以这里必须经 panai_identity 映射回 uuid —— 不映射就会按名字记账,
+    与名册对不上,配额从此形同虚设。
 
     两个曾经同时存在的坑,一个让远端永远取不到数,另一个让这件事没人发现:
 
@@ -125,9 +133,21 @@ def node_stats(cfg, node):
     # 有 user>>> 行却解析出零条 = 解析失败,不是没有流量。
     if user_rows and not agg:
         log(f"  {node.get('code')} 统计有 {user_rows} 条 user>>> 记录却一条都解析不出 —— "
-            f"疑似 email 格式已变(STAT_RE 期望 36 位 UUID),本轮跳过该节点")
+            f"本轮跳过该节点,不把解析失败当成零流量")
         return None
-    return agg
+    if index is None:
+        return agg
+    out, unknown = {}, []
+    for email, val in agg.items():
+        uid = _ident().uuid_for(email, index)
+        if uid is None:
+            unknown.append(email)      # 归属不明:显式报出,绝不静默丢弃
+            continue
+        out[uid] = out.get(uid, 0) + val
+    if unknown:
+        log(f"  {node.get('code')} 有 {len(unknown)} 个 email 在名册里找不到对应账号,"
+            f"其流量未计入:{'、'.join(unknown[:5])}")
+    return out
 
 
 # 免记录分组。2026-09-07 由五组收缩为两组:目标编制表里只有"独任岗·免记录"
@@ -149,7 +169,7 @@ def no_record_uuids(cfg, roster):
             if any((m.get("name") or "").startswith(g) for g in groups)}
 
 
-def collect(cfg, skip=()):
+def collect(cfg, skip=(), roster=None):
     """采集并累加当期用量;跨月自动归零。返回 store。
 
     skip 里的账号既不入账,已有记录也一并清除 —— 只"以后不记"而留着旧账,
@@ -181,9 +201,12 @@ def collect(cfg, skip=()):
                 purged += 1
     if purged:
         log(f"  清除免记录账号的历史节点账目 {purged} 条")
+    # 节点回报的键是 email;迁移期 uuid 与账号名两种形态并存,
+    # 索引两种都收,认不出的由 node_stats 显式报出而非静默丢弃。
+    index = _ident().build_index(roster) if roster else None
     for node in cfg.get("nodes") or []:
         code = node.get("code")
-        cur = node_stats(cfg, node)
+        cur = node_stats(cfg, node, index)
         if cur is None:
             continue                       # 读不到就不动账,避免把"读取失败"当成"没用量"
         book = store["nodes"].setdefault(code, {})
@@ -227,6 +250,16 @@ def thresholds(pol):
     """
     return (float(pol.get("node_throttle_gb", 10)) * GB,
             float(pol.get("total_gb", 300)) * GB)
+
+
+def _ident():
+    """延迟导入 panai_identity(与 _adm 同理,cron 里跑,导入失败不该崩整轮)。"""
+    import importlib.util as iu
+    sp = iu.spec_from_file_location("panai_identity",
+                                    "/opt/panai-panel/panai_identity.py")
+    m = iu.module_from_spec(sp)
+    sp.loader.exec_module(m)
+    return m
 
 
 def _adm(cfg=None):
@@ -342,7 +375,7 @@ def apply(changes, key, cfg):
 def main():
     cfg = load_json(CFG_PATH, {})
     roster = load_json("/etc/panai-panel/roster.json", {})
-    store = collect(cfg, no_record_uuids(cfg, roster))
+    store = collect(cfg, no_record_uuids(cfg, roster), roster)
     try:
         cur = {u: {"nodes": d.get("nodes") or [], "tier": d.get("tier") or "soft"}
                for u, d in (_adm().load_account_throttle() or {}).items()}

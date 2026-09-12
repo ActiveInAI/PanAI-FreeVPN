@@ -232,6 +232,11 @@ print(json.dumps({
     "dest": ((i.get("streamSettings") or {}).get("realitySettings") or {}).get("dest"),
     # 凭据暴露面。config.json 里躺着全部账号的 UUID,而 UUID 就是 VLESS
     # 凭据本体 —— 它的权限位是一件必须被判据盯住的事,不是运维习惯问题。
+    # email 里若还是 uuid,access.log 每行都带着明文凭据。
+    "email_is_uuid": sum(
+        1 for ib in c.get("inbounds", [])
+        for cl in ((ib.get("settings") or {}).get("clients") or [])
+        if str(cl.get("email") or "") == str(cl.get("id") or "")),
     "cfg_mode": int(run("bash", "-c",
         "stat -c %a /usr/local/etc/xray/config.json").strip() or "0", 8),
     "log_mode": int(run("bash", "-c",
@@ -488,6 +493,14 @@ def main():
             chk("C", f"{code} 凭据配置不得全局可读", cm is not None and not (cm & 0o007),
                 "config.json = %o%s" % (cm or 0,
                     "(全局可读,应为 640 root:nogroup)" if (cm or 0) & 0o007 else ""))
+            # email 不得等于 id。email 会原样写进 access.log 每一行,
+            # 而 uuid 就是 VLESS 凭据本体 —— 日志外泄即账号外泄。
+            # 2026-09-09 全量换成账号名;这条判据防的是它被悄悄改回去
+            # (新建账号走 panai-node-user,漏传名字就会回落成 uuid)。
+            eu = d.get("email_is_uuid")
+            chk("C", f"{code} 账号 email 不得是明文 UUID", eu == 0,
+                "全部使用账号名" if eu == 0 else
+                "%d 个账号的 email 仍是 uuid —— access.log 会带明文凭据" % eu)
             lm = d.get("log_mode")
             chk("C", f"{code} access.log 不得全局可读", lm is not None and not (lm & 0o007),
                 "access.log = %o · 运行身份 %s" % (lm or 0, d.get("run_user") or "?"))
