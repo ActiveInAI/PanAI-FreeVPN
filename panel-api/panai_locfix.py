@@ -272,8 +272,8 @@ def _hint_for(acc):
                 "选「使用精确位置」)。")
     if acc > NET_MAX_M:
         return ("no_gnss",
-                "当前是网络定位,没有用到卫星。请改用**手机**在**室外或窗边**重试;"
-                "台式机、有线网络拿不到卫星定位。")
+                "当前是网络定位,没有用到卫星。请改用手机,到室外或窗边重试;"
+                "台式机与有线网络拿不到卫星定位。")
     return ("converging",
             "已经用上卫星,但还没收敛到 %d 米。请走到开阔处(避开高楼、车库、"
             "地下室),保持页面打开再等十几秒。" % int(ACCEPT_MAX_M))
@@ -428,7 +428,7 @@ def all_fixes():
 # ── 授权页 ──────────────────────────────────────────────────────────
 # 页面必须自己说清采集什么、谁看得到、存多久 —— 浏览器的授权弹窗只说
 # "允许获取位置",不说用途,用途得我们自己讲。
-PAGE = """<!doctype html>
+PAGE = r"""<!doctype html>
 <html lang="zh-CN"><head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -487,7 +487,7 @@ PAGE = """<!doctype html>
 </div>
 
 <script>
-var TOKEN = "__TOKEN__", TARGET = __ACCEPT__, APPROX = __APPROX__;
+var TOKEN = "__TOKEN__", TARGET = __ACCEPT__, APPROX = __APPROX__, NETMAX = __NETMAX__;
 var btn = document.getElementById('go'), meter = document.getElementById('meter');
 var accEl = document.getElementById('acc'), fill = document.getElementById('fill');
 var msgEl = document.getElementById('msg');
@@ -538,10 +538,13 @@ btn.onclick = function () {
       if (done) return;
       if (!best || pos.coords.accuracy < best.coords.accuracy) best = pos;
       paint(best.coords.accuracy);
-      if (best.coords.accuracy > TARGET) {
-        say(best.coords.accuracy >= APPROX
-          ? '首个读数来自网络定位,正在等待卫星锁定…\nFirst fix is network-based; waiting for satellites...'
-          : '卫星已锁定,正在收敛到 ' + TARGET + ' 米…\nSatellites locked, converging to ' + TARGET + ' m...');
+      var a = best.coords.accuracy;
+      if (a > TARGET) {
+        say(a >= APPROX
+              ? '首个读数来自网络定位,正在等待卫星锁定…\nFirst fix is network-based; waiting for satellites...'
+          : a > NETMAX
+              ? '仍是网络定位,尚未用上卫星。请到室外或窗边。\nStill network-based, no satellites yet. Move outdoors or by a window.'
+              : '卫星已锁定,正在收敛到 ' + TARGET + ' 米…\nSatellites locked, converging to ' + TARGET + ' m...');
       }
 
       if (best.coords.accuracy >= APPROX && Date.now() - T0 > GRACE) {
@@ -568,6 +571,23 @@ btn.onclick = function () {
     },
     { enableHighAccuracy: true, timeout: DEADLINE, maximumAge: 0 }
   );
+
+  // 观察期到点时**主动**判一次,不依赖浏览器继续推送位置。
+  // approximate 的判定原本只写在 watchPosition 回调里 —— 设备若只报一次
+  // 粗定位就再也不回调,客户会白等满 60 秒才拿到提示,而我们在第 25 秒
+  // 就已经能断定"这是授权档位问题,再等也没用"。
+  setTimeout(function () {
+    if (done || !best) return;
+    if (best.coords.accuracy >= APPROX) {
+      retryable(
+        '系统只授予了「大致位置」,再等也无法收敛到 ' + TARGET + ' 米。\n'
+      + '请开启「精确位置」后重试:\n'
+      + '  iOS: 设置 → 隐私与安全性 → 定位服务 → 选择本浏览器 → 打开「精确位置」\n'
+      + '  Android: 设置 → 应用 → 本浏览器 → 权限 → 位置 → 选「使用精确位置」\n\n'
+      + 'Your system granted APPROXIMATE location only; it will never reach '
+      + TARGET + ' m. Enable Precise Location for this browser, then try again.');
+    }
+  }, GRACE + 500);
 
   setTimeout(function () {
     if (done) return;
@@ -623,4 +643,5 @@ def page_html(token):
     return (PAGE.replace("__TOKEN__", token)
                 .replace("__RETAIN__", str(RETAIN_DAYS))
                 .replace("__ACCEPT__", str(int(ACCEPT_MAX_M)))
-                .replace("__APPROX__", str(int(APPROX_MIN_M))))
+                .replace("__APPROX__", str(int(APPROX_MIN_M)))
+                .replace("__NETMAX__", str(int(NET_MAX_M))))

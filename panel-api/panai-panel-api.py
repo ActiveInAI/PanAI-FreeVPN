@@ -1174,6 +1174,22 @@ class H(BaseHTTPRequestHandler):
         if m:
             if panai_locfix is None:
                 return self._send(503, {"detail": "定位模块未就绪"})
+            # 免记录账号一律不签发。这类号的设计意图是**不留任何持久痕迹**
+            # (panai_conn._purge_no_record 会把连接历史/订阅审计/首用绑定
+            # 全部剔除),给它采一条精确到 50 米的坐标与这条决令直接冲突。
+            #
+            # 在**源头**拒绝,而不是靠采完再清 —— 采了再清中间存在窗口,
+            # 而且一旦 purge 那侧漏改,数据就永久留下了。清理那侧仍然保留,
+            # 作为账号事后被加进免记录组时的兜底。
+            if panai_conn is not None:
+                try:
+                    if m.group(1) in panai_conn._no_record_uuids():
+                        return self._send(403, {
+                            "detail": "该账号属于免记录组,按决令不留持久痕迹,"
+                                      "因此不签发位置验证链接"})
+                except Exception:
+                    # 判不出来就不放行 —— 免记录是隐私承诺,失败必须关闭
+                    return self._send(503, {"detail": "无法确认免记录归属,拒绝签发"})
             try:
                 return self._send(200, panai_locfix.invite(m.group(1)))
             except Exception as e:

@@ -3,6 +3,8 @@ import importlib.util
 import json
 import os
 import re
+import shutil
+import subprocess
 import sys
 import tempfile
 import time
@@ -1738,6 +1740,23 @@ class LocationFixTests(unittest.TestCase):
         self.assertIn("精确位置", str(cm.exception))
         self.assertEqual(panai_locfix.attempt_for(self.U1)["reason"], "approximate")
 
+    def test_customer_facing_hints_contain_no_markdown(self):
+        """这些提示经 JSON 送到页面,页面用 textContent 渲染 —— **纯文本**。
+
+        写 `**手机**` 只会让客户看到一串星号。2026-09-12 真机验证时在
+        no_gnss 那条上看到了:"请改用**手机**在**室外或窗边**重试"。
+        强调靠措辞,不靠标记。同类错误本项目已犯过(GTK 纯文本对话框里写
+        markdown),判据放在这里免得再犯。
+        """
+        import re as _re
+        for acc in (2500, 800, 120, 60):
+            _, hint = panai_locfix._hint_for(acc)
+            with self.subTest(accuracy=acc):
+                self.assertNotIn("**", hint, "提示里有 markdown 粗体标记")
+                self.assertIsNone(_re.search(r"(?<!\*)\*(?!\*)", hint),
+                                  "提示里有裸星号")
+                self.assertNotIn("`", hint, "提示里有反引号")
+
     def test_hint_distinguishes_all_three_failure_causes(self):
         """三种成因的处置完全不同,判据必须分得开。"""
         self.assertEqual(panai_locfix._hint_for(2500)[0], "approximate")   # 改授权
@@ -1907,6 +1926,50 @@ class LocationPageGlobalTests(unittest.TestCase):
         self.assertIn("Precise Location", self.page)
         self.assertIn("satellite fix", self.page.lower())
 
+    def test_page_javascript_actually_parses(self):
+        """**页面的 JS 必须真能解析,而不只是"文本里有这些字符串"。**
+
+        2026-09-12 上线当天:页面渲染完全正常、所有 assertIn 判据全绿,
+        但按钮点了毫无反应 —— PAGE 是普通三引号串,里面写给 JavaScript 的
+        `\n` 被 Python 在导入时吃掉变成了真换行,28 处 JS 字符串字面量被
+        换行截断,整个 <script> 语法错误,btn.onclick 根本没绑上。
+
+        原来那几条 assertIn 一条都没红:语法错误不会让文本消失。
+        **判据比目标宽 = 测的不是想测的那个。** 这条用真解析器顶上。
+        """
+        m = re.search(r"<script>(.*?)</script>", self.page, re.S)
+        self.assertIsNotNone(m, "页面里没有 script 块")
+        js = m.group(1)
+        self.assertIn("watchPosition", js, "抽到的不是定位脚本")   # 防空文件假绿灯
+
+        node = shutil.which("node")
+        if node:
+            with tempfile.NamedTemporaryFile("w", suffix=".js", delete=False,
+                                             encoding="utf-8") as f:
+                f.write(js)
+                path = f.name
+            self.addCleanup(os.unlink, path)
+            r = subprocess.run([node, "--check", path],
+                               capture_output=True, text=True, timeout=30)
+            self.assertEqual(r.returncode, 0,
+                             "页面 JS 语法错误:\n" + (r.stderr or "")[:600])
+        else:
+            # 没有 node 时退回到确定性检查:JS 字符串字面量不允许跨行。
+            # 这正是上面那个 bug 的形态,不依赖任何外部工具也能抓到。
+            for i, line in enumerate(js.split("\n"), 1):
+                self.assertEqual(
+                    line.count("'") % 2, 0,
+                    "第 %d 行有未闭合的 JS 字符串(字面量被换行截断):%s"
+                    % (i, line.strip()[:60]))
+
+    def test_newline_escape_reaches_javascript_intact(self):
+        """写给 JS 的 \n 必须原样到达浏览器,不能被 Python 先消化掉。
+
+        这是上面那个故障的根因判据:PAGE 必须是 raw 串。
+        """
+        self.assertIn(chr(92) + "n", self.page,
+                      "页面里找不到 JS 的换行转义 —— PAGE 大概不是 raw 字符串")
+
     def test_page_converges_instead_of_taking_one_shot(self):
         """只调一次 getCurrentPosition 拿到的是缓存粗定位,几百米到几公里。
         必须 watchPosition 持续收敛,这一步就是 50m 和 3000m 的区别。"""
@@ -1935,6 +1998,19 @@ class LocationPageGlobalTests(unittest.TestCase):
         self.assertIsNotNone(m, "GRACE 必须是个明确常量")
         self.assertGreaterEqual(int(m.group(1)), 20000, "观察期太短,GPS 还没冷启动完")
 
+    def test_page_message_thresholds_match_the_backend(self):
+        """页面的实时提示必须与后端 _hint_for 用同一套阈值。
+
+        原实现只分两档:>=1km 说"网络定位",其余一律说"卫星已锁定,正在收敛"。
+        于是 ±800m —— 后端明确判为 no_gnss(压根没用卫星)—— 在页面上被说成
+        "卫星已锁定",客户会照这句话干等,而他真正该做的是换手机或去室外。
+        页面说一套、后端判另一套,是最难查的那种分叉。
+        """
+        self.assertIn("NETMAX = %d" % int(panai_locfix.NET_MAX_M), self.page)
+        self.assertIn("a > NETMAX", self.page, "缺少 no_gnss 这一档的判断")
+        self.assertIn("尚未用上卫星", self.page)
+        self.assertIn("no satellites yet", self.page)
+
     def test_page_keeps_customer_informed_while_converging(self):
         """收敛要十几秒到几十秒。期间不说话,客户会以为卡死并关掉页面。"""
         self.assertIn("正在等待卫星锁定", self.page)
@@ -1960,6 +2036,60 @@ class LocationPageGlobalTests(unittest.TestCase):
         bad = panai_locfix.page_html("0" * 32)
         self.assertIn("Link expired", bad)
         self.assertNotIn("watchPosition", bad)
+
+
+class LocationNoRecordTests(unittest.TestCase):
+    """免记录账号不得留下位置痕迹。
+
+    架构专用/全栈专用这类号的设计意图是**不留任何持久痕迹** ——
+    _purge_no_record 会把连接历史、订阅审计、首用绑定全部剔除。
+    自报坐标是后加的**新持久库**,它一开始完全不知道这套机制的存在:
+    给一个"不记录"的账号写进一条精确到 50 米的位置,是这套机制
+    最不该漏的那一类数据。
+    """
+
+    U1 = "11111111-2222-3333-4444-555555555555"
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        roster = os.path.join(self.tmp.name, "roster.json")
+        with open(roster, "w", encoding="utf-8") as f:
+            json.dump({self.U1: {"name": "全栈专用-001"}}, f)
+        self._old = dict(panai_conn.CFG)
+        self.addCleanup(lambda: panai_conn.CFG.update(self._old))
+        panai_conn.init({"roster": roster,
+                         "no_traffic_record_groups": ["架构专用", "全栈专用"]})
+        panai_conn._LOAD_CACHE.clear()
+
+    def test_account_is_recognised_as_no_record(self):
+        """先证明判据本身认得出它 —— 认不出的话下面两条测了个寂寞。"""
+        self.assertIn(self.U1, panai_conn._no_record_uuids())
+
+    def test_purge_removes_location_fix_and_attempts(self):
+        """位置库必须和另外三份持久库一起被清掉。"""
+        panai_conn._save("loc-fix.json", {self.U1: {
+            "lat": 22.5, "lon": 114.0, "accuracy_m": 9, "source": "gnss",
+            "ts": int(time.time()), "self_reported": True}})
+        panai_conn._save("loc-attempts.json", {self.U1: {
+            "count": 2, "best_accuracy_m": 800, "last_ts": int(time.time()),
+            "reason": "no_gnss"}})
+        panai_conn._purge_no_record({}, {}, {})
+        self.assertEqual(panai_conn._load("loc-fix.json", None), {},
+                         "免记录账号的坐标必须被清掉")
+        self.assertEqual(panai_conn._load("loc-attempts.json", None), {},
+                         "未达标记录同样带着 IP/UA,一并清掉")
+
+    def test_purge_keeps_other_accounts(self):
+        """**负向**:只清免记录的那个,别把别人的一起清了。"""
+        other = "22222222-3333-4444-5555-666666666666"
+        panai_conn._save("loc-fix.json", {
+            self.U1: {"lat": 1, "lon": 1, "accuracy_m": 9, "ts": int(time.time())},
+            other:   {"lat": 2, "lon": 2, "accuracy_m": 9, "ts": int(time.time())}})
+        panai_conn._purge_no_record({}, {}, {})
+        kept = panai_conn._load("loc-fix.json", {})
+        self.assertNotIn(self.U1, kept)
+        self.assertIn(other, kept, "不在免记录组的账号不该被误清")
 
 
 if __name__ == "__main__":

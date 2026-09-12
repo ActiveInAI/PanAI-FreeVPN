@@ -163,6 +163,17 @@ def _purge_no_record(hist, audit, binding):
         before = len(ev)
         audit["events"] = [e for e in ev if (e or {}).get("uuid") not in skip]
         n += before - len(audit["events"])
+
+    # 自报坐标(panai_locfix)也是持久库,同样要剔除。
+    # **这两个文件不由调用方传进来**,所以在这里自己读写 —— 漏掉它们的话,
+    # 一个设计上"不留任何持久痕迹"的账号会留下一条精确到 50 米的位置记录,
+    # 而那恰恰是这套免记录机制最不该漏的一类数据。
+    for _fn in ("loc-fix.json", "loc-attempts.json"):
+        _d = _load(_fn, {})
+        _kept = {u: v for u, v in _d.items() if u not in skip}
+        if len(_kept) != len(_d):
+            _save(_fn, _kept)
+            n += len(_d) - len(_kept)
     return n
 
 # ---- 节点 ----
