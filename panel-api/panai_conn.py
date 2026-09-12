@@ -1065,13 +1065,42 @@ def ip_summary(uuid, max_show=2):
     return " ｜ ".join(parts)
 
 
+def _geo_display(geo):
+    """给界面用的归属地视图:补上清洗过的机构名 isp_short。
+
+    SCHEMA 升到 8 之后 _geo_enrich 会把所有历史 IP 重查一遍并带上 isp_short,
+    但那要等下一个采集周期。中间这段窗口如果不兜底,界面上的运营商列会**整列
+    空掉** —— 一个"升级之后反而变差"的中间态,比慢一点补上难看得多。
+
+    **不原地改 _load 返回的对象**:它是按 mtime 缓存的共享对象,原地写会把
+    派生字段渗进别的读取方,而那些读取方要的是库里的原始值。
+    """
+    if _GEO is None:
+        return geo
+    out = {}
+    for ip, g in geo.items():
+        if not isinstance(g, dict) or g.get("isp_short") or not g.get("isp"):
+            out[ip] = g
+            continue
+        d = dict(g)
+        d["isp_short"] = _GEO.clean_org(g.get("isp"))
+        out[ip] = d
+    return out
+
+
 # ---- 合并视图:GET /admin/connections/ ----
 def connections_view():
     hist = _load("conn-history.json", {})
-    geo = _load("geo-cache.json", {})
+    geo = _geo_display(_load("geo-cache.json", {}))
     blocks = _load("ip-blocklist.json", {})
     traf = _load("ip-traffic.json", {})
     alerts = _load("alert-log.json", [])[:20]
+    # 设备自报坐标。直接读同目录的文件,不 import panai_locfix ——
+    # 这里只是读展示用的值,没必要把采集模块的依赖拉进画像模块。
+    locfix = _load("loc-fix.json", {})
+    # 未达标的尝试。**必须一起读**:少了它,"客户从没点过链接"和"客户点了
+    # 但只拿到 ±800m"在面板上长得一模一样,而前者要催、后者要教他改授权档位。
+    locatt = _load("loc-attempts.json", {})
     roster = _load_roster()
     online = online_ip_map()
     users = _server_users()
@@ -1129,6 +1158,11 @@ def connections_view():
             "clients": clients,
             "ip_total": len(ipset),
             "device_count": len({(c.get("app"), c.get("os")) for c in real_clients}),
+            # 设备自报的真实坐标(GNSS 签到)。与 geo 是**两个来源**,不能混:
+            # geo 是 IP 反查(城市级 ±5~50km),loc_fix 是设备自己报的(可到 ±10m)。
+            # 没签到过就是 None —— 不用 geo 顶替,那会把城市级伪装成米级。
+            "loc_fix": locfix.get(uid),
+            "loc_attempt": locatt.get(uid),
         })
     out.sort(key=lambda u: (not u["online"], -u["ip_total"]))
     return {

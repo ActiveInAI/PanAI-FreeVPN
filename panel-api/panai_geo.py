@@ -60,7 +60,9 @@ _city = None
 #   5 = + carrier_idc 一类(运营商 IDC 段可能是企业专线,与真云厂商分开)
 #   6 = + 两库省份冲突时改用省级质心(geo_precision=province)
 #   7 = + ASN 机构名带城市时纠 ip2region 的市级漂移(深圳↔汕头)(city_src=asn-org)
-SCHEMA = 7
+#   8 = + isp_short(机构名砍掉公司注册地址;AS4134 的 "No.31,Jin-rong Street"
+#       被当成位置显示了三个月,全国电信 IP 都长一个样)
+SCHEMA = 8
 
 # ── 网络类型判定 ─────────────────────────────────────────────────────────
 # 判"这是不是本人在用"靠的不是城市,是**网络类型**。
@@ -446,6 +448,42 @@ _ORG_CITY = {
 _ORG_CITY_RE = re.compile(r"\b(" + "|".join(sorted(_ORG_CITY, key=len, reverse=True)) + r")\b")
 
 
+# ── 机构名清洗 ──────────────────────────────────────────────────────────
+# IPtoASN 的机构名带着**公司注册地址**,而不是这个 IP 的位置:
+#   AS4134 = "CHINANET-BACKBONE No.31,Jin-rong Street"
+# 那是中国电信在北京金融街 31 号的注册地址,全国每一个电信 IP 都是这一串。
+# 面板原来把它直接拼进「位置」列,于是广东的 IP 显示成 Jin-rong Street。
+#
+# 清洗只做两件确定的事:砍掉门牌号、砍掉逗号后的地址尾巴。
+# **不做模糊猜测** —— 猜错的机构名会让运营商判错,而那是 net_type 的输入。
+_ORG_ADDR_RE = re.compile(r"\s*(?:,|\bNo\.?\s*\d)", re.I)
+# 三大运营商的 backbone 机构名对人不可读。只映射这几个确定的,其余原样留。
+_ORG_ALIAS = (
+    ("chinanet", "中国电信"), ("china telecom", "中国电信"),
+    ("china169", "中国联通"), ("chinaunicom", "中国联通"),
+    ("china unicom", "中国联通"), ("cncgroup", "中国联通"),
+    ("cmnet", "中国移动"), ("china mobile", "中国移动"),
+    ("chinamobile", "中国移动"), ("cmcc", "中国移动"),
+    ("cernet", "教育网"), ("china broadcasting", "中国广电"),
+)
+
+
+def clean_org(org):
+    """机构名 → 可读的运营商名。取不到回 None。
+
+    注册地址必须砍掉:它是**公司登记地**,与 IP 所在地无关,留着会被当成位置读。
+    """
+    s = str(org or "").strip()
+    if not s:
+        return None
+    low = s.lower()
+    for key, name in _ORG_ALIAS:
+        if key in low:
+            return name
+    s = _ORG_ADDR_RE.split(s, 1)[0].strip(" ,.-")
+    return s or None
+
+
 def _city_from_org(as_field, isp=""):
     """从 ASN 机构名里取显式城市 token → (中文市名, 省)。取不到回 (None, None)。"""
     blob = ((as_field or "") + " " + (isp or "")).lower()
@@ -506,6 +544,9 @@ def lookup(ip):
     # 2.5 网络类型。判"是不是本人在用"靠的是这个,不是城市。
     out["net_type"], out["mobile_nat"] = classify_network(out["as"], out["isp"])
     out["net_label"] = NET_LABEL.get(out["net_type"], out["net_type"])
+    # 给界面用的干净运营商名。原始 isp 保留不动 —— net_type 的判据依赖它,
+    # 而判据要的是完整机构名(含 backbone 关键字),清洗过的反而匹配不上。
+    out["isp_short"] = clean_org(out["isp"])
     out["region_src"] = "db-ip" if out["region"] else None
     out["city_src"] = "db-ip" if out["city"] else None
 

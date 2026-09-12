@@ -57,6 +57,8 @@ function AuditTable({ events }: { events: AuditEvent[] }) {
             <TableCell sx={{ whiteSpace: 'nowrap' }}>{when(e.ts)}</TableCell>
             <TableCell>{e.user_name ?? e.uuid?.slice(0, 8)}</TableCell>
             <TableCell sx={{ fontFamily: 'monospace' }}>{e.ip}</TableCell>
+            {/* e.isp 由后端 sub_audit() 清洗过(砍掉 ASN 机构名里的公司注册地址),
+                这里拿到的已经是「中国电信」而不是「…No.31,Jin-rong Street」。 */}
             <TableCell>{[e.cc, e.city, e.isp].filter(Boolean).join(' · ') || '—'}</TableCell>
             <TableCell>{[e.app, e.os].filter(Boolean).join(' / ') || e.ua?.slice(0, 28)}</TableCell>
             <TableCell>{e.node || '—'}</TableCell>

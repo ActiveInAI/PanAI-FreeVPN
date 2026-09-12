@@ -2,6 +2,7 @@ import copy
 import importlib.util
 import json
 import os
+import re
 import sys
 import tempfile
 import time
@@ -18,7 +19,9 @@ sys.path.insert(0, str(PANEL_API))
 import panai_admin  # noqa: E402
 import panai_alert  # noqa: E402
 import panai_conn
+import panai_geo  # noqa: E402
 import panai_identity  # noqa: E402
+import panai_locfix  # noqa: E402
 import panai_node_quota  # noqa: E402
 
 
@@ -518,9 +521,6 @@ class StaticSafetyTests(unittest.TestCase):
         self.assertIn("stopOwnerById", source)
         self.assertNotIn("stopOwner('${esc(k)}')", source)
 
-
-if __name__ == "__main__":
-    unittest.main()
 
 
 class ThrottleTierTests(unittest.TestCase):
@@ -1647,3 +1647,320 @@ class EmailMigrationReadersTests(unittest.TestCase):
                 "tcp:example.com:443 [vless-in >> direct] email: %s" % self.U1)
         panai_conn._ingest_xray(line, "USA-LAX-A1", hist)
         self.assertIn(self.U1, hist)
+
+
+class LocationFixTests(unittest.TestCase):
+    """设备自报坐标(GNSS 签到)。
+
+    这一层要守住的不是"能不能收到坐标",而是**收到的坐标有没有被如实标注**。
+    浏览器在没有 GPS 的台式机上照样会回一个坐标(走 WiFi/IP,accuracy 三万米),
+    如果因为"它是从定位页来的"就统一标成卫星级,那正是本项目最常见的那类
+    缺陷:做了,但验的不是那件事。
+    """
+
+    U1 = "11111111-2222-3333-4444-555555555555"
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        panai_locfix.init({"roster": os.path.join(self.tmp.name, "roster.json"),
+                           "sub_base": "https://sub.example/"})
+
+    def _token(self):
+        return panai_locfix.invite(self.U1)["token"]
+
+    def test_source_is_derived_from_accuracy_not_from_entry_point(self):
+        """来源标签由 accuracy 反推。反过来做就会把 30km 的 WiFi 定位标成卫星级。"""
+        self.assertEqual(panai_locfix.classify(8.4), "gnss")
+        self.assertEqual(panai_locfix.classify(50), "gnss")
+        self.assertEqual(panai_locfix.classify(51), "wifi")
+        self.assertEqual(panai_locfix.classify(500), "wifi")
+        self.assertEqual(panai_locfix.classify(501), "coarse")
+        self.assertEqual(panai_locfix.classify(30000), "coarse")
+
+    def test_report_without_usable_accuracy_is_refused(self):
+        """没有精度的坐标不知道多准,下游只会当成准的 —— 宁可没有。"""
+        for bad in (None, 0, -1, "abc", float("nan"), float("inf")):
+            with self.subTest(accuracy=bad):
+                self.assertIsNone(panai_locfix.classify(bad))
+                with self.assertRaises(ValueError):
+                    panai_locfix.report(self._token(),
+                                        {"lat": 22.5, "lon": 114.0, "accuracy": bad})
+
+    def test_coarse_fix_is_refused_not_stored(self):
+        """>50m 一律不入库。客户满世界跑,一个 ±30km 的坐标连城市都可能错,
+        存下来只会被当成"知道他在哪"。"""
+        with self.assertRaises(panai_locfix.NotAccurateEnough):
+            panai_locfix.report(self._token(),
+                                {"lat": 39.9042, "lon": 116.4074, "accuracy": 30000})
+        self.assertIsNone(panai_locfix.fix_for(self.U1), "粗定位不该入库")
+
+    def test_refused_fix_is_recorded_as_attempt_not_silence(self):
+        """未达标要留痕。少了它,"从没点过"和"点了只到 ±800m"长得一模一样。"""
+        with self.assertRaises(panai_locfix.NotAccurateEnough):
+            panai_locfix.report(self._token(), {"lat": 22.5, "lon": 114.0, "accuracy": 800})
+        att = panai_locfix.attempt_for(self.U1)
+        self.assertEqual(att["count"], 1)
+        self.assertEqual(att["best_accuracy_m"], 800)
+        self.assertEqual(att["reason"], "no_gnss")
+
+    def test_failed_attempt_does_not_burn_the_link(self):
+        """未达标**不消耗链接** —— 室内必然失败,一次性链接会逼管理员
+        为每个客户反复补发。客户走到室外要能用同一条链接重试。"""
+        t = self._token()
+        for _ in range(3):
+            with self.assertRaises(panai_locfix.NotAccurateEnough):
+                panai_locfix.report(t, {"lat": 22.5, "lon": 114.0, "accuracy": 900})
+        self.assertEqual(panai_locfix.attempt_for(self.U1)["count"], 3)
+        # 同一条链接最终达标,必须能成功
+        self.assertTrue(panai_locfix.report(t, {"lat": 22.5, "lon": 114.0, "accuracy": 12})["ok"])
+        # 达标后链接才失效
+        with self.assertRaises(ValueError):
+            panai_locfix.report(t, {"lat": 22.5, "lon": 114.0, "accuracy": 12})
+
+    def test_success_clears_previous_attempt(self):
+        """达标后要清掉失败记录,否则面板会同时显示"已达标"和"未达标"。"""
+        t = self._token()
+        with self.assertRaises(panai_locfix.NotAccurateEnough):
+            panai_locfix.report(t, {"lat": 22.5, "lon": 114.0, "accuracy": 900})
+        panai_locfix.report(t, {"lat": 22.5, "lon": 114.0, "accuracy": 12})
+        self.assertIsNone(panai_locfix.attempt_for(self.U1))
+
+    def test_approximate_permission_is_diagnosed_separately(self):
+        """iOS/Android 的「大致位置」(~1-3km)是**授权档位问题**,再等也没用。
+
+        把它和"信号差"合并成一句"定位失败",客户会对着一个永远收敛不了的
+        页面白等 —— 这一档必须单独诊断成 approximate,指向系统设置。
+        """
+        with self.assertRaises(panai_locfix.NotAccurateEnough) as cm:
+            panai_locfix.report(self._token(), {"lat": 22.5, "lon": 114.0, "accuracy": 2500})
+        self.assertEqual(cm.exception.hint_key, "approximate")
+        self.assertIn("精确位置", str(cm.exception))
+        self.assertEqual(panai_locfix.attempt_for(self.U1)["reason"], "approximate")
+
+    def test_hint_distinguishes_all_three_failure_causes(self):
+        """三种成因的处置完全不同,判据必须分得开。"""
+        self.assertEqual(panai_locfix._hint_for(2500)[0], "approximate")   # 改授权
+        self.assertEqual(panai_locfix._hint_for(800)[0], "no_gnss")        # 换手机
+        self.assertEqual(panai_locfix._hint_for(120)[0], "converging")     # 去室外等
+
+    def test_accept_threshold_is_the_stated_50m(self):
+        """门槛就是 50m。边界两侧都要验 —— 只验通过侧会漏掉 off-by-one。"""
+        self.assertEqual(panai_locfix.ACCEPT_MAX_M, 50.0)
+        self.assertTrue(panai_locfix.report(
+            self._token(), {"lat": 22.5, "lon": 114.0, "accuracy": 50})["ok"])
+        with self.assertRaises(panai_locfix.NotAccurateEnough):
+            panai_locfix.report(self._token(), {"lat": 22.5, "lon": 114.0, "accuracy": 50.1})
+
+    def test_invite_survives_timezone_gap(self):
+        """客户跨时区,链接多半隔几小时才从邮件里点开。15 分钟等于必然失效。"""
+        self.assertGreaterEqual(panai_locfix.INVITE_TTL, 6 * 3600)
+
+    def test_invite_token_is_single_use(self):
+        """token 一次性。留着能重放就等于一条长期凭据。"""
+        t = self._token()
+        panai_locfix.report(t, {"lat": 22.5, "lon": 114.0, "accuracy": 9})
+        with self.assertRaises(ValueError):
+            panai_locfix.report(t, {"lat": 1, "lon": 1, "accuracy": 9})
+
+    def test_expired_invite_is_refused(self):
+        """过期链接必须失效 —— 它会经微信/飞书转发,活得越久面越大。"""
+        t = panai_locfix.invite(self.U1, ttl=-1)["token"]
+        with self.assertRaises(ValueError):
+            panai_locfix.report(t, {"lat": 22.5, "lon": 114.0, "accuracy": 9})
+
+    def test_forged_token_is_refused(self):
+        for bad in ("0" * 32, "short", "", None, "../../etc/passwd"):
+            with self.subTest(token=bad):
+                with self.assertRaises(ValueError):
+                    panai_locfix.report(bad, {"lat": 1, "lon": 1, "accuracy": 9})
+
+    def test_coordinates_outside_earth_are_refused(self):
+        for lat, lon in ((91, 0), (-91, 0), (0, 181), (0, -181)):
+            with self.subTest(lat=lat, lon=lon):
+                with self.assertRaises(ValueError):
+                    panai_locfix.report(self._token(),
+                                        {"lat": lat, "lon": lon, "accuracy": 9})
+
+    def test_self_reported_flag_always_set(self):
+        """界面要能标出"不可验证"。标记丢了,米级坐标会被当成铁证。"""
+        panai_locfix.report(self._token(), {"lat": 22.5, "lon": 114.0, "accuracy": 9})
+        self.assertIs(panai_locfix.fix_for(self.U1)["self_reported"], True)
+
+    def test_location_is_refused_as_enforcement_input(self):
+        """中心守卫:自报坐标不得进处置链。
+
+        决令是「所有账号允许全球网络登录」,而这个值还可被模拟定位伪造 ——
+        接进封号链等于给伪造者一个开关。守卫写在代码里,不靠人记。
+        """
+        for purpose in ("auto ban", "limit speed", "封号", "限速", "disable user", ""):
+            with self.subTest(purpose=purpose):
+                with self.assertRaises(panai_locfix.EnforcementRefused):
+                    panai_locfix.assert_not_enforcement(purpose)
+        self.assertTrue(panai_locfix.assert_not_enforcement("panel display"))
+
+    def test_retention_purges_old_fixes(self):
+        panai_locfix.report(self._token(), {"lat": 22.5, "lon": 114.0, "accuracy": 9})
+        stale = panai_locfix._load("loc-fix.json", {})
+        stale[self.U1]["ts"] = int(time.time()) - (panai_locfix.RETAIN_DAYS + 1) * 86400
+        panai_locfix._save("loc-fix.json", stale)
+        self.assertEqual(panai_locfix.purge_expired(), 1)
+        self.assertIsNone(panai_locfix.fix_for(self.U1))
+
+    def test_forget_removes_both_fix_and_attempts(self):
+        """客户要求的是"删掉我的位置数据",不是"删掉其中一部分"。
+        只删坐标会留下一条带 IP/UA 的尝试记录。"""
+        t = self._token()
+        with self.assertRaises(panai_locfix.NotAccurateEnough):
+            panai_locfix.report(t, {"lat": 22.5, "lon": 114.0, "accuracy": 900})
+        panai_locfix.report(t, {"lat": 22.5, "lon": 114.0, "accuracy": 9})
+        # 先人为造一条尝试,确认两者都会被清掉
+        t2 = self._token()
+        with self.assertRaises(panai_locfix.NotAccurateEnough):
+            panai_locfix.report(t2, {"lat": 22.5, "lon": 114.0, "accuracy": 900})
+        self.assertTrue(panai_locfix.forget(self.U1)["removed"])
+        self.assertIsNone(panai_locfix.fix_for(self.U1))
+        self.assertIsNone(panai_locfix.attempt_for(self.U1), "尝试记录也必须删掉")
+
+    def test_retention_also_purges_stale_attempts(self):
+        """未达标记录同样带着客户 IP 与 UA,不能无限累积 ——
+        那等于留了一份没人记得、也没承诺过保留期的个人数据。"""
+        with self.assertRaises(panai_locfix.NotAccurateEnough):
+            panai_locfix.report(self._token(), {"lat": 22.5, "lon": 114.0, "accuracy": 900})
+        att = panai_locfix._load("loc-attempts.json", {})
+        att[self.U1]["last_ts"] = int(time.time()) - (panai_locfix.RETAIN_DAYS + 1) * 86400
+        panai_locfix._save("loc-attempts.json", att)
+        self.assertEqual(panai_locfix.purge_expired(), 1)
+        self.assertIsNone(panai_locfix.attempt_for(self.U1))
+
+    def test_page_only_renders_locator_for_a_valid_token(self):
+        """无效 token 不该拿到定位代码;有效 token 的页面不许残留占位符。"""
+        t = self._token()
+        good = panai_locfix.page_html(t)
+        self.assertIn(t, good)
+        self.assertIn("watchPosition", good)
+        self.assertIn("isSecureContext", good)   # 非 HTTPS 必须显式报错,不能静默失败
+        for placeholder in ("__TOKEN__", "__RETAIN__", "__ACCEPT__", "__APPROX__"):
+            self.assertNotIn(placeholder, good)
+        bad = panai_locfix.page_html("0" * 32)
+        self.assertNotIn("watchPosition", bad)
+
+    def test_rendering_the_page_does_not_consume_the_token(self):
+        """刷新一次页面就把自己的 token 烧了,是个只会在现场出现的故障。"""
+        t = self._token()
+        panai_locfix.page_html(t)
+        panai_locfix.page_html(t)
+        self.assertEqual(panai_locfix.report(
+            t, {"lat": 22.5, "lon": 114.0, "accuracy": 9})["ok"], True)
+
+
+class IspOrgCleanupTests(unittest.TestCase):
+    """IPtoASN 的机构名带**公司注册地址**,它不是位置。
+
+    AS4134 的原串是 "CHINANET-BACKBONE No.31,Jin-rong Street" —— 中国电信在
+    北京金融街 31 号的登记地址。面板原来把它直接拼进「归属地」列,于是广东的
+    IP 显示成 Jin-rong Street,全国电信用户看起来都在同一条街上。
+    """
+
+    def test_registration_address_is_stripped(self):
+        self.assertEqual(
+            panai_geo.clean_org("CHINANET-BACKBONE No.31,Jin-rong Street"), "中国电信")
+        self.assertNotIn(
+            "Jin-rong", panai_geo.clean_org("CHINANET-BACKBONE No.31,Jin-rong Street"))
+
+    def test_major_carriers_are_readable(self):
+        self.assertEqual(panai_geo.clean_org("CHINA UNICOM China169 Backbone"), "中国联通")
+        self.assertEqual(panai_geo.clean_org("China Mobile Communications Corporation"), "中国移动")
+
+    def test_unknown_org_keeps_its_name_minus_address(self):
+        """不认识的机构原样留,只砍地址尾巴 —— 猜出来的机构名会让 net_type 判错。"""
+        self.assertEqual(panai_geo.clean_org("Cloudflare, Inc."), "Cloudflare")
+        self.assertEqual(panai_geo.clean_org("HUAWEI CLOUDS"), "HUAWEI CLOUDS")
+
+    def test_empty_org_returns_none_not_a_guess(self):
+        self.assertIsNone(panai_geo.clean_org(""))
+        self.assertIsNone(panai_geo.clean_org(None))
+
+    def test_schema_bumped_so_cached_ips_are_requeried(self):
+        """加了 isp_short 就必须升 SCHEMA,否则新字段只对新 IP 生效,
+        老 IP 永远停在旧结论上 —— "精度提高了"对现有账号全是假的。"""
+        self.assertGreaterEqual(panai_geo.SCHEMA, 8)
+
+
+
+class LocationPageGlobalTests(unittest.TestCase):
+    """授权页本身。客户在地球另一端,页面是**唯一**能指导他的东西 ——
+    页面里少一句话,换来的就是一通跨时区的电话。"""
+
+    U1 = "11111111-2222-3333-4444-555555555555"
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        panai_locfix.init({"roster": os.path.join(self.tmp.name, "roster.json"),
+                           "sub_base": "https://sub.example/"})
+        self.page = panai_locfix.page_html(panai_locfix.invite(self.U1)["token"])
+
+    def test_page_is_bilingual(self):
+        """客户遍布全球,纯中文页面对相当一部分人等于打不开。"""
+        self.assertIn("Location verification", self.page)
+        self.assertIn("Precise Location", self.page)
+        self.assertIn("satellite fix", self.page.lower())
+
+    def test_page_converges_instead_of_taking_one_shot(self):
+        """只调一次 getCurrentPosition 拿到的是缓存粗定位,几百米到几公里。
+        必须 watchPosition 持续收敛,这一步就是 50m 和 3000m 的区别。"""
+        self.assertIn("watchPosition", self.page)
+        self.assertIn("enableHighAccuracy", self.page)
+        self.assertIn("maximumAge: 0", self.page)
+
+    def test_page_detects_approximate_permission(self):
+        """「大致位置」这一档再等也不会好,页面要识别出来并指向系统设置。"""
+        self.assertIn("APPROX", self.page)
+        self.assertIn("精确位置", self.page)
+        self.assertIn("设置 → 隐私与安全性", self.page)
+
+    def test_approximate_verdict_waits_out_the_initial_coarse_fix(self):
+        """**手机的第一个读数常常就是 1-3km 的网络粗定位**,GPS 随后才锁上。
+
+        所以"精度 >=1km"这个判据比目标宽:它同时命中「授权档位不对」和
+        「刚开始还没收敛」。只看精度就中止,会把本该成功的正常流程掐死在
+        第一秒 —— 必须同时要求熬过观察期。判据比目标宽 = 测的不是想测的那个。
+        """
+        self.assertIn("GRACE", self.page)
+        self.assertIn("Date.now() - T0 > GRACE", self.page,
+                      "判 approximate 必须同时看观察期,不能只看精度")
+        # 观察期要够 GPS 冷启动(典型 20-40 秒),太短等于没有
+        m = re.search(r"GRACE\s*=\s*(\d+)", self.page)
+        self.assertIsNotNone(m, "GRACE 必须是个明确常量")
+        self.assertGreaterEqual(int(m.group(1)), 20000, "观察期太短,GPS 还没冷启动完")
+
+    def test_page_keeps_customer_informed_while_converging(self):
+        """收敛要十几秒到几十秒。期间不说话,客户会以为卡死并关掉页面。"""
+        self.assertIn("正在等待卫星锁定", self.page)
+        self.assertIn("waiting for satellites", self.page)
+
+    def test_page_states_the_accuracy_target(self):
+        self.assertIn(str(int(panai_locfix.ACCEPT_MAX_M)), self.page)
+
+    def test_page_reports_insecure_context_instead_of_failing_silently(self):
+        """非 HTTPS 下 geolocation 直接不存在。静默失败会让客户以为已经报上去了。"""
+        self.assertIn("isSecureContext", self.page)
+
+    def test_page_tells_customer_data_is_not_used_for_enforcement(self):
+        """采集的是客户位置,用途必须写在客户看得到的地方,中英文都要有。"""
+        self.assertIn("不作为停用/限速依据", self.page)
+        self.assertIn("never to suspend or throttle", self.page)
+
+    def test_page_promises_retention_and_matches_code(self):
+        """页面承诺的保留期必须与代码一致 —— 承诺和实现分叉是最难查的那种错。"""
+        self.assertIn(str(panai_locfix.RETAIN_DAYS), self.page)
+
+    def test_expired_page_is_bilingual_too(self):
+        bad = panai_locfix.page_html("0" * 32)
+        self.assertIn("Link expired", bad)
+        self.assertNotIn("watchPosition", bad)
+
+
+if __name__ == "__main__":
+    unittest.main()

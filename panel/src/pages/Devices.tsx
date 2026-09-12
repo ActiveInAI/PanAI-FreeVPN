@@ -19,8 +19,9 @@ import PlayArrowRoundedIcon from '@mui/icons-material/PlayArrowRounded';
 import PauseRoundedIcon from '@mui/icons-material/PauseRounded';
 import SearchRoundedIcon from '@mui/icons-material/SearchRounded';
 import InfoOutlinedIcon from '@mui/icons-material/InfoOutlined';
+import MyLocationRoundedIcon from '@mui/icons-material/MyLocationRounded';
 import {
-  useConnections, useKick, useSetEnable, useBlockIp, useUnblockIp,
+  useConnections, useKick, useSetEnable, useBlockIp, useUnblockIp, useLocInvite,
   type ConnUser, type ConnIp,
 } from '../lib/api';
 
@@ -35,10 +36,76 @@ function ago(ts?: number) {
   return `${Math.floor(s / 86400)} 天前`;
 }
 
+// 归属地一行。**用 isp_short,绝不用 isp。**
+// isp 是 IPtoASN 的机构名原串,带着公司注册地址:AS4134 的原串是
+// "CHINANET-BACKBONE No.31,Jin-rong Street"(中国电信北京金融街 31 号的
+// 登记地址),全国每一个电信 IP 都是这一串。原来这里拼的是 isp,于是
+// 广东的 IP 在面板上显示成 Jin-rong Street,两个不同设备看起来在同一条街。
 function place(ip: ConnIp) {
   const g = ip.geo;
   if (!g) return '—';
-  return [g.cc, g.city, g.isp].filter(Boolean).join(' · ') || '—';
+  return [g.cc, g.city, g.isp_short].filter(Boolean).join(' · ') || '—';
+}
+
+// IP 反查坐标的精度说明,挂在 tooltip 上。这里**不显示经纬度数字** ——
+// IP 库给的是城市质心,写成小数会被当成米级读。要米级看 loc_fix。
+function placeHint(ip: ConnIp) {
+  const g = ip.geo;
+  if (!g) return '';
+  const prec = { city: 'IP 估算 ±5~50km', province: 'IP 估算 ±100~300km', none: 'IP 无坐标' }[
+    g.geo_precision ?? 'none'
+  ];
+  return [g.net_label, prec, g.coord_note].filter(Boolean).join(' · ');
+}
+
+// 客户遍布全球、经常出差,IP 反查对他们毫无参考价值 —— 所以这里显示的
+// 是**设备自报的卫星定位**,与上面那列 IP 估算是两个来源,单独一行标注。
+//
+// 三种状态必须长得不一样,因为处置完全不同:
+//   已达标  → 有坐标,±50m 内
+//   未达标  → 客户点了但没到 50m;按 reason 给出该让他做什么
+//   未验证  → 客户根本没点过,要催
+function LocFix({ fix, attempt }: {
+  fix: ConnUser['loc_fix']; attempt: ConnUser['loc_attempt'];
+}) {
+  if (fix) {
+    return (
+      <Tooltip title={`设备自报的卫星定位,不可验证(可被模拟定位伪造)。${ago(fix.ts)}采集，${Math.round(fix.accuracy_m)} 米内。仅供归属核对，不作停用/限速依据。`}>
+        <Box sx={{ display: 'inline-flex', alignItems: 'center', gap: 0.75, ml: 1 }}>
+          <Chip size="small" color="success" label={`卫星定位 ±${Math.round(fix.accuracy_m)}m`} />
+          <Typography variant="caption" sx={{ fontFamily: 'monospace' }}>
+            {fix.lat.toFixed(5)}, {fix.lon.toFixed(5)}
+          </Typography>
+          <Typography variant="caption" sx={{ color: 'text.secondary' }}>自报 · {ago(fix.ts)}</Typography>
+        </Box>
+      </Tooltip>
+    );
+  }
+  if (attempt) {
+    // 坐标没入库(后端 ACCEPT_MAX_M 挡掉了),但要让运维看见"他试过、差多少、
+    // 卡在哪一环" —— 否则这和"从没点过"在界面上完全一样。
+    const why = {
+      approximate: '只授予了「大致位置」，需指导客户开启「精确位置」',
+      no_gnss: '走的是网络定位，没用上卫星，需改用手机在室外重试',
+      converging: '卫星已在收敛，需到开阔处多等十几秒',
+    }[attempt.reason] ?? attempt.reason;
+    return (
+      <Tooltip title={`已尝试 ${attempt.count} 次，最好 ±${Math.round(attempt.best_accuracy_m)} 米，未达 ±50 米故未入库。${why}。链接仍然有效，可直接重试。`}>
+        <Box sx={{ display: 'inline-flex', alignItems: 'center', gap: 0.75, ml: 1 }}>
+          <Chip size="small" color="warning" variant="outlined"
+            label={`未达标 最好 ±${Math.round(attempt.best_accuracy_m)}m`} />
+          <Typography variant="caption" sx={{ color: 'text.secondary' }}>
+            试过 {attempt.count} 次 · {ago(attempt.last_ts)}
+          </Typography>
+        </Box>
+      </Tooltip>
+    );
+  }
+  return (
+    <Tooltip title="尚未做过位置验证。签发定位链接并让客户本人在手机上打开。">
+      <Chip size="small" variant="outlined" label="未验证" sx={{ ml: 1 }} />
+    </Tooltip>
+  );
 }
 
 function clientLabel(ip: ConnIp) {
@@ -105,7 +172,9 @@ function IpTable({ rows, title, onBlock, onUnblock }: {
                 {r.online && <Chip size="small" color="success" label="在线" sx={{ ml: 1 }} />}
                 {r.blocked && <Chip size="small" color="error" label="已封禁" sx={{ ml: 1 }} />}
               </TableCell>
-              <TableCell>{place(r)}</TableCell>
+              <TableCell>
+                <Tooltip title={placeHint(r)}><span>{place(r)}</span></Tooltip>
+              </TableCell>
               <TableCell>{clientLabel(r)}</TableCell>
               <TableCell>{r.node || (r.nodes ?? []).join(', ') || '—'}</TableCell>
               <TableCell>{ago(r.last)}</TableCell>
@@ -135,6 +204,7 @@ function IpTable({ rows, title, onBlock, onUnblock }: {
 export default function Devices() {
   const { data, isLoading, isError, error } = useConnections();
   const kick = useKick();
+  const locInvite = useLocInvite();
   const setEnable = useSetEnable();
   const blockIp = useBlockIp();
   const unblockIp = useUnblockIp();
@@ -143,6 +213,9 @@ export default function Devices() {
   const [open, setOpen] = useState<string | null>(null);
   const [toast, setToast] = useState('');
   const [confirm, setConfirm] = useState<{ title: string; body: string; run: () => void } | null>(null);
+  // 签发出来的一次性定位链接。放弹窗而不是 toast —— 它要被手动复制转发,
+  // toast 会自己消失,复制不到。
+  const [locLink, setLocLink] = useState<{ name: string; url: string; ttl: number } | null>(null);
 
   const users = data?.users ?? EMPTY_USERS;
   const filtered = useMemo(() => {
@@ -225,6 +298,7 @@ export default function Devices() {
                         <Typography variant="caption" color="text.secondary">
                           {u.device || u.kind || '—'} · {u.ip_total} 个历史 IP
                         </Typography>
+                        <Box><LocFix fix={u.loc_fix} attempt={u.loc_attempt} /></Box>
                       </TableCell>
                       <TableCell>{u.owner || '—'}</TableCell>
                       <TableCell>
@@ -251,6 +325,16 @@ export default function Devices() {
                         )}
                       </TableCell>
                       <TableCell align="right">
+                        <Tooltip title="签发一次性定位链接(本人打开并授权后,面板才有 ±10m 真实坐标)">
+                          <IconButton size="small" onClick={() => locInvite.mutate(u.uuid, {
+                            onSuccess: (d) => d.url
+                              ? setLocLink({ name: u.name, url: d.url, ttl: d.ttl })
+                              : setToast('未配置 sub_base,无法生成链接'),
+                            onError: (e) => setToast(`签发失败:${(e as Error).message}`),
+                          })}>
+                            <MyLocationRoundedIcon fontSize="small" />
+                          </IconButton>
+                        </Tooltip>
                         <Tooltip title="一键下线(断开当前全部连接)">
                           <span>
                             <IconButton size="small" disabled={!u.online}
@@ -344,6 +428,34 @@ export default function Devices() {
           <Button onClick={() => setConfirm(null)}>取消</Button>
           <Button variant="contained" color="warning"
             onClick={() => { confirm?.run(); setConfirm(null); }}>确认执行</Button>
+        </DialogActions>
+      </Dialog>
+
+      <Dialog open={!!locLink} onClose={() => setLocLink(null)} fullWidth maxWidth="sm">
+        <DialogTitle>定位链接 · {locLink?.name}</DialogTitle>
+        <DialogContent>
+          <DialogContentText component="div">
+            把这条链接发给客户本人，请他<b>用手机浏览器、在室外或窗边</b>打开并允许定位。
+            页面为中英双语。
+            <ul style={{ paddingLeft: 20 }}>
+              <li>有效期 {Math.round((locLink?.ttl ?? 0) / 3600)} 小时（客户跨时区，链接多半隔几小时才点开）</li>
+              <li><b>只有 ±50m 以内才入库</b>；达不到的不保存，但会记一笔“未达标”并提示客户怎么做</li>
+              <li><b>未达标不消耗链接</b>，客户走到室外可用同一条链接直接重试；验证成功后才失效</li>
+              <li>若客户系统只授予「大致位置」（iOS/Android 可只给约 1–3km），页面会当场识别并<b>指导他开启「精确位置」</b>——这一档再等多久也到不了 50m</li>
+              <li>坐标为<b>设备自报、不可验证</b>，只作归属核对，不作停用/限速依据</li>
+            </ul>
+          </DialogContentText>
+          <TextField fullWidth size="small" value={locLink?.url ?? ''}
+            slotProps={{ htmlInput: { readOnly: true, style: { fontFamily: 'monospace', fontSize: 13 } } }}
+            onFocus={(e) => e.target.select()} sx={{ mt: 1 }} />
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => {
+            if (locLink?.url) navigator.clipboard?.writeText(locLink.url)
+              .then(() => setToast('链接已复制'))
+              .catch(() => setToast('复制失败，请手动选中复制'));
+          }}>复制链接</Button>
+          <Button onClick={() => setLocLink(null)}>关闭</Button>
         </DialogActions>
       </Dialog>
 

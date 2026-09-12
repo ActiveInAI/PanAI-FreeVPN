@@ -1,0 +1,97 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# PanAI-FreeVPN — 定位签到(GNSS)的两条入口
+# Copyright (C) 2021 PanAI
+#
+# 装在 **A1**(面板所在机):把这两段并入订阅站 sub.ko.tw.cn:2096 那个
+# server 块。面板只监听 127.0.0.1:9009,所以必须由 nginx 反代进来。
+#
+# ── 为什么必须是 HTTPS ───────────────────────────────────────────────
+# 浏览器的 Geolocation API 只在**安全上下文**下可用。走 http:// 的话
+# navigator.geolocation 直接不存在,页面会明确报错(已在页面里做了检测,
+# 不会静默失败),但用户拿不到坐标。2096 已经是 TLS,直接用。
+#
+# ── ⚠ 必须同时改订阅白名单,否则客户拿到的是 404 ────────────────────
+# panai-sub-guard.conf 里的白名单**只放行 Xray 系 UA 与节点自身 IP**,
+# 浏览器一律 404 —— 那是给订阅文件设的,而位置验证页恰恰只能由客户用
+# 浏览器打开。2026-09-12 上线时实测踩到:location 配好了,浏览器照样 404。
+#
+# 解法是在 guard 里加一位判据,订阅路径的拦截逻辑一个字节不动:
+#
+#     map $uri $panai_loc {
+#         default 0;
+#         "~^/loc/" 1;
+#     }
+#     map "$panai_ua_ok$panai_internal$panai_loc" $panai_sub_allow {
+#         default 1;
+#         "000" 0;        # 三者皆 0 才拦,与原来的 "00" 语义一致
+#     }
+#
+# 验证时注意:**从 A1 本机或经我们自己的 VPN 测都无效** —— 两者的
+# $remote_addr 都落在 $panai_internal 白名单里,什么 UA 都会放行。
+# 必须从真实外网 IP 测(本机可用 `curl --interface enP7s7` 直连旁路)。
+#
+# ── ⚠ 本文件只装 A1,其余节点用 deploy-locfix-peer.py ────────────────
+# sub.ko.tw.cn **轮询解析到全部节点**,客户点开链接会落到随机一台,而
+# 面板只有 A1 有 —— 只配 A1 的话成功率只有 1/N(上线当天实测 1/4)。
+# 其余每台都要把 /loc/ 透明反代回 A1:
+#
+#     scp server/nginx/deploy-locfix-peer.py root@<peer>:/tmp/
+#     ssh root@<peer> 'python3 /tmp/deploy-locfix-peer.py && nginx -t && systemctl reload nginx'
+#
+# 该脚本幂等(已配置则跳过),并且会顺带加上面那条白名单豁免。
+# 反代里**必须写 A1 的字面 IP**,写 sub.ko.tw.cn 会有概率转回自己形成回环。
+#
+# ── 装完必须验的四件事(别只看 nginx -t 通过)────────────────────────
+#   1. curl -sI https://sub.ko.tw.cn:2096/loc/<32位token>   → 200,不是 404/502
+#   2. 手机浏览器真打开一次,看得到精度读数在往下走(界面改动要看界面)
+#   3. 故意用一个伪造 token → 页面应显示"链接已失效",而不是 500
+#   4. **422 必须能原样回到浏览器**。未达标时面板回 422 且 body 带
+#      {detail, hint},页面靠它区分"换个地方重试"和"去找管理员"。
+#      某些 nginx 配置会把 4xx 换成自定义错误页 —— 那样客户只会看到一句
+#      没有指导意义的"Error",然后放弃。本文件没开 proxy_intercept_errors,
+#      **别在外层 server 块里打开它**,打开了就要在这两个 location 里关掉。
+#
+# ⚠ 施工前先暂停 A2 的双主值守(见 docs/RUNBOOK.md 第 10 节),
+#   否则误接管后 failback.sh 会把改动在"看起来成功"的外表下静默回滚。
+
+# 定位授权页。token 在 URL 里,是这条链接**唯一**的凭据,
+# 所以严格限死 32 位十六进制 —— 让不合规的请求连面板都到不了。
+#
+# **正则必须整体加引号。** nginx 把 { } 当块分隔符,不加引号会报
+# `unknown directive "32}$"` 并拒绝启动 —— 2026-09-12 上线时实测踩到。
+location ~ "^/loc/[0-9a-f]{32}$" {
+    proxy_pass http://127.0.0.1:9009;
+    proxy_set_header Host              $host;
+    proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+
+    # 页面里要判 isSecureContext,别让任何中间层把它降级
+    proxy_http_version 1.1;
+    # 不缓存:验证成功后 token 即失效,缓存住的页面会让客户对着一条
+    # 已经用掉的链接反复重试。
+    add_header Cache-Control "no-store" always;
+
+    # 链接失效时面板回的是一个**说人话的 200 页面**,不是 4xx。别让外层的
+    # 错误页拦截把它换掉 —— 显式关一次,不依赖外层继承。
+    proxy_intercept_errors off;
+}
+
+# 坐标上报。**免鉴权端点**,闸门在面板侧(一次性 token + 体积上限 + 限频),
+# 这里再加一道体积上限做纵深防御 —— 面板侧那道是按 Content-Length 判的,
+# 而 nginx 这道能在请求进程序之前就掐掉。
+location = /loc/report {
+    # 只收 POST。其余方法直接 405,不要浪费一次反代。
+    limit_except POST { deny all; }
+
+    client_max_body_size 8k;          # 正常上报不到 200 字节
+    proxy_pass http://127.0.0.1:9009;
+    proxy_set_header Host              $host;
+    # 面板按这个头做限频。**漏了它,所有人都会被算成 127.0.0.1 一个来源,
+    # 限频等于没有** —— 见 panai-panel-api.py 的 _client_ip()。
+    proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_http_version 1.1;
+
+    # 422 = "拿到坐标但精度不够,链接还能用"。必须原样透传给浏览器。
+    proxy_intercept_errors off;
+}

@@ -126,6 +126,22 @@ try:
 except Exception:
     panai_kernel = None
 
+# 设备自报坐标(GNSS 签到)。IP 反查的天花板是城市级,10 米级只能由设备自己报。
+# 该模块的两个端点是**免鉴权**的(用户点链接时手里没有 admin key),
+# 凭据是一次性短时 token,见 panai_locfix 模块文档。缺文件优雅降级。
+try:
+    import panai_locfix  # noqa: E402
+except Exception:
+    panai_locfix = None
+
+# 机构名清洗(砍掉公司注册地址)。panai_geo 缺席时原样返回 —— 宁可显示
+# 不好看的原串,也不要因为一个展示用的辅助函数把审计端点整个打挂。
+try:
+    from panai_geo import clean_org as _GEO_CLEAN  # noqa: E402
+except Exception:
+    def _GEO_CLEAN(org):
+        return org
+
 
 # ---------------- 名册(uuid -> 元数据,xray 只存 uuid) ----------------
 def load_roster():
@@ -457,7 +473,12 @@ def sub_audit(limit=200, uuid=None):
     for e in evs:
         g = geo.get(e.get("ip")) or {}
         e["city"] = g.get("city")
-        e["isp"] = g.get("isp")
+        # 给界面的是**清洗过的**机构名。原串带公司注册地址(AS4134 =
+        # "…No.31,Jin-rong Street"),那是登记地不是 IP 所在地,直接显示会
+        # 让全国电信用户看起来都在北京金融街同一条街上。
+        # 旧缓存(SCHEMA<8)还没有 isp_short,现算一次兜底 —— 等回填,
+        # 界面就要在回填完成前一直显示错的。
+        e["isp"] = g.get("isp_short") or _GEO_CLEAN(g.get("isp"))
         e["asn"] = g.get("as")
         e["user_name"] = (roster.get(e.get("uuid")) or {}).get("name")
     blocked = sum(1 for e in data.get("events", []) if e.get("blocked"))
@@ -978,6 +999,27 @@ class H(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _send_html(self, code, html):
+        body = html.encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        # 定位页不该被缓存:token 一次性,缓存住的页面只会让人对着一个
+        # 已经烧掉的 token 反复点"上报失败"。
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _client_ip(self):
+        """取真实来源 IP。面板只监听 127.0.0.1,由 nginx 反代,
+        所以直连地址永远是 127.0.0.1 —— 必须看 X-Forwarded-For,
+        否则限频会把所有人算成同一个来源,等于没有限频。"""
+        xff = self.headers.get("X-Forwarded-For", "")
+        if xff:
+            return xff.split(",")[0].strip()[:45]
+        return (self.client_address[0] if self.client_address else "")[:45]
+
     def _admin(self):
         key = self.headers.get("Hiddify-API-Key", "")
         for admin in admin_records():
@@ -1007,6 +1049,14 @@ class H(BaseHTTPRequestHandler):
         p = self._path()
         if p == "/panel/info/":
             return self._send(200, {"version": CFG["version"]})
+        # 定位授权页:**必须在 _auth() 之前**。用户点链接时手里没有 admin key,
+        # 凭据是 URL 里的一次性 token。这里只渲染页面、不消费 token ——
+        # 消费在 /loc/report,否则用户刷新一次页面就把自己的 token 烧了。
+        m = re.match(r"^/loc/([0-9a-f]{32})/$", p)
+        if m:
+            if panai_locfix is None:
+                return self._send_html(503, "定位模块未就绪(缺 panai_locfix.py)")
+            return self._send_html(200, panai_locfix.page_html(m.group(1)))
         if not self._auth():
             return self._send(401, {"detail": "unauthorized"})
         if p == "/admin/me/":
@@ -1087,9 +1137,55 @@ class H(BaseHTTPRequestHandler):
         return self._send(404, {"detail": "not found"})
 
     def do_POST(self):
+        p = self._path()
+        # 坐标上报:**必须在 _auth() 之前**(用户手里没有 admin key)。
+        # 免鉴权端点的三道闸门,一道都不能省:
+        #   1. 体积上限 —— 否则一个 Content-Length: 10G 就能把内存吃光
+        #   2. 一次性 token —— 凭据本身在 panai_locfix 里校验并消费
+        #   3. 按来源 IP 限频 —— 见 _client_ip 对 X-Forwarded-For 的说明
+        if p == "/loc/report/":
+            if panai_locfix is None:
+                return self._send(503, {"detail": "定位模块未就绪"})
+            n = int(self.headers.get("Content-Length", 0) or 0)
+            if n > panai_locfix.MAX_BODY:
+                return self._send(413, {"detail": "上报体过大"})
+            try:
+                b = json.loads(self.rfile.read(n).decode("utf-8") or "{}")
+            except Exception:
+                return self._send(400, {"detail": "上报体不是合法 JSON"})
+            try:
+                return self._send(200, panai_locfix.report(
+                    (b or {}).get("token", ""), b,
+                    ua=self.headers.get("User-Agent", ""),
+                    src_ip=self._client_ip()))
+            except panai_locfix.NotAccurateEnough as e:
+                # **422 而不是 400。** 两者对客户的含义完全不同:
+                # 422 = 拿到坐标但精度不够,链接**没被消耗**,换个地方就能重试;
+                # 400 = 真出错了,重试没用。页面靠这个码决定是"再试一次"
+                # 还是"去找管理员" —— 合并成一个码,客户只会放弃。
+                return self._send(422, {"detail": str(e),
+                                        "accuracy_m": e.accuracy_m,
+                                        "hint": e.hint_key})
+            except Exception as e:
+                return self._send(400, {"detail": str(e)})
         if not self._auth():
             return self._send(401, {"detail": "unauthorized"})
-        p = self._path()
+        m = re.match(r"^/admin/loc_invite/([0-9a-fA-F-]{36})/$", p)
+        if m:
+            if panai_locfix is None:
+                return self._send(503, {"detail": "定位模块未就绪"})
+            try:
+                return self._send(200, panai_locfix.invite(m.group(1)))
+            except Exception as e:
+                return self._send(400, {"detail": str(e)})
+        m = re.match(r"^/admin/loc_forget/([0-9a-fA-F-]{36})/$", p)
+        if m:
+            if panai_locfix is None:
+                return self._send(503, {"detail": "定位模块未就绪"})
+            try:
+                return self._send(200, panai_locfix.forget(m.group(1)))
+            except Exception as e:
+                return self._send(400, {"detail": str(e)})
         if p == "/admin/user/":
             try:
                 return self._send(200, add_user(self._body()))
@@ -1207,6 +1303,13 @@ def main():
             print("connection-intelligence collector started")
         except Exception as e:
             print("conn collector init failed:", e)
+    if panai_locfix is not None:
+        try:
+            panai_locfix.init(CFG)
+            n = panai_locfix.purge_expired()      # 保留期到了的坐标开机即清
+            print(f"location fix ready (purged {n} expired)")
+        except Exception as e:
+            print("locfix init failed:", e)
     srv = ThreadingHTTPServer((CFG["listen_host"], CFG["listen_port"]), H)
     print(f"PanAI-FreeVPN panel API on {CFG['listen_host']}:{CFG['listen_port']}")
     srv.serve_forever()

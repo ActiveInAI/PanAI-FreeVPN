@@ -283,7 +283,19 @@ export interface ConnIp {
   nodes?: string[]; src?: string[]; online?: boolean; blocked?: boolean;
   traffic?: { up?: number; down?: number } | null;
   client?: { app?: string; os?: string; version?: string } | null;
-  geo?: { cc?: string; country?: string; city?: string; isp?: string; as?: string } | null;
+  geo?: {
+    cc?: string; country?: string; city?: string; as?: string;
+    /** IPtoASN 的机构名**原串**,带公司注册地址(AS4134 = "…No.31,Jin-rong Street")。
+     *  那是登记地,不是 IP 所在地 —— 界面一律用 isp_short,不要显示这个。 */
+    isp?: string;
+    /** 清洗过的运营商名,供界面显示。 */
+    isp_short?: string;
+    // IP 反查得到的坐标。精度由 geo_precision 决定:city ±5~50km、
+    // province ±100~300km、none 无坐标。**不是卫星定位**,别按米级用。
+    lat?: number | null; lon?: number | null;
+    geo_precision?: 'city' | 'province' | 'none';
+    coord_note?: string; net_label?: string; confidence?: string;
+  } | null;
 }
 
 export interface ConnUser {
@@ -293,6 +305,28 @@ export interface ConnUser {
   enable: boolean; max_ips: number;
   current: ConnIp[]; history: ConnIp[]; clients: ConnClient[];
   ip_total: number; device_count: number;
+  /** 设备自报的真实坐标(GNSS 签到)。与 geo 是两个来源,不可互相顶替:
+   *  geo 是 IP 反查(城市级),这个是设备自己报的(可到 ±10m)。
+   *  source 由 accuracy_m 反推,不是由入口反推 —— 台式机走 WiFi 定位
+   *  一样会走这条链路,那时 source 是 'wifi' 而不是 'gnss'。
+   *  self_reported 恒为 true:该值不可验证,界面必须标出来。 */
+  loc_fix?: {
+    lat: number; lon: number; accuracy_m: number;
+    /** 已入库的坐标必然是 gnss —— 后端 ACCEPT_MAX_M 把 >50m 的全挡在门外。
+     *  这个联合类型保留 wifi/coarse 只是为了门槛日后调整时不必改类型。 */
+    source: 'gnss' | 'wifi' | 'coarse';
+    ts: number; self_reported: boolean; ua?: string;
+  } | null;
+  /** 未达标的尝试。**它和 loc_fix 都为空,才是"客户从没点过"。**
+   *  只看 loc_fix 会把"点了但只到 ±800m"和"完全没动作"显示成同一个样子,
+   *  而前者要教他改授权档位、后者要催。 */
+  loc_attempt?: {
+    count: number; best_accuracy_m: number; last_accuracy_m: number; last_ts: number;
+    /** approximate=只授了「大致位置」(改设置);no_gnss=没用卫星(换手机);
+     *  converging=在收敛(去室外再等) */
+    reason: 'approximate' | 'no_gnss' | 'converging';
+    ua?: string;
+  } | null;
 }
 
 export interface ConnectionsView {
@@ -317,6 +351,26 @@ export function useKick() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: async (uuid: string) => (await client().post(`/admin/kick/${uuid}/`)).data,
+    onSuccess: () => qc.invalidateQueries({ queryKey: ['connections'] }),
+  });
+}
+
+/** 签发一条一次性定位链接(默认 15 分钟有效,用过即失效)。
+ *  把返回的 url 发给本人,他打开并授权后面板才会有 ±10m 的真实坐标。
+ *  **不复用 subid** —— 那是长期订阅凭据,泄漏即账号泄漏。 */
+export function useLocInvite() {
+  return useMutation({
+    mutationFn: async (uuid: string) =>
+      (await client().post(`/admin/loc_invite/${uuid}/`)).data as
+        { uuid: string; token: string; url: string | null; expires: number; ttl: number },
+  });
+}
+
+/** 删除某账号已上报的坐标(本人要求撤回时)。 */
+export function useLocForget() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async (uuid: string) => (await client().post(`/admin/loc_forget/${uuid}/`)).data,
     onSuccess: () => qc.invalidateQueries({ queryKey: ['connections'] }),
   });
 }
