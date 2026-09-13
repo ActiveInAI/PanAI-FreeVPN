@@ -1519,9 +1519,9 @@ class IdentityMappingTests(unittest.TestCase):
 
     ROSTER = {
         "11111111-1111-4111-8111-111111111111": {"name": "开发专用-007"},
-        "22222222-2222-4222-8222-222222222222": {"name": "AI专用-001"},
-        "33333333-3333-4333-8333-333333333333": {"name": ""},           # 无名
-        "44444444-4444-4444-8444-444444444444": {"name": "坏 名 字"},    # 含空白
+        "00000000-0000-4000-8000-000000000002": {"name": "AI专用-001"},
+        "00000000-0000-4000-8000-000000000004": {"name": ""},           # 无名
+        "00000000-0000-4000-8000-000000000005": {"name": "坏 名 字"},    # 含空白
     }
 
     def _idx(self):
@@ -1561,13 +1561,13 @@ class IdentityMappingTests(unittest.TestCase):
         也不要写进一个会把统计键拆坏的值。
         """
         self.assertEqual(
-            panai_identity.email_for("33333333-3333-4333-8333-333333333333",
+            panai_identity.email_for("00000000-0000-4000-8000-000000000004",
                                      {"name": ""}),
-            "33333333-3333-4333-8333-333333333333")
+            "00000000-0000-4000-8000-000000000004")
         self.assertEqual(
-            panai_identity.email_for("44444444-4444-4444-8444-444444444444",
+            panai_identity.email_for("00000000-0000-4000-8000-000000000005",
                                      {"name": "坏 名 字"}),
-            "44444444-4444-4444-8444-444444444444")
+            "00000000-0000-4000-8000-000000000005")
         self.assertEqual(
             panai_identity.email_for("11111111-1111-4111-8111-111111111111",
                                      {"name": "开发专用-007"}), "开发专用-007")
@@ -1588,7 +1588,7 @@ class EmailMigrationReadersTests(unittest.TestCase):
     """
 
     U1 = "11111111-1111-4111-8111-111111111111"
-    U2 = "22222222-2222-4222-8222-222222222222"
+    U2 = "00000000-0000-4000-8000-000000000002"
     ROSTER = {U1: {"name": "开发专用-007"}, U2: {"name": "AI专用-001"}}
 
     def _idx(self):
@@ -1660,7 +1660,7 @@ class LocationFixTests(unittest.TestCase):
     缺陷:做了,但验的不是那件事。
     """
 
-    U1 = "11111111-2222-3333-4444-555555555555"
+    U1 = "00000000-0000-4000-8000-000000000001"
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -1911,7 +1911,7 @@ class LocationPageGlobalTests(unittest.TestCase):
     """授权页本身。客户在地球另一端,页面是**唯一**能指导他的东西 ——
     页面里少一句话,换来的就是一通跨时区的电话。"""
 
-    U1 = "11111111-2222-3333-4444-555555555555"
+    U1 = "00000000-0000-4000-8000-000000000001"
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -2086,7 +2086,7 @@ class LocationNoRecordTests(unittest.TestCase):
     最不该漏的那一类数据。
     """
 
-    U1 = "11111111-2222-3333-4444-555555555555"
+    U1 = "00000000-0000-4000-8000-000000000001"
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -2120,7 +2120,7 @@ class LocationNoRecordTests(unittest.TestCase):
 
     def test_purge_keeps_other_accounts(self):
         """**负向**:只清免记录的那个,别把别人的一起清了。"""
-        other = "22222222-3333-4444-5555-666666666666"
+        other = "00000000-0000-4000-8000-000000000003"
         panai_conn._save("loc-fix.json", {
             self.U1: {"lat": 1, "lon": 1, "accuracy_m": 9, "ts": int(time.time())},
             other:   {"lat": 2, "lon": 2, "accuracy_m": 9, "ts": int(time.time())}})
@@ -2140,7 +2140,7 @@ class LocationAutoReportTests(unittest.TestCase):
     这里守的是:两条采集路径必须共用同一套判定,不能分叉。
     """
 
-    U1 = "11111111-2222-3333-4444-555555555555"
+    U1 = "00000000-0000-4000-8000-000000000001"
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()

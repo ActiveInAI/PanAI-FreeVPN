@@ -1,0 +1,42 @@
+import hashlib
+import importlib.util
+import json
+from pathlib import Path
+import tempfile
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+path = Path(__file__).resolve().parents[1]/'scripts/check-ops-drift.py'
+spec = importlib.util.spec_from_file_location('ops_drift', path)
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+
+
+class DriftTests(unittest.TestCase):
+    def check(self, digest, **flags):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp); (root/'source.py').write_bytes(b'known source')
+            result = {'files': {'/remote.py': digest}, **flags}
+            response = SimpleNamespace(returncode=0, stdout=json.dumps(result))
+            with patch.object(module, 'ROOT', root), patch.object(module.subprocess, 'run', return_value=response):
+                return module.check('104.194.83.102', {'/remote.py': 'source.py'})
+
+    def test_matching_hash_cannot_hide_missing_health_checks(self):
+        self.assertFalse(self.check(hashlib.sha256(b'known source').hexdigest())['ok'])
+
+    def test_edited_production_script_is_red(self):
+        self.assertFalse(self.check('changed', nginx_ok=True, location_closed=True,
+                                    monitor_scheduled=True, standby_inactive=True)['ok'])
+
+    def test_paused_monitor_is_red(self):
+        self.assertFalse(self.check(hashlib.sha256(b'known source').hexdigest(), nginx_ok=True,
+                                    location_closed=True, monitor_scheduled=False, standby_inactive=True)['ok'])
+
+    def test_all_evidence_required_for_green(self):
+        self.assertTrue(self.check(hashlib.sha256(b'known source').hexdigest(), nginx_ok=True,
+                                   location_closed=True, monitor_scheduled=True, standby_inactive=True)['ok'])
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -875,6 +875,12 @@ def main():
 
     if run("J"):
         print("\nJ 守护与定时器")
+        provenance = subprocess.run(
+            [sys.executable, str(REPO / "scripts" / "check-ops-drift.py")],
+            capture_output=True, text=True, timeout=120)
+        chk("J", "面板/值守源码一致且位置入口关闭", provenance.returncode == 0,
+            "四节点只读核验" if provenance.returncode == 0 else
+            "运行 scripts/check-ops-drift.py 查看脱敏差异")
         for unit, where in (("panai-freevpn-failover.timer", "local"),
                             ("panai-xray-update.timer", "local")):
             r = subprocess.run(["systemctl", "is-active", unit],
