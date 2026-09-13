@@ -598,6 +598,36 @@ def main():
             if pinned:
                 chk("F", "auto 入口是否跟随 balancer", True,
                     f"否 —— 被钉在 {pinned},热切换往返不适用", warn_only=True)
+
+            # 私有地址与本机域名**必须直连**。走代理等于把局域网访问送去
+            # 几千公里外,轻则不通、重则绕一圈回来 —— 而且它是静默的:
+            # 服务 active、端口在听、上网也正常,只有访问 192.168.x 时才炸,
+            # 没人会把那个现象和 VPN 路由联系起来。
+            #
+            # 2026-09-12 本机实测:auto 入口的 geoip:private 与 domain:localhost
+            # 两条都指向 USA-LAX-A2。成因是 switch-node.py 的"铁律 1"按
+            # **当前值**判(只跳过已经是 direct/block 的),一旦某次被改坏,
+            # 之后每次切换都跟着改,错误自我延续。现已改为按**条件**判。
+            _MUST_DIRECT = {"geoip:private", "domain:localhost"}
+            tunnelled = []
+            try:
+                for _r in _c.get("routing", {}).get("rules", []):
+                    _vals = []
+                    for _k in ("ip", "domain"):
+                        _v = _r.get(_k) or []
+                        _vals += [_v] if isinstance(_v, str) else list(_v)
+                    if not (_MUST_DIRECT & set(_vals)):
+                        continue
+                    _out = _r.get("outboundTag")
+                    if _out not in ("direct", "block"):
+                        tunnelled.append(f"{sorted(_MUST_DIRECT & set(_vals))[0]}→"
+                                         f"{_out or ('bal:' + str(_r.get('balancerTag')))}")
+            except Exception:
+                pass
+            chk("F", "私有地址/本机域名保持直连", not tunnelled,
+                ("局域网流量被送进隧道:" + "、".join(tunnelled) +
+                 " —— 跑 switch-node.py 任一节点即可自动修复")
+                if tunnelled else "全部 direct")
             if not a.quick and (ov or sel) and not pinned:
                 cur = ov or sel
                 spare = next(c for c, _, _, _ in NODES if c != cur)
@@ -1155,7 +1185,7 @@ echo "UNIT $([ -f "$D/etc/systemd/system/panai-panel-api.service" ] && echo yes 
         # 仓库对、机器错,而**没有任何东西会去比对这两者** —— 补上。
         appdir = pathlib.Path.home() / ".local/share/panai-freevpn"
         tracked = ["tray.py", "vpn_selfcheck.py", "vpn_backup.py",
-                   "vpn-mode.py", "switch-node.py"]
+                   "vpn-mode.py", "switch-node.py", "xray_routing.py"]
         drift, missing = [], []
         for fn in tracked:
             repo_f, inst_f = root / "src" / fn, appdir / fn

@@ -81,35 +81,17 @@ BUILTIN_NODES = json.loads(json.dumps(NODES))
 # outbound tag 即规范节点码,不再有 proxy-la / proxy-la2 这类缩写别名
 
 
-# 会让规则"只对一部分流量生效"的条件。带这些的规则不能拿来回答
-# "新连接总体会走谁" —— 它只管它命中的那一小撮。
-_NARROWING = ("ip", "domain", "protocol", "port", "sourcePort",
-              "source", "user", "attrs")
-AUTO_INBOUNDS = {"socks-auto", "http-auto"}
-
-
-def auto_inbound_route(config):
-    """自动入口的流量,按 routing 实际会交给谁。
-
-    返回 ("outbound", 出站标签) / ("balancer", balancer标签) / (None, None)。
-
-    这条必须排在 balancer 之前问。Xray 路由**首条命中即生效**:一旦有
-    一条无条件规则把 socks-auto 直接钉到某个 outboundTag,balancer 就
-    再也收不到这股流量,它身上的 override 是个管不到任何东西的残留。
-    2026-09-08 托盘"当前节点"与出口 IP 不符,就是把那个残留当成了权威 ——
-    典型的看错层:override 只有在流量真能走到 balancer 时才算数。
-    """
-    for rule in (config.get("routing") or {}).get("rules") or []:
-        tags = set(rule.get("inboundTag") or [])
-        if not (AUTO_INBOUNDS & tags):
-            continue
-        if any(rule.get(k) for k in _NARROWING):
-            continue                      # 只管一小撮,不代表总体走向
-        if rule.get("outboundTag"):
-            return "outbound", rule["outboundTag"]
-        if rule.get("balancerTag"):
-            return "balancer", rule["balancerTag"]
-    return None, None
+# 自动入口的判读**与 switch-node.py 共用同一份**(src/xray_routing.py)。
+# 这里原本自带一份,而切换脚本用的是"xray api bo 退出码为 0 就算成功" ——
+# 同一件事两份实现,修了一份,于是托盘的重启回落路径调到切换脚本又开始说谎。
+#
+# path 必须在 import 之前就位:本文件既被安装到 ~/.local/share/panai-freevpn
+# 直接运行,也会被测试以文件路径加载 —— 后者的 sys.path 里没有本目录,
+# 不显式加就是 ModuleNotFoundError。
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from xray_routing import (  # noqa: E402
+    AUTO_INBOUNDS, auto_inbound_route, auto_pinned_to,
+)
 
 
 def node_outbound_tag(code, node=None):
@@ -330,16 +312,10 @@ class ArchITokenVPNTray:
         except Exception:
             return ""
         outs = {o.get("tag") for o in cfg.get("outbounds") or []}
-        for r in cfg.get("routing", {}).get("rules", []) or []:
-            tags = r.get("inboundTag") or []
-            if isinstance(tags, str):
-                tags = [tags]
-            if r.get("balancerTag"):
-                return ""              # 先遇到 balancer 规则 = 走自动选路,正常
-            if "socks-auto" in tags and r.get("outboundTag"):
-                t = r["outboundTag"]
-                return "" if t in outs else str(t)
-        return ""
+        pinned = auto_pinned_to(cfg)     # 共用判读,不再自己遍历一遍
+        if not pinned:
+            return ""                    # 走 balancer 或无规则 = 正常
+        return "" if pinned in outs else pinned
 
     def check_port(self, port):
         try:
