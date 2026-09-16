@@ -17,6 +17,16 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 HOST = "93.179.112.188"
 MONITOR_HOST = "104.194.83.102"
+# 从 HOST 这一侧复核 MONITOR_HOST 是否真的不在。地址来自 MONITOR_HOST,不写字面量。
+STANDBY_PROBE = r'''
+import json,socket,sys
+host=json.load(sys.stdin)['host']
+try:
+    socket.create_connection((host,22),timeout=8).close()
+    print(json.dumps({'reachable':True}))
+except OSError as e:
+    print(json.dumps({'reachable':False,'err':type(e).__name__}))
+'''
 MONITOR = r'''
 import json,os,pathlib,subprocess,sys,tempfile
 req=json.load(sys.stdin)
@@ -210,11 +220,32 @@ def request(action):
             'files': files}
 
 
+def standby_confirmed_down(paused):
+    """把"A2 拒绝暂停"和"A2 根本不在"分开 —— 前者危险,后者无风险可言。
+
+    只认 ssh 自身的连接失败(returncode 255)。远端 Python 的断言失败是 1:
+    那说明 A2 活着、而且它的 cron 不是预期的样子,恰恰是最该停下来的情形,
+    绝不能被这条路放行。
+
+    再要 HOST 独立复核一次。本机到 A2 的网络问题与 A2 死了,在本机看来
+    完全一样 —— 一个观测点证明不了对端不在。
+    """
+    if paused.returncode != 255:
+        return False
+    probe = remote(HOST, STANDBY_PROBE, {'host': MONITOR_HOST})
+    if probe.returncode:
+        return False
+    return json.loads(probe.stdout)['reachable'] is False
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     group = parser.add_mutually_exclusive_group()
     group.add_argument('--initialize', action='store_true')
     group.add_argument('--apply', action='store_true')
+    parser.add_argument('--standby-down', action='store_true',
+                        help='standby 整台不可达时照常部署。仍需两侧独立证明它不在;'
+                             '它只要答话就依旧拒绝部署')
     args = parser.parse_args()
     action = 'initialize' if args.initialize else ('apply' if args.apply else 'check')
     req = request(action)
@@ -229,8 +260,13 @@ def main():
         if state['changed']:
             paused = remote(MONITOR_HOST, MONITOR, {'action': 'pause'})
             if paused.returncode:
-                raise RuntimeError('monitor pause failed; do not deploy, inspect A2 schedule')
-            saved = json.loads(paused.stdout)['saved']
+                if not (args.standby_down and standby_confirmed_down(paused)):
+                    raise RuntimeError('monitor pause failed; do not deploy, inspect A2 schedule')
+                # 没暂停成任何东西,所以下面也没有什么可恢复的 —— saved 保持 None。
+                print('standby unreachable from both sides; its schedule cannot run',
+                      file=sys.stderr)
+            else:
+                saved = json.loads(paused.stdout)['saved']
     try:
         r = remote(HOST, WORKER, req)
     finally:
