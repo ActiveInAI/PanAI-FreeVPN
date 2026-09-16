@@ -772,6 +772,144 @@ class QuotaPolicyTests(unittest.TestCase):
                          sorted(["架构专用", "全栈专用"]))
 
 
+class NodeReserveTests(unittest.TestCase):
+    """节点保留线:机房配额快见底时在**那一台**整体限速,把余量留给运维通道。
+
+    与账号配额是两回事 —— 账号配额管"这个人用了多少",保留线管"这台机器
+    还能不能再跑"。A2 在 2026-09-16 被机房停机,就是因为面板只提示不拦流量。
+    """
+    CFG = {
+        "nodes": [{"code": "N1"}, {"code": "N2"}, {"code": "N3"}],
+        "quota_policy": {"patterns": ["开发专用-"],
+                         "node_throttle_gb": 10, "total_gb": 300},
+    }
+
+    def _plan(self, per_node, reserve=None, cur=None, cfg=None):
+        uid = "u1"
+        roster = {uid: {"name": "开发专用-002"}}
+        store = {"nodes": {c: {uid: {"used": int(g * 10 ** 9)}}
+                           for c, g in per_node.items()}}
+        return panai_node_quota.plan(cfg or self.CFG, roster, store, cur or {}, reserve)
+
+    # ---- 判定:什么算跌破 ----
+    def test_pct_default_is_five_percent(self):
+        self.assertEqual(panai_node_quota.reserve_pct({}), 0.05)
+
+    def test_pct_zero_disables_the_whole_feature(self):
+        """留一个关掉的办法,且关掉后行为要退回改动之前。"""
+        for off in ({"node_reserve_pct": 0}, {"node_reserve_pct": "x"},
+                    {"node_reserve_pct": 1.5}, {"node_reserve_pct": -0.1}):
+            with self.subTest(cfg=off):
+                self.assertEqual(panai_node_quota.reserve_pct(off), 0.0)
+
+    def _traffic(self, nodes):
+        cfg = copy.deepcopy(self.CFG)
+        payload = json.dumps({"nodes": nodes}).encode()
+        with mock.patch.object(panai_node_quota.urllib.request, "urlopen",
+                               mock.mock_open(read_data=payload)):
+            return panai_node_quota.node_reserve(cfg, "k")
+
+    def test_node_below_line_is_flagged_and_healthy_one_is_not(self):
+        got = self._traffic([
+            {"code": "N1", "remaining_gb": 40.0, "quota_gb": 1000.0},    # 4% 跌破
+            {"code": "N2", "remaining_gb": 300.0, "quota_gb": 1000.0},   # 30% 正常
+        ])
+        self.assertEqual(sorted(got), ["N1"], "只有跌破的那台该被标记")
+
+    def test_missing_quota_source_is_not_treated_as_exhausted(self):
+        """remaining=None 是"这台没接计量",不是"剩余为 0"。
+        当成 0 会把没接计量的节点直接打成已耗尽,把所有人降到 10KB/s。"""
+        self.assertEqual(self._traffic([
+            {"code": "N1", "remaining_gb": None, "quota_gb": None},
+            {"code": "N2", "remaining_gb": None, "quota_gb": 1000.0},
+        ]), {})
+
+    def test_api_failure_means_no_action_not_zero_remaining(self):
+        """取不到数就不处置。失败被当成"剩余为 0"会在面板出故障时
+        把全员限速 —— 失败必须显式当作不放行,而不是当作最坏值。"""
+        with mock.patch.object(panai_node_quota.urllib.request, "urlopen",
+                               side_effect=OSError("unreachable")):
+            self.assertEqual(panai_node_quota.node_reserve(copy.deepcopy(self.CFG), "k"), {})
+
+    # ---- 落到账号上 ----
+    def test_reserve_throttles_everyone_on_that_node_even_at_zero_usage(self):
+        """限的理由不是这个人用超了,是那台机器快被停机了。"""
+        out = self._plan({"N1": 0, "N2": 0, "N3": 0}, {"N2": (40.0, 1000.0, 50.0)})
+        self.assertEqual(out[0]["over"], ["N2"])
+        self.assertEqual(out[0]["hard_nodes"], ["N2"])
+
+    def test_reserve_does_not_upgrade_other_nodes_to_hard(self):
+        """这一条是整个设计的要害:同一个人在别台该 soft 还是 soft。
+        没有 hard_nodes 就只能把整条记录抬成 hard,顺手把别台也加重。"""
+        out = self._plan({"N1": 12, "N2": 0, "N3": 0}, {"N2": (40.0, 1000.0, 50.0)})
+        self.assertEqual(out[0]["over"], ["N1", "N2"])
+        self.assertEqual(out[0]["tier"], "soft", "N1 只是个人超额,仍是 soft")
+        self.assertEqual(out[0]["hard_nodes"], ["N2"], "只有 N2 因保留线转 hard")
+
+    def test_account_already_hard_is_not_marked_again(self):
+        """总额度已用尽=四台都 10KB/s,再标保留线不会更严,只会制造假变更。"""
+        out = self._plan({"N1": 150, "N2": 150, "N3": 5}, {"N2": (40.0, 1000.0, 50.0)})
+        self.assertEqual(out[0]["tier"], "hard")
+        self.assertEqual(out[0]["hard_nodes"], [])
+
+    def test_reserve_lifting_produces_a_change_that_removes_it(self):
+        """月度重置后必须自己解除 —— 否则处置永不结束。"""
+        cur = {"u1": {"nodes": ["N2"], "tier": "soft", "hard_nodes": ["N2"]}}
+        out = self._plan({"N1": 0, "N2": 0, "N3": 0}, {}, cur)
+        self.assertEqual(out[0]["over"], [], "保留线解除后不该再限任何节点")
+        self.assertEqual(out[0]["hard_nodes"], [])
+
+    def test_unknown_node_code_from_api_is_ignored(self):
+        out = self._plan({"N1": 0, "N2": 0, "N3": 0}, {"N9": (1.0, 1000.0, 50.0)})
+        self.assertEqual(out, [], "面板返回的 code 与 config 对不上时不处置")
+
+    def test_no_reserve_behaves_exactly_as_before(self):
+        """向后兼容:不传 reserve 时结果必须与改动前一致。"""
+        self.assertEqual(self._plan({"N1": 12, "N2": 3, "N3": 0}, None)[0]["over"], ["N1"])
+        self.assertEqual(self._plan({"N1": 0, "N2": 0, "N3": 0}, None), [])
+
+
+class HardNodesRuleTests(unittest.TestCase):
+    """hard_nodes 必须只在它列出的那一台生效。
+
+    这是内核侧的落地判据:名单对了但下发时不分节点,等于保留线把人在
+    所有节点都打到 10KB/s —— 而名单上写着 soft,查起来是笔糊涂账。
+    """
+    # 直接调生产函数。第一版这里照抄了一份分档逻辑,结果是:把 sync_all 改坏
+    # (删掉 hard_nodes 判断)之后 16 条测试**全绿** —— 测的是副本,不是它。
+    _split = staticmethod(panai_admin.tier_split)
+
+    THR = {"1.1.1.1": {"nodes": ["N1", "N2"], "tier": "soft", "hard_nodes": ["N2"]}}
+
+    def test_listed_node_goes_hard(self):
+        self.assertEqual(self._split(self.THR, "N2"), (["1.1.1.1"], []))
+
+    def test_other_node_stays_soft(self):
+        self.assertEqual(self._split(self.THR, "N1"), ([], ["1.1.1.1"]))
+
+    def test_record_without_hard_nodes_is_unchanged(self):
+        """历史记录没有这个字段,升级不该把既有处置悄悄加重。"""
+        old = {"1.1.1.1": {"nodes": ["N1"], "tier": "soft"}}
+        self.assertEqual(self._split(old, "N1"), ([], ["1.1.1.1"]))
+
+    def test_hard_tier_still_wins_everywhere(self):
+        t = {"1.1.1.1": {"nodes": ["N1", "N2"], "tier": "hard"}}
+        self.assertEqual(self._split(t, "N1"), (["1.1.1.1"], []))
+        self.assertEqual(self._split(t, "N2"), (["1.1.1.1"], []))
+
+    def test_sync_all_calls_the_shared_implementation(self):
+        """锁住"下发路径真的走这个函数"。
+
+        判据必须**剥掉注释**再看:第一版写成 assertIn("hard_nodes", 源码),
+        而 hard_nodes 这个词也出现在紧邻的注释里 —— 把分档逻辑整个删掉之后,
+        断言仍被注释满足,测试照绿。注释不是代码。
+        """
+        import inspect
+        code_only = "\n".join(
+            ln.split("#", 1)[0] for ln in inspect.getsource(panai_admin.sync_all).splitlines())
+        self.assertIn("tier_split(", code_only, "sync_all 必须调用共用的分档实现")
+
+
 class SelfCheckTests(unittest.TestCase):
     """客户端离线自检。这一族测试的存在本身就是 2026-09-07 那次事故的产物:
     原判据埋在 tray.py 的闭包里,没有任何测试能碰到它,于是"判据与自己的

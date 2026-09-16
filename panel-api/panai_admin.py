@@ -310,7 +310,7 @@ def _save_throttle(t):
     _save("ip-throttle.json", t)
 
 
-def set_throttle(ip, on, reason="", nodes=None, tier="soft"):
+def set_throttle(ip, on, reason="", nodes=None, tier="soft", hard_nodes=None):
     """把 IP 加入/移出限速名单。nodes 为适用的节点码列表,None/空 = 全部节点。
 
     按节点区分是必要的:每节点配额用满时只该在那一台上限速,换个节点继续满速 ——
@@ -318,6 +318,11 @@ def set_throttle(ip, on, reason="", nodes=None, tier="soft"):
 
     tier: soft=1MB/s(单节点超额、入网违规、到期) / hard=10KB/s(总量 300GB 用尽)。
     没有 tier 字段的历史记录一律当 soft —— 升级不该把既有处置悄悄加重。
+
+    hard_nodes: 这几台按 hard 下发,其余仍按 tier。用于节点保留线 —— 那是
+    **节点**的属性而不是账号的:一台机器快用光机房配额,所有人在那台都要停,
+    但同一个人在别的节点该是什么档还是什么档。没有这个字段就只能把整条
+    记录抬成 hard,把别台的 soft 一起加重成 10KB/s。缺省为空 = 行为不变。
     """
     tier = tier if tier in TIERS else "soft"
     with _LOCK:
@@ -325,11 +330,14 @@ def set_throttle(ip, on, reason="", nodes=None, tier="soft"):
         if on:
             cur = t.get(ip)
             want = sorted(nodes or [])
+            want_hard = sorted(hard_nodes or [])
             if (cur and sorted(cur.get("nodes") or []) == want
+                    and sorted(cur.get("hard_nodes") or []) == want_hard
                     and (cur.get("tier") or "soft") == tier):
                 return False
             t[ip] = {"since": (cur or {}).get("since") or int(time.time()),
-                     "reason": reason, "nodes": want, "tier": tier}
+                     "reason": reason, "nodes": want, "tier": tier,
+                     "hard_nodes": want_hard}
         else:
             if ip not in t:
                 return False
@@ -343,24 +351,47 @@ def load_account_throttle():
     return _load("account-throttle.json", {})
 
 
-def set_account_throttle(uuid, on, reason="", nodes=None, tier="soft"):
+def set_account_throttle(uuid, on, reason="", nodes=None, tier="soft", hard_nodes=None):
     tier = tier if tier in TIERS else "soft"
     with _LOCK:
         a = load_account_throttle()
         if on:
             cur = a.get(uuid)
             want = sorted(nodes or [])
+            want_hard = sorted(hard_nodes or [])
             if (cur and sorted(cur.get("nodes") or []) == want
+                    and sorted(cur.get("hard_nodes") or []) == want_hard
                     and (cur.get("tier") or "soft") == tier):
                 return False
             a[uuid] = {"since": (cur or {}).get("since") or int(time.time()),
-                       "reason": reason, "nodes": want, "tier": tier}
+                       "reason": reason, "nodes": want, "tier": tier,
+                       "hard_nodes": want_hard}
         else:
             if uuid not in a:
                 return False
             a.pop(uuid, None)
         _save("account-throttle.json", a)
     return True
+
+
+def tier_split(thr, code):
+    """这一台上,哪些 IP 走 hard、哪些走 soft。返回 (hard, soft),各自有序。
+
+    两档互斥:hard 优先。同一个 IP 不能同时进两个集合 —— 内核里"两条都命中、
+    严的先丢包"看起来结果一样,但名单与实际处置就对不上了,查起来是笔糊涂账。
+
+    hard_nodes 只在它列出的那一台生效:节点保留线是**这台机器**的事,不该顺手
+    把这个人在别台的 soft 也加重。判断必须按节点做,同一条记录在不同节点会得出
+    不同档次 —— 这正是它独立成函数的原因:测试能直接调它,不必在测试里
+    照抄一遍。照抄的那份抄对了而生产代码改坏了,测试会全绿而线上照旧。
+    """
+    mine = [ip for ip, d in thr.items()
+            if not (d.get("nodes") or []) or code in (d.get("nodes") or [])]
+    hard = [ip for ip in mine
+            if (thr[ip].get("tier") or "soft") == "hard"
+            or code in (thr[ip].get("hard_nodes") or [])]
+    hard_set = set(hard)
+    return sorted(hard), sorted(ip for ip in mine if ip not in hard_set)
 
 
 def sync_all(immediate=True):
@@ -373,13 +404,7 @@ def sync_all(immediate=True):
     per_node = {}
     for n in _nodes():
         code = n.get("code") or n.get("address") or ""
-        mine = [ip for ip, d in thr.items()
-                if not (d.get("nodes") or []) or code in (d.get("nodes") or [])]
-        # 两档互斥:hard 优先。同一个 IP 不能同时进两个集合 ——
-        # 内核里"两条都命中、严的先丢包"看起来结果一样,但名单与实际处置
-        # 就对不上了,查起来是笔糊涂账。
-        hard = [ip for ip in mine if (thr[ip].get("tier") or "soft") == "hard"]
-        soft = [ip for ip in mine if ip not in set(hard)]
+        hard, soft = tier_split(thr, code)
         t4, t6 = _split(soft)
         s4, s6 = _split(hard)
         t = firewall_pass(n, v4, v6, t4, t6, node4, node6, s4, s6)

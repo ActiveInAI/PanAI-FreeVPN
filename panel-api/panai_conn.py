@@ -805,7 +805,8 @@ def collect_once():
                             # 档次必须一起传下来。只传 nodes 的话,总量用尽的
                             # 账号会被按 soft 档下发,10KB/s 的处置静默降级成 1MB/s。
                             _A.set_throttle(ip, True, d.get("reason") or "账号限速",
-                                            d.get("nodes"), tier=d.get("tier") or "soft")
+                                            d.get("nodes"), tier=d.get("tier") or "soft",
+                                            hard_nodes=d.get("hard_nodes"))
                 except Exception:
                     pass
                 try:

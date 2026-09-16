@@ -241,6 +241,54 @@ def covered(name, pol):
     return any(name.startswith(p) for p in (pol.get("patterns") or []))
 
 
+def reserve_pct(pol):
+    """节点保留比例。0 = 关闭(行为退回改动之前)。"""
+    try:
+        pct = float(pol.get("node_reserve_pct", 0.05))
+    except (TypeError, ValueError):
+        return 0.0
+    return pct if 0 < pct < 1 else 0.0
+
+
+def node_reserve(cfg, key):
+    """哪些节点已跌破机房配额的保留线。返回 {code: (剩余GB, 配额GB, 保留线GB)}。
+
+    这一层和账号配额是两回事:账号配额管"这个人用了多少",保留线管
+    "这台机器还能不能再跑" —— 机房配额耗尽会被服务商停机,连 SSH 和面板
+    一起带走。A2 在 2026-09-16 就是这么没的:面板从 100GB 起一路提示到 0,
+    而提示本身不拦任何流量。
+
+    取数走面板的 /nodes/traffic/(KiwiVM API + vnstat 两个源都在那里算好了),
+    不在这里另起一套采集 —— 两处各算一遍必然漂移。
+
+    拿不到数就返回空:**宁可不限速,也不要凭猜测把所有人降到 10KB/s**。
+    这里的失败要显式当成"不处置",不能当成"剩余为 0"。
+    """
+    pct = reserve_pct(quota_policy(cfg))
+    if not pct:
+        return {}
+    # 注意路径没有 /admin 前缀 —— 这一条与相邻路由不同,实测 /admin/nodes/traffic/ 是 404。
+    req = urllib.request.Request(f"{API_BASE}/nodes/traffic/",
+                                 headers={"Hiddify-API-Key": key})
+    try:
+        with urllib.request.urlopen(req, timeout=60) as r:
+            data = json.loads(r.read().decode())
+    except Exception as exc:
+        log(f"  ! 取节点剩余流量失败,本轮不做保留线处置:{type(exc).__name__}")
+        return {}
+    out = {}
+    for n in data.get("nodes") or []:
+        code, rem, quota = n.get("code"), n.get("remaining_gb"), n.get("quota_gb")
+        # remaining_gb 为 None = 这台没有配额来源(没配 veid,也没配 vnstat quota)。
+        # None 不是 0 —— 当成 0 会把没接计量的节点直接打成"已耗尽"。
+        if not code or rem is None or not quota:
+            continue
+        line = float(quota) * pct
+        if float(rem) <= line:
+            out[str(code).upper()] = (float(rem), float(quota), round(line, 1))
+    return out
+
+
 def thresholds(pol):
     """(单节点降速阈值字节, 总量封顶字节)。
 
@@ -279,7 +327,7 @@ def _adm(cfg=None):
     return m
 
 
-def plan(cfg, roster, store, cur_thr):
+def plan(cfg, roster, store, cur_thr, reserve=None):
     """算出每个账号该落哪一档限速,并与当前名单比对得出待改动项。
 
     两档:
@@ -294,6 +342,8 @@ def plan(cfg, roster, store, cur_thr):
     pol = quota_policy(cfg)
     node_cap, total_cap = thresholds(pol)
     codes = [n.get("code") for n in (cfg.get("nodes") or []) if n.get("code")]
+    # 保留线只认在册节点 —— 面板返回的 code 与 config 对不上时宁可不处置。
+    res = sorted({c for c in (reserve or {}) if c in {str(x).upper() for x in codes}})
     out = []
     for uuid, meta in roster.items():
         name = meta.get("name") or ""
@@ -307,17 +357,27 @@ def plan(cfg, roster, store, cur_thr):
         else:
             want_nodes = sorted(c for c, u in usage.items() if u >= node_cap)
             want_tier = "soft"
+        # 跌破保留线的节点并进来。个人用量再少也照限 —— 限的理由不是这个人
+        # 用超了,是那台机器快被机房停机了。已经整体 hard 的账号不必再标:
+        # 四台都已经是 10KB/s,再标一次不会更严,只会制造假变更。
+        want_hard = [] if want_tier == "hard" else list(res)
+        if want_hard:
+            want_nodes = sorted(set(want_nodes) | set(want_hard))
         cur = cur_thr.get(uuid) or {}
         have_nodes = sorted({str(c).upper() for c in (cur.get("nodes") or [])})
+        have_hard = sorted({str(c).upper() for c in (cur.get("hard_nodes") or [])})
         have_tier = cur.get("tier") or "soft"
         if not want_nodes:
             want_tier = "soft"          # 没有要限的节点时档次无意义,归一以免假变更
         # 旧规则封掉的节点必须一并解开:新逻辑不再写 nodes_blocked,
         # 没有这一步,历史被封的节点会永远回不来。
         stale_block = sorted({str(c).upper() for c in (meta.get("nodes_blocked") or [])})
-        if want_nodes != have_nodes or (want_nodes and want_tier != have_tier) or stale_block:
+        if (want_nodes != have_nodes or (want_nodes and want_tier != have_tier)
+                or want_hard != have_hard or stale_block):
             out.append({"uuid": uuid, "name": name,
                         "over": want_nodes, "tier": want_tier,
+                        "hard_nodes": want_hard, "was_hard": have_hard,
+                        "reserve": {c: (reserve or {}).get(c) for c in want_hard},
                         "was": have_nodes, "was_tier": have_tier,
                         "unblock": stale_block,
                         "total_gb": round(total / GB, 2),
@@ -340,10 +400,20 @@ def apply(changes, key, cfg):
                     reason = (f"全节点合计用量 {ch['total_gb']}GB 已达总额度 "
                               f"{ch['caps']['total']}GB,四台一并限速至 {hard_txt}")
                 else:
-                    reason = (f"单节点额度用尽({'、'.join(ch['over'])} 各超 "
-                              f"{ch['caps']['node']}GB),已在该节点限速至 {soft_txt}")
+                    own = [c for c in ch["over"] if c not in (ch.get("hard_nodes") or [])]
+                    parts = []
+                    if own:
+                        parts.append(f"单节点额度用尽({'、'.join(own)} 各超 "
+                                     f"{ch['caps']['node']}GB),已在该节点限速至 {soft_txt}")
+                    for c in (ch.get("hard_nodes") or []):
+                        r = (ch.get("reserve") or {}).get(c)
+                        rem = f"剩余 {r[0]}GB / 配额 {r[1]}GB,保留线 {r[2]}GB" if r else "已跌破保留线"
+                        parts.append(f"节点 {c} 机房流量触及保留线({rem}),"
+                                     f"该节点限速至 {hard_txt} 以保住余量给运维通道")
+                    reason = ";".join(parts)
                 adm.set_account_throttle(ch["uuid"], True, reason,
-                                         nodes=ch["over"], tier=ch["tier"])
+                                         nodes=ch["over"], tier=ch["tier"],
+                                         hard_nodes=ch.get("hard_nodes"))
                 log(f"  限速[{ch['tier']}] {ch['name']}: {ch['was'] or '无'} → {ch['over']}"
                     f"  合计 {ch['total_gb']}GB  分布 {ch['usage']}")
             else:
@@ -377,16 +447,21 @@ def main():
     roster = load_json("/etc/panai-panel/roster.json", {})
     store = collect(cfg, no_record_uuids(cfg, roster), roster)
     try:
-        cur = {u: {"nodes": d.get("nodes") or [], "tier": d.get("tier") or "soft"}
+        cur = {u: {"nodes": d.get("nodes") or [], "tier": d.get("tier") or "soft",
+                   "hard_nodes": d.get("hard_nodes") or []}
                for u, d in (_adm().load_account_throttle() or {}).items()}
     except Exception:
         cur = {}
-    changes = plan(cfg, roster, store, cur)
+    key = cfg.get("admin_key", "")
+    reserve = node_reserve(cfg, key)
+    for code, (rem, quota, line) in sorted(reserve.items()):
+        log(f"保留线:{code} 剩余 {rem}GB / 配额 {quota}GB(线 {line}GB)—— 该节点整体限速")
+    changes = plan(cfg, roster, store, cur, reserve)
     if not changes:
         log("配额:无需变更")
         return 0
     log(f"配额:{len(changes)} 个账号需要调整")
-    apply(changes, cfg.get("admin_key", ""), cfg)
+    apply(changes, key, cfg)
     return 0
 
 
