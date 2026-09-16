@@ -5,7 +5,8 @@
 // 一键下线 / 停用恢复 / 封禁解封 IP。
 import { Fragment, useMemo, useState } from 'react';
 import {
-  Box, Card, CardContent, Typography, Table, TableBody, TableCell, TableHead,
+  Box, Card, CardContent, Typography, Table, TableBody, TableCell, TableContainer,
+  TableHead,
   TableRow, Chip, IconButton, Tooltip, Collapse, Stack, TextField, InputAdornment,
   Button, Alert, AlertTitle, LinearProgress, Snackbar, Dialog, DialogTitle,
   DialogContent, DialogContentText, DialogActions,
@@ -150,10 +151,16 @@ function IpTable({ rows, title, onBlock, onUnblock }: {
   onBlock: (ip: string) => void; onUnblock: (ip: string) => void;
 }) {
   if (!rows.length) return null;
+  // 行多时给表体一个滚动区、钉住表头。**行本身一条不截** —— 截断过的表和
+  // 表头那句「61 个历史 IP」互相矛盾,而界面上没有任何东西说它被截了。
+  const scroll = rows.length > 20;
   return (
     <Box sx={{ mb: 2 }}>
-      <Typography variant="subtitle2" sx={{ mb: 0.5, color: 'text.secondary' }}>{title}</Typography>
-      <Table size="small">
+      <Typography variant="subtitle2" sx={{ mb: 0.5, color: 'text.secondary' }}>
+        {title} · {rows.length} 条
+      </Typography>
+      <TableContainer sx={scroll ? { maxHeight: 420 } : undefined}>
+      <Table size="small" stickyHeader={scroll}>
         <TableHead>
           <TableRow>
             <TableCell>IP</TableCell>
@@ -197,6 +204,7 @@ function IpTable({ rows, title, onBlock, onUnblock }: {
           ))}
         </TableBody>
       </Table>
+      </TableContainer>
     </Box>
   );
 }
@@ -384,7 +392,7 @@ export default function Devices() {
                               onUnblock={(ip) => unblockIp.mutate(ip,
                                 { onSuccess: () => setToast(`已解封 ${ip}`),
                                   onError: (e) => setToast(`解封失败:${(e as Error).message}`) })} />
-                            <IpTable title="历史连接" rows={u.history.slice(0, 20)}
+                            <IpTable title="历史连接" rows={u.history}
                               onBlock={(ip) => act('封禁 IP',
                                 `封禁 ${ip} 后，来自该地址的连接会被防火墙丢弃。`,
                                 () => blockIp.mutate({ ip, uuid: u.uuid, reason: '面板手动封禁' },
