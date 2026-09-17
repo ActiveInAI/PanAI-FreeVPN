@@ -48,11 +48,12 @@ except ImportError:
 PANEL_IP = os.environ.get("PANAI_PANEL_IP", "93.179.112.188")
 PANEL_PORT = os.environ.get("PANAI_PANEL_PORT", "8443")
 SSH_DIR = Path.home() / ".ssh"
-NODES_SSH = {                       # 节点码 → 私钥名(NZL 用的是另一把)
+NODES_SSH = {                       # 节点码 → 私钥名;缺省 id_ed25519
     "USA-LAX-A1": "id_ed25519",
     "USA-LAX-A2": "id_ed25519",
-    "NZL-AKL-A1": "freevpn_admin",
+    "NZL-AKL-A1": "freevpn_admin",     # Kuroit 两台用这把
     "NLD-AMS-A1": "id_ed25519",
+    "USA-IAD-A1": "freevpn_admin",
 }
 STAMP = time.strftime("%Y-%m-%d %H:%M")
 
@@ -65,7 +66,9 @@ UNLIMITED = {"董事长专用", "总经理专用", "CTO专用", "全栈专用", 
              "管理专用", "AI专用", "服务器专用", "会议室专用"}
 # 免记录 = 独任岗里的两个岗,其余一律统计。
 NO_RECORD = {"架构专用", "全栈专用"}
-NODE_ORDER = ["USA-LAX-A1", "USA-LAX-A2", "NZL-AKL-A1", "NLD-AMS-A1"]
+# 只是**显示顺序**,不是节点清单 —— 不在其中的节点排到末尾照样出现。
+# (曾经被当清单用:node_cap 按它建,于是新加的第五台拿不到配额条目。)
+NODE_ORDER = ["USA-LAX-A1", "USA-LAX-A2", "NZL-AKL-A1", "NLD-AMS-A1", "USA-IAD-A1"]
 
 # 处置分级的生效值取自 config.json 与 alert-settings.json 的合并结果。
 # 只读 config.json 会把面板上调过的处置读成原始值 —— 那一栏决定同事明天
@@ -116,7 +119,15 @@ print(json.dumps(out, ensure_ascii=False))
 # 而不是让整份文档生不出来,更不是拿上次的数字冒充这次。
 FLEET = r'''
 xv=$(/usr/local/bin/xray version 2>/dev/null | head -1 | awk '{print $2}')
-nv=$(nginx -v 2>&1 | sed 's#.*/##')
+# nginx 没装时 `nginx -v 2>&1` 得到的是 "bash: line N: nginx: command not found",
+# 原样 sed 之后整句会落进文档表格里 —— 2026-09-17 新节点上就是这么显示的。
+# 一份给人看的运维表里出现 shell 报错,既没告诉人发生了什么,也不像是结论。
+# 先判在不在,不在就给一个明确的词。
+if command -v nginx >/dev/null 2>&1; then
+  nv=$(nginx -v 2>&1 | sed 's#.*/##')
+else
+  nv="未安装"
+fi
 xs=$(systemctl is-active xray 2>/dev/null)
 ns=$(systemctl is-active nginx 2>/dev/null)
 ce=$(for p in /etc/panai-cert/fullchain.pem /etc/letsencrypt/live/*/fullchain.pem; do
@@ -434,6 +445,9 @@ LIVE_SECTIONS = {
     # 因为这一节当时还在"原样保留"里。与 s-enforce 当年一模一样的坑。
     # 一份指着旧客户端的安装表,会让人照它去装一个已经不用的 App。
     "s-clients",      # 各平台客户端与下载入口
+    # 运维基线同理:nginx 版本、SSH 是否关口令、logrotate —— 全是现状不是叙述。
+    # 2026-09-17 它里面还写着"四台统一 nginx"和一处"订阅口 200"的笔误。
+    "s-ops",          # 运维基线
 }
 _SEC = re.compile(r'<section id="([^"]+)">.*?</section>', re.S)
 _NAV = re.compile(r'<nav class="toc">.*?</nav>', re.S)
@@ -540,10 +554,19 @@ def build(data, fleet, no_fleet=False, safe=False):
     # 换节点仍满速);合计 300GB 才是**总额度**,用尽则四台一起降到最低档。
     # 总额度是常量,加减节点都不变 —— 写成"各节点上限之和"的话,每加一台机器
     # 所有人的额度就悄悄涨一截,而配置里没有一处写着这件事。
+    # 节点数量必须现算。文档里原本到处写死"四台/四节点",2026-09-17 加到第五台
+    # 之后每一处都变成谎话 —— 而这份文档是对外分发凭据的依据。
+    nn = len(nodes)
+    _CN = {1: "一", 2: "两", 3: "三", 4: "四", 5: "五", 6: "六", 7: "七", 8: "八"}
+    ntai = f"{_CN.get(nn, nn)}台"
+    njie = f"{_CN.get(nn, nn)}节点"
     q = data.get("quota") or {}
     node_gb = q.get("node_throttle_gb", 10)
     total_gb = q.get("total_gb", 300)
-    node_cap = {c: node_gb for c in NODE_ORDER}
+    # 按**实际节点**建,不按 NODE_ORDER —— 后者是显示顺序,写死且会漏掉新节点。
+    # 2026-09-17 加第五台时这里就漏了它:配额是策略的一部分,漏一台等于文档
+    # 对那台只字不提,而它照样在收流量。
+    node_cap = {n["code"]: node_gb for n in nodes}
     cap_txt = (f"单节点 {node_gb:g}GB 降速阈值 · 全节点合计 {total_gb:g}GB 总额度")
     nw = data.get("netwatch") or {}
     chain = data.get("chain") or {}
@@ -632,11 +655,11 @@ def build(data, fleet, no_fleet=False, safe=False):
                 policy = ('<span class="ok">独任岗 · 全球 · 不限量 · 不限并发 · '
                           '<strong>不记录不统计</strong></span>')
             elif g in UNLIMITED:
-                policy = ('<span class="ok">全球 · 不限量 · 不限并发 · 四节点</span>'
+                policy = (f'<span class="ok">全球 · 不限量 · 不限并发 · {njie}</span>'
                           ' · 统计流量 · 非深圳电信仅提示')
             else:
-                policy = (f"四节点;单节点 {node_gb:g}GB 后<strong>该节点</strong>"
-                          f"降速 1MB/s;合计 {total_gb:g}GB 用尽则四台降速 10KB/s;"
+                policy = (f"{njie};单节点 {node_gb:g}GB 后<strong>该节点</strong>"
+                          f"降速 1MB/s;合计 {total_gb:g}GB 用尽则{ntai}降速 10KB/s;"
                           f"并发 5(超出<span class=\"bad\">封号</span>);"
                           f"非深圳电信仅提示;"
                           f'二次代理<span class="bad">封号</span>')
@@ -690,7 +713,7 @@ def build(data, fleet, no_fleet=False, safe=False):
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>PanAI-FreeVPN · 运维管理文档</title><style>{CSS}</style></head><body>
 <header><h1>PanAI-FreeVPN · 运维管理文档</h1>
-<div class="sub">四节点 · ML-KEM-768 后量子加密 · {total} 个账号 · 生成时间 {STAMP}
+<div class="sub">{njie} · ML-KEM-768 后量子加密 · {total} 个账号 · 生成时间 {STAMP}
 · 由 <code>scripts/gen-ops-doc.py</code> 从生产数据生成,请勿手工编辑</div></header>
 <div class="wrap">{"".join(toc)}<main>
 
@@ -700,7 +723,7 @@ def build(data, fleet, no_fleet=False, safe=False):
 {len(UNLIMITED)} 个不限制组与独任岗全球不限量、不限并发;
 {len(groups) - len([g for g in groups if g in UNLIMITED])} 个职能组按两层配额:{cap_txt}。
 单节点超阈值只在<strong>那一台</strong>降到 1MB/s,换节点仍是全速;
-合计用尽总额度才四台一起降到 10KB/s。<strong>降速不断线。</strong></p>
+合计用尽总额度才{ntai}一起降到 10KB/s。<strong>降速不断线。</strong></p>
 <p><strong>所有账号允许全球网络登录</strong>(2026-09-07 起)。
 非深圳电信网络<strong>只飞书提示,不做任何处置</strong> ——
 登录地点不再是限速或断线的理由。会封号的只有两件事:
@@ -738,7 +761,7 @@ NZL-AKL-A1 {addr("10848")}/{addr("10849")};
 <section id="s-clients"><h2>客户端</h2>
 <div class="box alert"><p style="margin:0 0 6px"><strong style="color:var(--red)">
 🔒 客户端内核版本要求</strong></p>
-<p class="note" style="margin:0">四台节点均运行 Xray-core
+<p class="note" style="margin:0">{ntai}节点均运行 Xray-core
 <strong><span data-live="xray_version">{esc((fleet.get("USA-LAX-A1") or {}).get("xray") or "26.7.28")}</span></strong>,启用
 <strong>VLESS Encryption(ML-KEM-768 后量子密钥封装)+ REALITY</strong>。
 服务端启动时给出的硬性下限是:客户端 Xray 核心 <strong>≥ {kern}</strong>,
@@ -756,7 +779,7 @@ NZL-AKL-A1 {addr("10848")}/{addr("10849")};
 本服务用到的 VLESS Encryption 需要较新的核心,跟不跟得上直接决定能不能连。
 <br>v2rayTun 作为备选:使用中可能出现报错(如扫码时提示 error),
 多为其内置 Xray 核心版本偏旧所致。服务端侧已逐项排查过 ——
-证书、base64 填充、响应头、链接编码、四节点一致性均无异常,
+证书、base64 填充、响应头、链接编码、{njie}一致性均无异常,
 所以遇到这类提示<strong>先换 v2rayN / v2rayNG 复验</strong>,不必怀疑订阅本身。</p>
 <table><thead><tr><th>平台</th><th>客户端</th><th>下载</th><th>说明</th></tr></thead><tbody>
 <tr><td>Windows / Linux / macOS</td><td>v2rayN</td>
@@ -796,7 +819,7 @@ v2rayTun 扫码),不要用微信扫一扫或粘进浏览器验证。每个编号
 <section id="s-enforce"><h2>违规处置分级</h2>
 <table><thead><tr><th>行为</th><th>账号类型</th><th>处置</th><th>通报</th></tr></thead><tbody>
 <tr><td>二次代理(把本服务再转发出去)</td><td>职能号</td>
-<td><span class="bad">立即封号</span>,四台准入一并移除</td>
+<td><span class="bad">立即封号</span>,{ntai}准入一并移除</td>
 <td>私发 + AIGC部门组群 + 主群,<strong>正文带解封步骤</strong></td></tr>
 <tr><td>并发 IP 超过 5</td><td>职能号</td>
 <td><span class="bad">封号</span>(不再封 IP;只计 300 秒内活跃的 IP)</td>
@@ -807,7 +830,7 @@ v2rayTun 扫码),不要用微信扫一扫或粘进浏览器验证。每个编号
 <td><span class="warn">仅该节点降速 1MB/s</span>,其余节点不受影响</td>
 <td>面板可见</td></tr>
 <tr><td>全节点合计 ≥ {total_gb:g}GB</td><td>职能号</td>
-<td><span class="warn">四台一起降速 10KB/s</span></td><td>面板可见</td></tr>
+<td><span class="warn">{ntai}一起降速 10KB/s</span></td><td>面板可见</td></tr>
 <tr><td>账号到期</td><td>全部</td>
 <td><span class="warn">降速(不停用)</span></td><td>面板可见</td></tr>
 <tr><td>非深圳电信网络登录</td><td><strong>全部</strong></td>
@@ -856,8 +879,8 @@ v2rayTun 扫码),不要用微信扫一扫或粘进浏览器验证。每个编号
 
 <section id="s-ops"><h2>运维基线</h2>
 <table><thead><tr><th>项</th><th>现状</th></tr></thead><tbody>
-<tr><td>nginx</td><td>四台统一 nginx.org 稳定版({link("https://nginx.org/")}),
-订阅口 200</td></tr>
+<tr><td>nginx</td><td>{ntai}统一 nginx.org 稳定版({link("https://nginx.org/")}),
+订阅口 2096</td></tr>
 <tr><td>Xray 更新</td><td>每周自动检查上游版本,
 {link("https://github.com/XTLS/Xray-core", "github.com/XTLS/Xray-core")};
 升级按节点滚动,不同时停机</td></tr>
@@ -865,15 +888,15 @@ v2rayTun 扫码),不要用微信扫一扫或粘进浏览器验证。每个编号
 行为报表同时读当前日志与轮转出去的历史</td></tr>
 <tr><td>服务自愈</td><td>nginx / xray 均 <code>Restart=on-failure</code>,
 演练中 SIGKILL 后 2 秒恢复</td></tr>
-<tr><td>SSH</td><td>四台均已关闭口令登录,仅密钥</td></tr>
+<tr><td>SSH</td><td>{ntai}均已关闭口令登录,仅密钥</td></tr>
 <tr><td>冷备</td><td>面板机每日打包到备份机;
 自检 O 层会<strong>真的解包</strong>核对名册与模块可编译,而不只是核对传输完整</td></tr>
 </tbody></table></section>
 
 <section id="s-cert"><h2>证书与续期</h2>
-<p class="note">订阅域名轮询解析到全部节点,四台<strong>同一张证书</strong>,
+<p class="note">订阅域名轮询解析到全部节点,{ntai}<strong>同一张证书</strong>,
 但只有一台持有 <code>/etc/letsencrypt</code>。Let's Encrypt 验证时会从轮询解析里
-<strong>随机挑一个 IP</strong>,所以四台的 :80 都必须能应答 —— 非证书机把
+<strong>随机挑一个 IP</strong>,所以{ntai}的 :80 都必须能应答 —— 非证书机把
 <code>/.well-known/acme-challenge/</code> <strong>反代</strong>到证书机(只有一处持有挑战文件,
 同步方案存在赶不上的时序窗口),其余路径一律 404。
 续期后由 deploy 钩子推送到可直连的节点,登录不过去的节点自己每日拉取。</p>
