@@ -92,101 +92,20 @@ def normalized_node(code, node):
     return result
 
 
-NODE_CODE_RE = re.compile(r"^[A-Z]{3}-[A-Z0-9]{3}-A[0-9]+$")
-CLIENT_CONFIG = Path("/etc/xray-client/config.json")
+# 节点清单的推导实现在 panai_nodes.py —— 托盘与 vpn-diagnose 共用一份。
+# 各自抄一份的后果已经见过:同一台机器上三份写死的清单,过期到三个不同年代。
+import panai_nodes
+from panai_nodes import CLIENT_CONFIG, label_for_code, nodes_from_client_config
+
 # 面板宿主机。它恰好也是 USA-LAX-A1,但这是**两个概念**:节点清单是推导出来的,
 # 面板地址是固定的运维入口。混在一起写死,就分不清哪个 IP 该随节点增减而变。
 PANEL_HOST = "93.179.112.188"
 PANEL_URL = f"https://{PANEL_HOST}:8443/"
-# 只作显示名。清单本身不依赖它 —— 认不出的代码原样显示,不会因此少一台。
-CITY_LABELS = {
-    "LAX": "美国 洛杉矶",
-    "AMS": "荷兰 阿姆斯特丹",
-    "AKL": "新西兰 奥克兰",
-    "IAD": "美国 阿什本",
-}
-
-
-def label_for_code(code):
-    parts = code.split("-")
-    if len(parts) >= 2 and parts[1] in CITY_LABELS:
-        return CITY_LABELS[parts[1]]
-    return code
-
-
-def nodes_from_client_config(path=None):
-    """从本机 xray-client 配置推导节点清单。读不到就抛,由调用方显式处理。
-
-    为什么以它为准:托盘的职责是驱动本机客户端。客户端配置里没有的节点,
-    托盘点了也没用;有的则必定有对应的 socks 口。清单与端口同源,不会出现
-    "清单里有、端口对不上"这种只能靠人核对的状态。
-
-    原来是「tray.py 里写死 3 台 + nodes.json 覆盖档」,每加一台要手工补两处。
-    2026-09-17 加 USA-IAD-A1 时两处都没补,那台节点在托盘里根本不存在 ——
-    而面板、订阅、内核里它都好好的,只有这一处停在三节点的年代。
-    """
-    # 默认值在调用时取,不写成 path=CLIENT_CONFIG。默认参数在 def 那一刻求值,
-    # 之后再改 CLIENT_CONFIG 也没用 —— 常量看着能改,实际改不动。
-    path = Path(path) if path else CLIENT_CONFIG
-    data = json.loads(path.read_text(encoding="utf-8"))
-    # 入站 tag 大小写不统一:register-node.py 生成 socks-usa-iad-a1,
-    # 早先手工写的是 socks-USA-LAX-A1。一律按小写匹配,否则新节点取不到端口。
-    ports = {}
-    for ib in data.get("inbounds") or []:
-        tag = str(ib.get("tag") or "").lower()
-        if tag and ib.get("port"):
-            ports[tag] = int(ib["port"])
-
-    nodes = {}
-    for ob in data.get("outbounds") or []:
-        if ob.get("protocol") != "vless":
-            continue
-        code = str(ob.get("tag") or "").upper()
-        if not NODE_CODE_RE.match(code):
-            continue
-        socks = ports.get("socks-" + code.lower())
-        if not socks:
-            continue        # 没有专用口就驱动不了,不摆一个点了没反应的条目
-        vnext = ((ob.get("settings") or {}).get("vnext") or [{}])[0]
-        nodes[code] = {
-            "label": label_for_code(code),
-            "ip": vnext.get("address") or "",
-            "socks": socks,
-            "http": ports.get("http-" + code.lower()),
-            "remote_port": vnext.get("port"),
-            "enabled": True,
-            "note": "",
-        }
-    return nodes
 
 
 def load_nodes():
-    try:
-        nodes = {code: normalized_node(code, node)
-                 for code, node in nodes_from_client_config().items()}
-    except Exception as exc:
-        # 这个文件曾被设成 600 root-only(2026-08 那次"托盘一直显示旧账号")。
-        # 静默吞掉会让界面显示一个空清单 —— 看起来像"没有节点",真相是"读不到"。
-        # 两者要分得开,所以这里必须吼出来。
-        print(f"[tray] 读取 {CLIENT_CONFIG} 失败,节点清单为空:"
-              f"{type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
-        return {}
-    # nodes.json 降级为**纯显示覆盖**:可改名字/备注/隐藏,但不再决定有哪些节点。
-    # 保留它是为了不丢已有的自定义名称,而不是让它再当一份节点清单。
-    try:
-        data = json.loads(REGISTRY_PATH.read_text(encoding="utf-8"))
-    except Exception:
-        data = {}
-    for code, over in (data.get("nodes") or {}).items():
-        code = str(code).upper()
-        if code not in nodes or not isinstance(over, dict):
-            continue
-        for key in ("label", "note", "enabled"):
-            if key in over:
-                nodes[code][key] = over[key]
-    return nodes
-
-
+    return {code: normalized_node(code, node)
+            for code, node in panai_nodes.load_nodes(REGISTRY_PATH).items()}
 
 
 def refresh_node_globals():

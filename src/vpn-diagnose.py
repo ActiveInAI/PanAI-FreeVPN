@@ -30,43 +30,15 @@ TUN_INTERFACE = "panai-freevpn"
 TUN_PORTS = {"mixed": 51867, "socks": 51869, "http": 51871, "api": 51873}
 REGISTRY_PATH = APP_DIR / "nodes.json"
 
-NODES = {
-    "USA-LAX-A1": {
-        "label": "美国 洛杉矶",
-        "country": "US",
-        "ip": "203.0.113.10",
-        "outbound": "USA-LAX-A1",
-    },
-    "NLD-AMS-A1": {
-        "label": "荷兰 阿姆斯特丹",
-        "country": "NL",
-        "ip": "198.51.100.20",
-        "outbound": "NLD-AMS-A1",
-    },
-}
-
-
-def node_outbound_tag(code, node):
-    # outbound tag 即规范节点码。回退值曾经是 f"proxy-{code.lower()}" ——
-    # 那套缩写命名早已迁移,而诊断脚本按它去找出站,只会一律找不到、
-    # 把一个健康的节点报成"出站缺失"。2026-09-07 的事故正是这套残留命名
-    # 在 xray-default 里造成的:它写入的 proxy-la 在配置里根本不存在。
-    return node.get("outbound") or code
+# 节点清单的推导实现在 panai_nodes.py —— 与托盘共用一份。
+# 这里原本内置两台,IP 还是 RFC 5737 文档地址(203.0.113.10 / 198.51.100.20),
+# 仓库版因此长期与已安装版分叉:发布前脱敏一次,装机时再改回真 IP。
+# 改成推导之后这里不再出现任何真实 IP,两边可以逐字节一致。
+import panai_nodes
 
 
 def load_nodes():
-    nodes = {code: dict(node) for code, node in NODES.items()}
-    try:
-        data = json.loads(REGISTRY_PATH.read_text(encoding="utf-8"))
-    except Exception:
-        data = {}
-    for code, node in (data.get("nodes") or {}).items():
-        code = code.upper()
-        item = dict(node or {})
-        item.setdefault("country", code.split("-", 1)[0])
-        item["outbound"] = node_outbound_tag(code, item)
-        nodes[code] = item
-    return nodes
+    return panai_nodes.load_nodes(REGISTRY_PATH)
 
 
 NODES = load_nodes()
