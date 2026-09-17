@@ -14,13 +14,16 @@ TARGETS = {
         '/root/a1-standby/failback.sh': 'server/standby/failback.sh',
         '/root/a1-standby/panel_guard.sh': 'server/standby/panel_guard.sh',
     },
-    '104.194.83.102': {
+    # 2026-09-17:值守机由已退订的 USA-LAX-A2 迁到 USA-IAD-A1。
+    '45.11.230.84': {
         '/opt/panai-monitor.py': 'server/standby/panai-monitor.py',
         '/root/a1-standby/takeover.sh': 'server/standby/takeover.sh',
     },
     '185.239.69.219': {},
     '194.5.147.41': {},
 }
+MONITOR_HOST = '45.11.230.84'   # 双主值守所在节点
+
 PROBE = r'''
 import hashlib,json,pathlib,re,subprocess,sys
 paths=json.load(sys.stdin)
@@ -51,7 +54,7 @@ def check(host, paths):
                 if result['files'].get(remote) != hashlib.sha256((ROOT/local).read_bytes()).hexdigest()]
     ok = (not mismatch and result.get('nginx_ok') is True
           and result.get('location_closed') is True)
-    if host == '104.194.83.102':
+    if host == MONITOR_HOST:
         ok = ok and result.get('monitor_scheduled') is True and result.get('standby_inactive') is True
     return {'host': host, 'ok': ok, 'mismatch': mismatch,
             **{k: v for k, v in result.items() if k != 'files'}}

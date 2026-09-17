@@ -16,7 +16,8 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 HOST = "93.179.112.188"
-MONITOR_HOST = "104.194.83.102"
+# 2026-09-17:原值守机 USA-LAX-A2 退订,双主值守迁到 USA-IAD-A1。
+MONITOR_HOST = "45.11.230.84"
 # 从 HOST 这一侧复核 MONITOR_HOST 是否真的不在。地址来自 MONITOR_HOST,不写字面量。
 STANDBY_PROBE = r'''
 import json,socket,sys
