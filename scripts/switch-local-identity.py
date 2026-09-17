@@ -29,9 +29,9 @@ if not TO:
     raise SystemExit("✗ 需要 PANAI_TO=<目标账号名> 与 PANAI_TARGET_UUID=<其 uuid>\n"
                      "  uuid 必须由**普通用户身份**先取好再传进来:sudo 下走的是\n"
                      "  root 的 SSH 身份,与 insome 的 known_hosts/密钥不是一套。")
-PORTS = {"USA-LAX-A1": 10828, "USA-LAX-A2": 10838,
+PORTS = {"USA-LAX-A1": 10828, "NZL-AKL-A1": 10848, "USA-IAD-A1": 10858,
          "NZL-AKL-A1": 10848, "NLD-AMS-A1": 10818}
-EXPECT = {"USA-LAX-A1": "93.179.112.188", "USA-LAX-A2": "104.194.83.102",
+EXPECT = {"USA-LAX-A1": "93.179.112.188", "NZL-AKL-A1": "194.5.147.41", "USA-IAD-A1": "45.11.230.84",
           "NZL-AKL-A1": "194.5.147.41", "NLD-AMS-A1": "185.239.69.219"}
 
 

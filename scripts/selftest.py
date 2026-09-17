@@ -1109,6 +1109,18 @@ echo "UNIT $([ -f "$D/etc/systemd/system/panai-panel-api.service" ] && echo yes 
         chk("P", "panel-api 单元测试", r.returncode == 0,
             (line[-1] if line else (r.stdout or r.stderr or "")[-80:]).strip())
 
+        # 变异测试:把生产代码逐处改坏,看测试是否变红。没红的就是假绿灯 ——
+        # "244 passed" 本身不说明判据有效,2026-09-17 就查出多条全绿却什么
+        # 都没测的:断言被注释满足、测试调的是副本、断言被正反两种实现同时
+        # 满足、写死的 IP 让判据根本不会被触发。这些读代码发现不了。
+        # 跑得慢(每个变异跑一遍全量),所以 --quick 时跳过。
+        if not a.quick:
+            m = subprocess.run([sys.executable, str(REPO / "tests/mutation_sweep.py")],
+                               cwd=str(REPO), capture_output=True, text=True, timeout=900)
+            tail = [x for x in (m.stdout or "").strip().splitlines() if "被抓" in x]
+            chk("P", "变异测试无漏网(判据都还活着)", m.returncode == 0,
+                (tail[-1] if tail else (m.stdout or m.stderr or "")[-80:]).strip())
+
         # 「安全运维与隐私保护指南-管理员版」「团队安全接入指南-全平台用户版」
         # 两份已于 2026-09-07 弃用(用户口径),连同只服务这两份的 gen-guides.py
         # 一并退役。现行唯一文档是运维管理文档,由 gen-ops-doc.py 生成。

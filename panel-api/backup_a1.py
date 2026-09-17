@@ -11,7 +11,8 @@ import subprocess,time,os,hashlib,atexit
 # 而 /tmp 是世界可写目录 —— 本机四个有登录 shell 的服务账户都能整包读走。
 # 2026-09-07 真的在 /tmp 里发现过一份 8/29 的 644 残留,躺了 9 天没人知道。
 os.umask(0o077)
-KEY='/root/.ssh/id_ed25519'; A2='104.194.83.102'
+# 2026-09-17:USA-LAX-A2 退订,冷备落地机=值守机 USA-IAD-A1。
+KEY='/root/.ssh/id_ed25519'; A2='45.11.230.84'
 ts=time.strftime('%Y%m%d-%H%M')
 tar='/tmp/a1-backup-%s.tar.gz'%ts
 FILES=('/etc/panai-panel /opt/panai-panel /var/www/sub /usr/local/bin/panai-node-user '

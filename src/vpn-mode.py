@@ -29,9 +29,14 @@ PORTS = {
     "api": 51873,
 }
 TUN_NAME = "panai-freevpn"
-# 内置节点加上 nodes.json 注册节点共同构成绝不进入 TUN 的端点集合。
-# 端点被 TUN 回送到 Xray 后，会经当前节点再去连接另一个节点，形成二次代理。
-BUILTIN_VPS_IPS = ("93.179.112.188", "185.239.69.219", "104.194.83.102")
+# 绝不进入 TUN 的端点集合 —— 端点被 TUN 回送到 Xray 后，会经当前节点再去连
+# 接另一个节点，形成二次代理；实际表现是去连那台的流量被自己吃掉，日志只留
+# 一句 i/o timeout，看起来像节点坏了。2026-09-07 就是这么漏掉一台的。
+#
+# 2026-09-17 改为与托盘、vpn-diagnose 共用 panai_nodes 的推导(源头是本机
+# xray-client 配置)。原来是「写死三个 IP ∪ nodes.json 的 ip 字段」——
+# 而 nodes.json 当天被精简成纯显示覆盖、ip 字段移除,于是豁免名单一夜之间
+# 退回那三个写死的,NZL 与新加的 IAD 都掉了出去。
 NODE_REGISTRY_PATH = APP_DIR / "nodes.json"
 VALID_MODES = ("privacy", "proxy", "tun")
 MODE_LABELS = {
@@ -42,8 +47,17 @@ MODE_LABELS = {
 
 
 def node_endpoint_ips():
-    """读取所有已知节点 IP，注册新节点后无需再手工改路由豁免。"""
-    values = set(BUILTIN_VPS_IPS)
+    """所有节点 IP —— 从本机 xray-client 配置推导,注册新节点即自动豁免。
+
+    **读不到就抛,绝不返回空**。空豁免名单 = 所有节点流量都进 TUN =
+    全部二次代理、全部超时,而它和"这台机器没有节点"在返回值上一模一样。
+    宁可让调用方显式失败,也不要静默产出一份会把网断掉的路由。
+    """
+    import panai_nodes
+    values = {str(n.get("ip") or "") for n in panai_nodes.nodes_from_client_config().values()}
+    if not values:
+        raise SystemExit("✗ 推导不出任何节点 IP —— 拒绝生成会把节点流量卷进 TUN 的路由")
+    # nodes.json 只剩显示覆盖,不再提供 ip;留这段是为兼容尚未迁移的旧档案。
     try:
         registry = json.loads(NODE_REGISTRY_PATH.read_text(encoding="utf-8"))
     except Exception:

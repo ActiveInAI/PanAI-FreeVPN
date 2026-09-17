@@ -702,7 +702,7 @@ class ArchITokenVPNTray:
         
         # 标题
         self.append_item('<b>Arch-GPT-VPN 控制台</b>', markup=True)
-        self.append_item('<span foreground="#93c5fd">主 USA-LAX-A1</span> · <span foreground="#c4b5fd">备 USA-LAX-A2 / NLD-AMS-A1 / NZL-AKL-A1</span>', markup=True)
+        self.append_item('<span foreground="#93c5fd">主 USA-LAX-A1</span> · <span foreground="#c4b5fd">备 ' + ' / '.join(c for c in NODES if c != DEFAULT_NODE) + '</span>', markup=True)
         self.menu.append(Gtk.SeparatorMenuItem())
         
         # 状态

@@ -8,7 +8,7 @@
 **没验过的**:nftables 真的把流量压到 100KB/s。这一段没有证据,
 "改成限速"就只是改了个说法。
 
-做法:拿本机当被限速对象,只在 USA-LAX-A2 一台上限(非面板宿主),
+做法:拿本机当被限速对象,只在 USA-IAD-A1 一台上限(非面板宿主),
 走本机的 A2 专用口测量。规则只匹配 tcp 443,SSH/订阅/面板不受影响。
 无论成败,finally 一定解除 —— 一个把自己限速了却退不出来的演练,
 比不演练糟得多。
@@ -17,7 +17,7 @@ import subprocess
 import sys
 import time
 
-NODE = "104.194.83.102"
+NODE = "45.11.230.84"   # 2026-09-17:原用 A2,已退订
 import os
 ME = os.environ.get("PANAI_DRILL_IP", "")   # 被限速的源 IP,必须显式给
 PORT = "10838"
@@ -52,7 +52,7 @@ def in_set():
 
 if not ME:
     sys.exit("✗ 需要 PANAI_DRILL_IP=<本机出网IP>,不给默认值 —— \n  写死一个 IP 会在换网络后去限速一个陌生人。\n  取法:curl -s --socks5-hostname 127.0.0.1:10838 https://api.ipify.org 拿到的是出口IP,\n  要的是节点看到的源IP,从面板「设备与连接」里本机账号那一行取。")
-print("=== 限速端到端实测(USA-LAX-A2) ===")
+print("=== 限速端到端实测(USA-IAD-A1) ===")
 print(f"  被限速对象:本机出网 IP · 目标节点 {NODE} · 仅 tcp/443")
 before = speed("限速前")
 

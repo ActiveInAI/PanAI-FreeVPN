@@ -163,3 +163,60 @@ class OrchestrationTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class StandbyGateTests(unittest.TestCase):
+    """--standby-down 的放行判据。
+
+    这个函数决定"能不能绕过值守暂停去部署生产面板"。它此前**零测试覆盖** ——
+    2026-09-17 的变异测试里,把两条核心判断都改成恒真,测试全绿。
+    我当时只在会话里手动验过,从没写成测试:手动验过的东西不会在下次改动时
+    再验一遍,那和没验只差一个时间差。
+
+    两条必须分开的失败:
+      · 远端 Python 断言失败(rc=1)—— standby 活着、cron 不是预期的样子,
+        最该停下来的情形,绝不能放行
+      · ssh 连不上(rc=255)—— standby 整台不在,它的 cron 不可能运行
+    """
+    @staticmethod
+    def _r(rc):
+        return SimpleNamespace(returncode=rc, stdout='', stderr='')
+
+    def test_remote_assertion_failure_is_never_allowed(self):
+        """standby 只要答得出话就不许放行 —— 这是最危险的那一侧。"""
+        for rc in (1, 2, 3, 127):
+            with self.subTest(rc=rc):
+                with patch.object(module, 'remote') as rm:
+                    self.assertFalse(module.standby_confirmed_down(self._r(rc)))
+                    rm.assert_not_called()   # 连复核都不该发起
+
+    def test_ssh_unreachable_plus_cross_check_allows(self):
+        probe = SimpleNamespace(returncode=0, stdout=json.dumps({'reachable': False}), stderr='')
+        with patch.object(module, 'remote', return_value=probe):
+            self.assertTrue(module.standby_confirmed_down(self._r(255)))
+
+    def test_cross_check_saying_reachable_blocks(self):
+        """第二道复核:HOST 侧说 standby 还在,就不许放行。
+
+        一个观测点证明不了对端不在 —— 本机到 standby 的网络问题,与 standby
+        真的死了,在本机看来完全一样。
+        """
+        probe = SimpleNamespace(returncode=0, stdout=json.dumps({'reachable': True}), stderr='')
+        with patch.object(module, 'remote', return_value=probe):
+            self.assertFalse(module.standby_confirmed_down(self._r(255)))
+
+    def test_cross_check_itself_failing_blocks(self):
+        """复核本身跑不起来 = 无从证明,按危险侧处理。"""
+        probe = SimpleNamespace(returncode=1, stdout='', stderr='boom')
+        with patch.object(module, 'remote', return_value=probe):
+            self.assertFalse(module.standby_confirmed_down(self._r(255)))
+
+    def test_cross_check_probes_the_monitor_host_not_a_literal(self):
+        """复核要探 MONITOR_HOST。写死 IP 的话,值守机一迁走就在探一台无关主机。"""
+        probe = SimpleNamespace(returncode=0, stdout=json.dumps({'reachable': False}), stderr='')
+        with patch.object(module, 'remote', return_value=probe) as rm:
+            module.standby_confirmed_down(self._r(255))
+            args, _ = rm.call_args
+            self.assertEqual(args[0], module.HOST, "复核应从面板机发起")
+            self.assertEqual(args[2], {'host': module.MONITOR_HOST},
+                             "被探的应是 MONITOR_HOST 常量")

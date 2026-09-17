@@ -53,7 +53,7 @@ DEFAULTS = {
     "roster": "/etc/panai-panel/roster.json",
     "sub_dir": "/var/www/sub",             # 订阅文件目录(可选)
     "sub_base": "https://sub.ko.tw.cn:2096",  # 订阅基址(短链=扫码内容)
-    "sub_peers": ["104.194.83.102", "185.239.69.219"],  # 订阅冗余:写/删时同步到这几台
+    "sub_peers": ["185.239.69.219", "194.5.147.41", "45.11.230.84"],  # 订阅冗余:写/删时同步到这几台
     "sub_ssh_key": "/root/.ssh/id_ed25519",   # 推送订阅用的 SSH 私钥
     # 本节点(CA)VLESS Reality + mlkem768 链接参数:
     "node": {
