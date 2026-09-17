@@ -812,7 +812,12 @@ def build(data, fleet, no_fleet=False, safe=False):
 <table><thead><tr><th>平台</th><th>客户端</th><th>下载</th><th>说明</th></tr></thead><tbody>
 <tr><td>Windows / Linux / macOS</td><td>v2rayN</td>
 <td>{link("https://github.com/2dust/v2rayN/releases")}</td>
-<td><strong>首选</strong>。订阅设置里粘贴链接</td></tr>
+<td><strong>首选</strong>。订阅设置里粘贴链接,
+<strong>「备注」一栏请手动填 {addr("Arch-GPT")}</strong> ——
+v2rayN 的订阅处理只解析内容、<strong>不读响应头</strong>
+(已核对其 <code>SubscriptionHandler</code> 源码),
+所以服务端发的分组名它收不到;留空会显示成 <code>import_sub</code>。
+其它客户端(Streisand / v2rayTun / v2rayNG)会自动取到,无需手填</td></tr>
 <tr><td>Android</td><td>v2rayNG</td>
 <td>{link("https://github.com/2dust/v2rayNG/releases")}</td>
 <td><strong>首选</strong>。选 arm64-v8a 那个 apk</td></tr>
