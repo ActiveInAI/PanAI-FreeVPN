@@ -1,4 +1,5 @@
 import copy
+import datetime
 import importlib.util
 import json
 import os
@@ -770,6 +771,109 @@ class QuotaPolicyTests(unittest.TestCase):
     def test_no_record_groups_shrunk_to_the_two_solo_roles(self):
         self.assertEqual(sorted(panai_node_quota.NO_REC_DEFAULT),
                          sorted(["架构专用", "全栈专用"]))
+
+
+class VnstatAccountingTests(unittest.TestCase):
+    """vnstat 计量:配额单位与计费周期。
+
+    两条都是 2026-09-17 查 NZL 查出来的:
+      · Kuroit 面板写 "3072 GB" 实为 GiB —— 十进制用量比二进制配额,差 7.37%
+      · 厂商按开通日周年计费(NZL 3 号、Ashburn 16 号),面板却按自然月
+    第二条对 Ashburn 是致命的:它 16 号开通,自然月会在每月 1 号把计数器归零,
+    而厂商数到 15 号 —— 面板显示"刚重置"时机房已经逼近上限。
+    """
+    # ---- 配额单位 ----
+    def test_gib_is_converted_to_decimal_gb(self):
+        """抄厂商面板的 3072 必须换算,否则与 /1e9 的用量不同尺。"""
+        self.assertAlmostEqual(panel_api._vnstat_quota_gb({"quota_gib": 3072}),
+                               3072 * 2 ** 30 / 1e9, places=3)
+
+    def test_plain_gb_is_left_alone(self):
+        self.assertEqual(panel_api._vnstat_quota_gb({"quota_gb": 3072}), 3072.0)
+
+    def test_both_units_is_refused_as_double_source_of_truth(self):
+        """两个都填就拒绝。悄悄挑一个用,等于让填错的人永远发现不了。"""
+        self.assertIsNone(panel_api._vnstat_quota_gb({"quota_gib": 3072, "quota_gb": 3298}))
+
+    def test_no_quota_source_returns_none(self):
+        self.assertIsNone(panel_api._vnstat_quota_gb({}))
+
+    def test_the_two_units_actually_differ(self):
+        """锁住"换算真的发生了"。两者若相等,上面几条测了个寂寞。"""
+        self.assertNotAlmostEqual(panel_api._vnstat_quota_gb({"quota_gib": 3072}),
+                                  panel_api._vnstat_quota_gb({"quota_gb": 3072}), places=0)
+
+    # ---- 计费周期起点 ----
+    def _start(self, day, y, m, d):
+        return panel_api._vnstat_cycle_start(day, datetime.date(y, m, d))
+
+    def test_after_cycle_day_starts_this_month(self):
+        self.assertEqual(self._start(16, 2026, 9, 20), datetime.date(2026, 9, 16))
+
+    def test_on_cycle_day_starts_today(self):
+        self.assertEqual(self._start(16, 2026, 9, 16), datetime.date(2026, 9, 16))
+
+    def test_before_cycle_day_falls_back_to_last_month(self):
+        """9/5 在 16 号之前,本周期是 8/16 起 —— 不是 9/16(那还没到)。"""
+        self.assertEqual(self._start(16, 2026, 9, 5), datetime.date(2026, 8, 16))
+
+    def test_january_falls_back_across_the_year(self):
+        self.assertEqual(self._start(16, 2026, 1, 5), datetime.date(2025, 12, 16))
+
+    def test_day_31_clamps_to_short_month(self):
+        """31 号开通的机器,9 月没有 31 号。不夹取会直接抛 ValueError。"""
+        self.assertEqual(self._start(31, 2026, 9, 20), datetime.date(2026, 8, 31))
+        self.assertEqual(self._start(31, 2026, 10, 31), datetime.date(2026, 10, 31))
+
+    def test_february_clamp(self):
+        self.assertEqual(self._start(30, 2026, 3, 10), datetime.date(2026, 2, 28))
+
+    def test_nzl_and_ashburn_real_cycles(self):
+        """两台真机的实际周期。NZL 与自然月只差 2 天,Ashburn 差半个月。"""
+        self.assertEqual(self._start(3, 2026, 9, 17), datetime.date(2026, 9, 3))
+        self.assertEqual(self._start(16, 2026, 9, 17), datetime.date(2026, 9, 16))
+
+    # ---- 取数:按周期求和 + 覆盖不足必须失败 ----
+    GB = 10 ** 9
+
+    def _run(self, days_back, per_day_gb, cycle_day=16, quota_gib=5120, today=(2026, 9, 20)):
+        """造一份日数据(最早一天在 days_back 天前),跑真正的 _vnstat_traffic。"""
+        t = datetime.date(*today)
+        days = []
+        for i in range(days_back, -1, -1):
+            d = t - datetime.timedelta(days=i)
+            days.append({"date": {"year": d.year, "month": d.month, "day": d.day},
+                         "rx": int(per_day_gb * self.GB / 2), "tx": int(per_day_gb * self.GB / 2)})
+        payload = json.dumps({"interfaces": [{"traffic": {"day": days}}]})
+        node = {"address": "192.0.2.1",
+                "vnstat": {"iface": "ens3", "quota_gib": quota_gib, "cycle_day": cycle_day}}
+
+        class _Today(datetime.date):
+            @classmethod
+            def today(cls):
+                return t
+        with mock.patch.object(panel_api.subprocess, "run",
+                               return_value=mock.Mock(stdout=payload, returncode=0)), \
+             mock.patch.object(panel_api.datetime, "date", _Today):
+            return panel_api._vnstat_traffic(node)
+
+    def test_sums_only_the_days_inside_the_billing_cycle(self):
+        """今天 9/20、周期 16 号起 → 只该算 9/16–9/20 这 5 天,不是全部 30 天。"""
+        got = self._run(days_back=29, per_day_gb=10.0)
+        self.assertEqual(got["used_gb"], 50.0, "5 天 × 10GB")
+
+    def test_short_daily_data_fails_closed_instead_of_undercounting(self):
+        """日数据只回溯 2 天,够不到周期起点 9/16 —— 必须返回 None。
+
+        这是整个改动里最危险的方向:少算会让保留线在该动手时不动手。
+        "有多少算多少"会给出 20GB,看起来完全正常,而真实用量可能已经触线。
+        """
+        self.assertIsNone(self._run(days_back=2, per_day_gb=10.0))
+
+    def test_quota_is_reported_in_decimal_gb(self):
+        got = self._run(days_back=29, per_day_gb=1.0)
+        self.assertAlmostEqual(got["quota_gb"], round(5120 * 2 ** 30 / 1e9, 1), places=1)
+        self.assertAlmostEqual(got["remaining_gb"], got["quota_gb"] - got["used_gb"], places=1)
 
 
 class NodeReserveTests(unittest.TestCase):

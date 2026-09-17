@@ -17,6 +17,8 @@
 #   GET    /admin/server_status/   -> CPU/内存/连接
 #   POST   /admin/bulk_register/   -> 批量登记持有人与设备(只改这两个字段)
 #   GET    /admin/kernel/          -> 四台 Xray 内核事实(配置面+内核计量)
+import calendar
+import datetime
 import json
 import concurrent.futures
 import shlex
@@ -811,28 +813,95 @@ def online_map():
 _TRAFFIC_CACHE = {"ts": 0.0, "data": []}
 
 
+def _vnstat_quota_gb(conf):
+    """配额换算成**十进制 GB**,与 used 的 /1e9 对齐。
+
+    Kuroit 面板上写的 "GB" 其实是 GiB:NZL 显示 "3072 GB",而 3072-142.56=2929.44
+    又被它显示成 "2.86 TB"(2929.44/1024)。照抄那个 3072 填进 quota_gb,就变成
+    十进制的用量去比二进制的配额,差 2^30/10^9 = 7.37%。
+
+    所以单位要在配置里说清楚,而不是靠填的人记得换算:
+      quota_gib —— 直接抄厂商面板上的数(Kuroit 这类)
+      quota_gb  —— 真·十进制来源
+    两个都给就拒绝(双事实源),宁可这台没有配额来源也不要悄悄用错那个。
+    """
+    gib, gb = conf.get("quota_gib"), conf.get("quota_gb")
+    if gib and gb:
+        return None
+    if gib:
+        return float(gib) * 2 ** 30 / 1e9
+    return float(gb) if gb else None
+
+
+def _vnstat_cycle_start(cycle_day, today):
+    """本计费周期的起始日。cycle_day=16、今天 9/20 → 9/16;今天 9/5 → 8/16。
+
+    月份长短不一:cycle_day=31 在 9 月没有对应日,取该月最后一天。
+    """
+    day = min(int(cycle_day), calendar.monthrange(today.year, today.month)[1])
+    start = today.replace(day=day)
+    if start > today:
+        y, m = (today.year, today.month - 1) if today.month > 1 else (today.year - 1, 12)
+        start = datetime.date(y, m, min(int(cycle_day), calendar.monthrange(y, m)[1]))
+    return start
+
+
 def _vnstat_traffic(node):
-    """无厂商 API 的节点:SSH 读 vnstat 当期用量(GB,rx+tx 合计)+ 基线补偿。"""
+    """无厂商 API 的节点:SSH 读 vnstat 当期用量(十进制 GB,rx+tx 合计)。
+
+    配了 cycle_day 就按**计费周期**切窗(日粒度求和),否则读月桶。
+
+    厂商按开通日周年计费:NZL 是 3 号、Ashburn 是 16 号。NZL 上这件事一直是对的,
+    但对在节点侧 —— /etc/vnstat.conf 里设了 `MonthRotate 3`,vnstat 的月桶
+    本来就在 3 号翻滚(实测:月桶 153.26GB = 按 9/3 起求和,而按 9/1 起是 194.45GB)。
+
+    问题是这个事实只存在于那台机器的配置文件里,面板这边看不见。节点重建一次、
+    MonthRotate 回到默认的 1,月桶就变成自然月,而面板不会有任何察觉 ——
+    数字照样返回,只是错了半个月。Ashburn 16 号计费,全新部署默认就是这个状态。
+
+    所以按**日桶**求和:日桶不受 MonthRotate 影响,周期写在面板配置里,
+    节点重建丢不掉。代价是要自己处理覆盖不足,见下面的 fail-closed。
+    """
     conf = node.get("vnstat") or {}
-    quota = conf.get("quota_gb")
+    quota = _vnstat_quota_gb(conf)
     if not quota:
         return None
     key = CFG.get("node_ssh_key", "/root/.ssh/id_ed25519")
     iface = conf.get("iface", "ens3")
+    cycle_day = conf.get("cycle_day")
+    mode = "d" if cycle_day else "m"
     try:
         r = subprocess.run(
             ["ssh", "-i", key, "-o", "StrictHostKeyChecking=no", "-o", "BatchMode=yes",
              "-o", "ConnectTimeout=8", f"root@{node['address']}",
-             f"vnstat -i {iface} --json m"],
+             f"vnstat -i {iface} --json {mode}"],
             capture_output=True, text=True, timeout=30)
         data = json.loads(r.stdout)
-        cur = data["interfaces"][0]["traffic"]["month"][-1]
+        buckets = data["interfaces"][0]["traffic"]["day" if cycle_day else "month"]
     except Exception:
         return None
-    period = f"{cur['date']['year']}-{cur['date']['month']:02d}"
-    used = (cur.get("rx", 0) + cur.get("tx", 0)) / 1e9
-    if conf.get("baseline_period") == period:
-        used += conf.get("baseline_gb", 0)
+    if not buckets:
+        return None
+
+    if not cycle_day:
+        cur = buckets[-1]
+        period = f"{cur['date']['year']}-{cur['date']['month']:02d}"
+        used = (cur.get("rx", 0) + cur.get("tx", 0)) / 1e9
+        if conf.get("baseline_period") == period:
+            used += conf.get("baseline_gb", 0)
+    else:
+        today = datetime.date.today()
+        start = _vnstat_cycle_start(cycle_day, today)
+        def _d(b):
+            return datetime.date(b["date"]["year"], b["date"]["month"], b["date"]["day"])
+        # 日数据够不够覆盖整个周期。vnstat 默认只留 30 天(实测 NZL 28 天),
+        # 而周期可以长到 31 天 —— 覆盖不到起点就会**少算**,而少算会让保留线
+        # 在该动手的时候不动手。这个方向是危险的那一侧,必须显式失败:
+        # 返回 None → remaining_gb=None → 保留线跳过这台(不处置),
+        # 而不是拿一个偏小的数去做处置。
+        if _d(buckets[0]) > start:
+            return None
+        used = sum((b.get("rx", 0) + b.get("tx", 0)) for b in buckets if _d(b) >= start) / 1e9
     return {"used_gb": round(used, 1), "quota_gb": round(float(quota), 1),
             "remaining_gb": round(float(quota) - used, 1)}
 
