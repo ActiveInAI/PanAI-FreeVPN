@@ -8,6 +8,7 @@ import hashlib
 import importlib.util
 import json
 import shutil
+import subprocess
 import sys
 import time
 from collections import Counter
@@ -102,8 +103,40 @@ for item in json_files:
 for item in files + json_files:
     shutil.copy2(item, LIVE / item.name)
 
+# ---- 推到各订阅副本 ------------------------------------------------------
+# 上面第 36 行把 sub_peers 清空,是为了让**暂存**阶段不外推 —— 但发布之后
+# 一直也没有补推。后果:订阅域名轮询解析到全部节点,而只有本机是新的,
+# 用户扫码时碰到哪台就拿哪份;2026-09-17 加节点后实测两台还在发旧的 4 节点
+# 列表,而另一台已停机什么都发不出来 —— 表现为"扫了没反应"。
+#
+# 一份只发布到本机的订阅,等于没发布。
+peers = [p for p in (json.loads(CONFIG.read_text(encoding="utf-8")).get("sub_peers") or [])]
+key = json.loads(CONFIG.read_text(encoding="utf-8")).get("sub_ssh_key") or \
+      json.loads(CONFIG.read_text(encoding="utf-8")).get("node_ssh_key", "/root/.ssh/id_ed25519")
+pushed, failed = [], []
+if peers:
+    import tarfile, io as _io
+    buf = _io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w") as tf:
+        tf.add(str(LIVE), arcname=".")
+    blob = buf.getvalue()
+    for ip in peers:
+        # 用 tar 管道,不用 rsync —— 现役节点里有的没装 rsync(NLD 就没有),
+        # 而"命令不存在"会被当成一次普通失败,悄悄跳过那台。
+        r = subprocess.run(
+            ["ssh", "-i", key, "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=no",
+             "-o", "ConnectTimeout=10", f"root@{ip}",
+             f"mkdir -p {LIVE} && tar -C {LIVE} -xf -"],
+            input=blob, capture_output=True, timeout=300)
+        (pushed if r.returncode == 0 else failed).append(ip)
+
 manifest = hashlib.sha256("\n".join(sorted(
     item.name + ":" + hashlib.sha256(item.read_bytes()).hexdigest()
     for item in files)).encode()).hexdigest()[:16]
 print("subscriptions_published files=%d distribution=%s manifest=%s stage=%s backup=%s" %
       (len(files), dict(sorted(distribution.items())), manifest, stage.name, backup.name))
+print("peers_pushed=%s peers_failed=%s" % (pushed or "-", failed or "-"))
+if failed:
+    # 不静默:推不到的那台会继续发旧订阅,而它仍在订阅域名的轮询里。
+    print("! 以上节点未同步,它们仍会发旧订阅 —— 要么修好,要么从 DNS 摘掉",
+          file=sys.stderr)

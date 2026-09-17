@@ -50,7 +50,6 @@ PANEL_PORT = os.environ.get("PANAI_PANEL_PORT", "8443")
 SSH_DIR = Path.home() / ".ssh"
 NODES_SSH = {                       # 节点码 → 私钥名;缺省 id_ed25519
     "USA-LAX-A1": "id_ed25519",
-    "USA-LAX-A2": "id_ed25519",
     "NZL-AKL-A1": "freevpn_admin",     # Kuroit 两台用这把
     "NLD-AMS-A1": "id_ed25519",
     "USA-IAD-A1": "freevpn_admin",
@@ -68,7 +67,7 @@ UNLIMITED = {"董事长专用", "总经理专用", "CTO专用", "全栈专用", 
 NO_RECORD = {"架构专用", "全栈专用"}
 # 只是**显示顺序**,不是节点清单 —— 不在其中的节点排到末尾照样出现。
 # (曾经被当清单用:node_cap 按它建,于是新加的第五台拿不到配额条目。)
-NODE_ORDER = ["USA-LAX-A1", "USA-LAX-A2", "NZL-AKL-A1", "NLD-AMS-A1", "USA-IAD-A1"]
+NODE_ORDER = ["USA-LAX-A1", "NZL-AKL-A1", "NLD-AMS-A1", "USA-IAD-A1"]
 
 # 处置分级的生效值取自 config.json 与 alert-settings.json 的合并结果。
 # 只读 config.json 会把面板上调过的处置读成原始值 —— 那一栏决定同事明天
@@ -702,6 +701,37 @@ def build(data, fleet, no_fleet=False, safe=False):
             out.append(f"<tr><td>{addr(n['code'])}</td><td>{cell}</td><td>{rot}</td></tr>")
         return "".join(out)
 
+    def ports_note():
+        """管理机上各节点的专用入口。从本机 xray-client 配置现读,不写死。
+
+        这里原本是一串手写的"NLD 10818/10819 · A1 10828/10829 · …" —— 2026-09-17
+        它同时漏了新加的 IAD、又留着已退订的 A2,而端口本来就只存在于本机配置里。
+        读不到就直说,不要留一串可能对不上的数字。
+        """
+        try:
+            # 模块在 src/,而本脚本在 scripts/ —— 不补路径会 ImportError,
+            # 而 except 会把它和"配置读不到"混成同一句话,查不出真因。
+            _src = str(Path(__file__).resolve().parents[1] / "src")
+            if _src not in sys.path:
+                sys.path.insert(0, _src)
+            import panai_nodes as _pn
+        except Exception as exc:
+            return f"节点推导模块加载失败({type(exc).__name__}),端口未列;"
+        try:
+            got = _pn.nodes_from_client_config()
+        except Exception:
+            return "本机 xray-client 配置读不到,端口未列;"
+        # 只列**在册节点**。管理机上可能留着已退订节点的出站(2026-09-17 摘掉
+        # USA-LAX-A2 时就是如此),那是本机的事,不该漏进对外文档。
+        live = {n["code"] for n in nodes}
+        got = {c: v for c, v in got.items() if c in live}
+        if not got:
+            return "本机 xray-client 未配置任何在册节点的专用口;"
+        order = {c: i for i, c in enumerate(NODE_ORDER)}
+        items = sorted(got.items(), key=lambda kv: order.get(kv[0], 99))
+        return " · ".join(f"{c} {addr(str(v['socks']))}/{addr(str(v['http']))}"
+                          for c, v in items) + ";"
+
     fleet_note = ("" if not no_fleet else
                   '<p class="note">本次以 <code>--no-fleet</code> 生成,'
                   "版本、证书、轮转三栏未向节点现取,标为「未核」。</p>")
@@ -738,9 +768,7 @@ def build(data, fleet, no_fleet=False, safe=False):
 <table><thead><tr><th>节点码</th><th>位置</th><th>地址</th><th>配额</th>
 <th>版本(现取)</th><th>供应商</th></tr></thead>
 <tbody>{node_rows()}</tbody></table>{fleet_note}
-<p class="note">专用入口(管理机调试用):NLD-AMS-A1 {addr("10818")}/{addr("10819")} ·
-USA-LAX-A1 {addr("10828")}/{addr("10829")} · USA-LAX-A2 {addr("10838")}/{addr("10839")} ·
-NZL-AKL-A1 {addr("10848")}/{addr("10849")};
+<p class="note">专用入口(管理机调试用):{ports_note()}
 自动入口 SOCKS {addr("10808")} / HTTP {addr("10809")}。</p>
 </section>
 

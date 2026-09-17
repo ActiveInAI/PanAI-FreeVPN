@@ -43,12 +43,13 @@ from collections import Counter
 
 PANEL = "93.179.112.188"
 SUB_DOMAIN = "sub.ko.tw.cn"      # L 层验 ACME 挑战时按此域名指名到各 IP
-BACKUP_NODE = "104.194.83.102"   # O 层在这台上解包演练(冷备落地机)
+BACKUP_NODE = "194.5.147.41"     # O 层在这台上解包演练(冷备落地机)
+# 2026-09-17:原落地机 USA-LAX-A2 不再续订,冷备连续失败两天才被发现。
 NODES = [
     ("USA-LAX-A1", "93.179.112.188", "id_ed25519", 10828),
-    ("USA-LAX-A2", "104.194.83.102", "id_ed25519", 10838),
     ("NZL-AKL-A1", "194.5.147.41", "freevpn_admin", 10848),
     ("NLD-AMS-A1", "185.239.69.219", "id_ed25519", 10818),
+    ("USA-IAD-A1", "45.11.230.84", "freevpn_admin", 10858),
 ]
 HOME = "/home/insome"
 XRAY = "/usr/local/bin/xray"
