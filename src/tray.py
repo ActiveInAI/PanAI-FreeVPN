@@ -702,7 +702,14 @@ class ArchITokenVPNTray:
         
         # 标题
         self.append_item('<b>Arch-GPT-VPN 控制台</b>', markup=True)
-        self.append_item('<span foreground="#93c5fd">主 USA-LAX-A1</span> · <span foreground="#c4b5fd">备 ' + ' / '.join(c for c in NODES if c != DEFAULT_NODE) + '</span>', markup=True)
+        # 原来这里写死「主 USA-LAX-A1 · 备 …」—— 不管钉了哪台都这么显示,
+        # 看起来就像"又切回 A1 了"。改为显示**真实出口**与它的来源。
+        _src = {"pinned": "已钉住", "auto": "自动选路", "egress": "实测出口",
+                "config": "按配置推断"}.get(self.node_source, "未知")
+        _cur = self.active_node or "未测出"
+        self.append_item(
+            f'<span foreground="#93c5fd">当前 {html.escape(_cur)}</span>'
+            f' · <span foreground="#9aa3b2">{_src}</span>', markup=True)
         self.menu.append(Gtk.SeparatorMenuItem())
         
         # 状态
@@ -806,7 +813,9 @@ class ArchITokenVPNTray:
 
         for code, node in NODES.items():
             selected = code == self.active_node
-            role = "主节点" if code == DEFAULT_NODE else "备用"
+            # 标"当前"而不是写死的"主节点/备用" —— 后者与实际出口无关,
+            # 钉了别的节点时菜单里仍有一个自称"主节点"的条目在误导人。
+            role = "当前" if code == self.active_node else ""
             reach = self.node_reachable.get(code)  # True/False/None(未探测)
             dot = "● 在线" if reach else ("○ 不可达" if reach is False else "")
             if not node.get("enabled", True):
@@ -828,7 +837,9 @@ class ArchITokenVPNTray:
             tail = f' · {dot}' if dot and health not in ("不可达",) else ''
             self.append_status_item(
                 level,
-                f'{role}：{code} · {node["label"]} · {node["ip"]} · {health}{tail}',
+                # role 为空时不要留下一个孤零零的全角冒号
+                f'{role + "：" if role else ""}{code} · {node["label"]} · '
+                f'{node["ip"]} · {health}{tail}',
                 self.select_node,
                 code,
             )
