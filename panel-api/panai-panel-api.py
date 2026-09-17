@@ -727,12 +727,15 @@ def write_sub(uid, meta):
         d = Path(CFG["sub_dir"])
         d.mkdir(parents=True, exist_ok=True)
         name = meta.get("name", uid[:8])
-        # 订阅含全部节点,按角色排序:默认节点排第一,备用(104)末尾
+        # 订阅含全部节点,按角色排序(排第一的即该角色的默认出口)。
+        #
+        # 不再往别名里塞「默认 / 备用」字样(2026-09-17 用户定):
+        # · 客户端里真正决定走哪条的是 .json 配置里的 leastPing 自动选路,
+        #   别名上的「默认」只是排序的影子,两者不一致时反而误导人;
+        # · 「备用」原本钉在末尾那台(当时是 A2),A2 退订后它漂到了新节点头上 ——
+        #   一个会随节点增减自己乱跑的标签,说明它本来就不该写死在名字里。
         ordered = ordered_nodes_for_role(meta.get("role"), meta)
-        links = []
-        for i, n in enumerate(ordered):
-            marker = "默认" if i == 0 else ("备用" if i == len(ordered) - 1 else "")
-            links.append(vless_link_for(uid, name, n, marker))
+        links = [vless_link_for(uid, name, n) for n in ordered]
         b64 = base64.b64encode("\n".join(links).encode()).decode()
         (d / f"{meta['subid']}").write_text(b64, encoding="utf-8")
         _sub_sync_to_peers(meta["subid"], b64)   # 订阅文件同步到 104/185
