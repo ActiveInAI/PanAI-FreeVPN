@@ -22,37 +22,17 @@ def re_match_ip(text):
     except ValueError:
         return False
 
-NODES = {
-    "USA-LAX-A1": {
-        "label": "美国 洛杉矶",
-        "ip": "93.179.112.188",
-        "socks": 10828,
-        "http": 10829,
-        "enabled": True,
-        "note": "主节点 · 默认出口",
-    },
-    "USA-LAX-A2": {
-        "label": "美国 洛杉矶",
-        "ip": "104.194.83.102",
-        "socks": 10838,
-        "http": 10839,
-        "enabled": True,
-        "note": "备用节点 · 当前可用",
-    },
-    "NLD-AMS-A1": {
-        "label": "荷兰 阿姆斯特丹",
-        "ip": "185.239.69.219",
-        "socks": 10818,
-        "http": 10819,
-        "enabled": True,
-        "note": "备用节点 · 当前可用",
-    },
-}
+# 节点清单在 refresh_node_globals() 里从 /etc/xray-client/config.json 推导。
+# 这里**不再写死任何一台** —— 原先内置三台 + nodes.json 覆盖档的做法,
+# 意味着每加一台机器要手工补两处,漏补的那台在托盘里就不存在。
+NODES = {}
 DEFAULT_NODE = "USA-LAX-A1"
 AUTO_SOCKS_PORT = 10808
 AUTO_HTTP_PORT = 10809
-VPS_IPS = {node["ip"] for node in NODES.values()}
-OUTBOUND_TO_NODE = {code: code for code in ("USA-LAX-A1", "USA-LAX-A2", "NLD-AMS-A1", "NZL-AKL-A1")}
+# 这两个同样由 refresh_node_globals() 填。此处留空,不留第二份会过期的名单 ——
+# OUTBOUND_TO_NODE 原先写死四个代码,和上面的三台内置清单已经对不上了。
+VPS_IPS = set()
+OUTBOUND_TO_NODE = {}
 APP_DIR = Path(__file__).resolve().parent
 DOWNLOAD_DIR = Path.home() / "下载"
 REGISTRY_PATH = APP_DIR / "nodes.json"
@@ -77,7 +57,6 @@ MODE_LABELS = {
     "tun": "国内直连",
     "proxy": "系统代理（高级兜底）",
 }
-BUILTIN_NODES = json.loads(json.dumps(NODES))
 # outbound tag 即规范节点码,不再有 proxy-la / proxy-la2 这类缩写别名
 
 
@@ -113,16 +92,98 @@ def normalized_node(code, node):
     return result
 
 
+NODE_CODE_RE = re.compile(r"^[A-Z]{3}-[A-Z0-9]{3}-A[0-9]+$")
+CLIENT_CONFIG = Path("/etc/xray-client/config.json")
+# 面板宿主机。它恰好也是 USA-LAX-A1,但这是**两个概念**:节点清单是推导出来的,
+# 面板地址是固定的运维入口。混在一起写死,就分不清哪个 IP 该随节点增减而变。
+PANEL_HOST = "93.179.112.188"
+PANEL_URL = f"https://{PANEL_HOST}:8443/"
+# 只作显示名。清单本身不依赖它 —— 认不出的代码原样显示,不会因此少一台。
+CITY_LABELS = {
+    "LAX": "美国 洛杉矶",
+    "AMS": "荷兰 阿姆斯特丹",
+    "AKL": "新西兰 奥克兰",
+    "IAD": "美国 阿什本",
+}
+
+
+def label_for_code(code):
+    parts = code.split("-")
+    if len(parts) >= 2 and parts[1] in CITY_LABELS:
+        return CITY_LABELS[parts[1]]
+    return code
+
+
+def nodes_from_client_config(path=None):
+    """从本机 xray-client 配置推导节点清单。读不到就抛,由调用方显式处理。
+
+    为什么以它为准:托盘的职责是驱动本机客户端。客户端配置里没有的节点,
+    托盘点了也没用;有的则必定有对应的 socks 口。清单与端口同源,不会出现
+    "清单里有、端口对不上"这种只能靠人核对的状态。
+
+    原来是「tray.py 里写死 3 台 + nodes.json 覆盖档」,每加一台要手工补两处。
+    2026-09-17 加 USA-IAD-A1 时两处都没补,那台节点在托盘里根本不存在 ——
+    而面板、订阅、内核里它都好好的,只有这一处停在三节点的年代。
+    """
+    # 默认值在调用时取,不写成 path=CLIENT_CONFIG。默认参数在 def 那一刻求值,
+    # 之后再改 CLIENT_CONFIG 也没用 —— 常量看着能改,实际改不动。
+    path = Path(path) if path else CLIENT_CONFIG
+    data = json.loads(path.read_text(encoding="utf-8"))
+    # 入站 tag 大小写不统一:register-node.py 生成 socks-usa-iad-a1,
+    # 早先手工写的是 socks-USA-LAX-A1。一律按小写匹配,否则新节点取不到端口。
+    ports = {}
+    for ib in data.get("inbounds") or []:
+        tag = str(ib.get("tag") or "").lower()
+        if tag and ib.get("port"):
+            ports[tag] = int(ib["port"])
+
+    nodes = {}
+    for ob in data.get("outbounds") or []:
+        if ob.get("protocol") != "vless":
+            continue
+        code = str(ob.get("tag") or "").upper()
+        if not NODE_CODE_RE.match(code):
+            continue
+        socks = ports.get("socks-" + code.lower())
+        if not socks:
+            continue        # 没有专用口就驱动不了,不摆一个点了没反应的条目
+        vnext = ((ob.get("settings") or {}).get("vnext") or [{}])[0]
+        nodes[code] = {
+            "label": label_for_code(code),
+            "ip": vnext.get("address") or "",
+            "socks": socks,
+            "http": ports.get("http-" + code.lower()),
+            "remote_port": vnext.get("port"),
+            "enabled": True,
+            "note": "",
+        }
+    return nodes
+
+
 def load_nodes():
-    nodes = {code: normalized_node(code, node) for code, node in BUILTIN_NODES.items()}
+    try:
+        nodes = {code: normalized_node(code, node)
+                 for code, node in nodes_from_client_config().items()}
+    except Exception as exc:
+        # 这个文件曾被设成 600 root-only(2026-08 那次"托盘一直显示旧账号")。
+        # 静默吞掉会让界面显示一个空清单 —— 看起来像"没有节点",真相是"读不到"。
+        # 两者要分得开,所以这里必须吼出来。
+        print(f"[tray] 读取 {CLIENT_CONFIG} 失败,节点清单为空:"
+              f"{type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
+        return {}
+    # nodes.json 降级为**纯显示覆盖**:可改名字/备注/隐藏,但不再决定有哪些节点。
+    # 保留它是为了不丢已有的自定义名称,而不是让它再当一份节点清单。
     try:
         data = json.loads(REGISTRY_PATH.read_text(encoding="utf-8"))
     except Exception:
         data = {}
-    for code, node in (data.get("nodes") or {}).items():
-        code = code.upper()
-        if re.match(r"^[A-Z]{3}-[A-Z0-9]{3}-A[0-9]+$", code):
-            nodes[code] = normalized_node(code, node)
+    for code, over in (data.get("nodes") or {}).items():
+        code = str(code).upper()
+        if code not in nodes or not isinstance(over, dict):
+            continue
+        for key in ("label", "note", "enabled"):
+            if key in over:
+                nodes[code][key] = over[key]
     return nodes
 
 
@@ -567,7 +628,7 @@ class ArchITokenVPNTray:
                  "-o", "IdentitiesOnly=yes", "-o", "BatchMode=yes",
                  "-o", "ConnectTimeout=6",
                  "-o", f"UserKnownHostsFile={Path.home()}/.ssh/known_hosts",
-                 "root@93.179.112.188",
+                 f"root@{PANEL_HOST}",
                  "python3 -c \"import json;r=json.load("
                  "open('/etc/panai-panel/roster.json'));"
                  "print(json.dumps({m['name']:u for u,m in r.items() if m.get('name')},"
@@ -940,7 +1001,14 @@ class ArchITokenVPNTray:
             self.run_cmd("gsettings set org.gnome.system.proxy mode 'none'")
             self.notify("系统代理已关闭")
         else:
-            node = NODES.get(self.active_node, NODES[DEFAULT_NODE])
+            # 清单改为从客户端配置推导后,DEFAULT_NODE 不再保证存在
+            # (那台被摘掉、或配置读不到时清单为空)。原来的 NODES[DEFAULT_NODE]
+            # 会直接 KeyError,把"开系统代理"这个动作整个打断。
+            node = (NODES.get(self.active_node) or NODES.get(DEFAULT_NODE)
+                    or next(iter(NODES.values()), None))
+            if node is None:
+                self.notify("没有可用节点,系统代理未开启")
+                return
             cmds = [
                 "gsettings set org.gnome.system.proxy mode 'manual'",
                 "gsettings set org.gnome.system.proxy use-same-proxy false",
@@ -1400,7 +1468,7 @@ class ArchITokenVPNTray:
                  "-o", "IdentitiesOnly=yes", "-o", "BatchMode=yes",
                  "-o", "ConnectTimeout=6",
                  "-o", f"UserKnownHostsFile={Path.home()}/.ssh/known_hosts",
-                 "root@93.179.112.188",
+                 f"root@{PANEL_HOST}",
                  "python3 -c \"import json,sys;r=json.load("
                  "open('/etc/panai-panel/roster.json'));"
                  "print((r.get(sys.argv[1]) or {}).get('name') or '')\" " + uid],
@@ -1472,7 +1540,7 @@ class ArchITokenVPNTray:
     
     def open_panel_web(self, widget):
         # 新的统一管理面板(Arch-GPT-VPN,节点 93,取代已退役的本机 8770)
-        subprocess.Popen(["xdg-open", "https://93.179.112.188:8443/"])
+        subprocess.Popen(["xdg-open", PANEL_URL])
 
     def open_log(self, widget):
         subprocess.Popen(["gnome-terminal", "--", "bash", "-c", "sudo journalctl -u xray-client -u panai-freevpn-xray-tun.service -f"])
