@@ -836,15 +836,22 @@ class VnstatAccountingTests(unittest.TestCase):
     # ---- 取数:按周期求和 + 覆盖不足必须失败 ----
     GB = 10 ** 9
 
-    def _run(self, days_back, per_day_gb, cycle_day=16, quota_gib=5120, today=(2026, 9, 20)):
-        """造一份日数据(最早一天在 days_back 天前),跑真正的 _vnstat_traffic。"""
+    def _run(self, days_back, per_day_gb, cycle_day=16, quota_gib=5120, today=(2026, 9, 20),
+             created=None):
+        """造一份日数据(最早一天在 days_back 天前),跑真正的 _vnstat_traffic。
+
+        created 为接口创建日;不给就默认"很早就在"(即数据是被裁掉的)。
+        """
         t = datetime.date(*today)
         days = []
         for i in range(days_back, -1, -1):
             d = t - datetime.timedelta(days=i)
             days.append({"date": {"year": d.year, "month": d.month, "day": d.day},
                          "rx": int(per_day_gb * self.GB / 2), "tx": int(per_day_gb * self.GB / 2)})
-        payload = json.dumps({"interfaces": [{"traffic": {"day": days}}]})
+        c = created or (t - datetime.timedelta(days=days_back + 365))
+        payload = json.dumps({"interfaces": [{
+            "created": {"date": {"year": c.year, "month": c.month, "day": c.day}},
+            "traffic": {"day": days}}]})
         node = {"address": "192.0.2.1",
                 "vnstat": {"iface": "ens3", "quota_gib": quota_gib, "cycle_day": cycle_day}}
 
@@ -863,12 +870,52 @@ class VnstatAccountingTests(unittest.TestCase):
         self.assertEqual(got["used_gb"], 50.0, "5 天 × 10GB")
 
     def test_short_daily_data_fails_closed_instead_of_undercounting(self):
-        """日数据只回溯 2 天,够不到周期起点 9/16 —— 必须返回 None。
+        """接口早就在、日数据只回溯 2 天 —— 数据是被裁掉的,必须返回 None。
 
         这是整个改动里最危险的方向:少算会让保留线在该动手时不动手。
         "有多少算多少"会给出 20GB,看起来完全正常,而真实用量可能已经触线。
         """
         self.assertIsNone(self._run(days_back=2, per_day_gb=10.0))
+
+    def test_interface_created_after_cycle_start_is_complete_not_short(self):
+        """接口在周期开始之后才建 —— 之前没有流量可漏,手上这些天就是全部。
+
+        新节点必然是这一类:vnstat 库建于开服当天,而周期起点在它之前。
+        2026-09-17 上线 USA-IAD-A1 时实测到的就是这一条 —— 当时一律拒绝,
+        新节点要空等整整一个计费周期才有读数,而那正是它最可能跑飞的一个月。
+        """
+        got = self._run(days_back=2, per_day_gb=10.0,
+                        created=datetime.date(2026, 9, 18))
+        self.assertIsNotNone(got, "接口比周期起点新,求和是完整的,不该拒绝")
+        self.assertEqual(got["used_gb"], 30.0, "3 天 × 10GB")
+
+    def test_created_exactly_on_cycle_start_is_accepted(self):
+        got = self._run(days_back=2, per_day_gb=10.0,
+                        created=datetime.date(2026, 9, 16))
+        self.assertIsNotNone(got)
+
+    def test_created_one_day_before_cycle_start_still_fails_closed(self):
+        """边界另一侧:接口早于周期起点一天,就可能漏掉那一天 —— 仍须失败。"""
+        self.assertIsNone(self._run(days_back=2, per_day_gb=10.0,
+                                    created=datetime.date(2026, 9, 15)))
+
+    def test_missing_created_field_fails_closed(self):
+        """vnstat 没报创建日就无从判断,按危险侧处理。"""
+        t = datetime.date(2026, 9, 20)
+        days = [{"date": {"year": t.year, "month": t.month, "day": t.day},
+                 "rx": self.GB, "tx": self.GB}]
+        payload = json.dumps({"interfaces": [{"traffic": {"day": days}}]})
+        node = {"address": "192.0.2.1",
+                "vnstat": {"iface": "ens3", "quota_gib": 5120, "cycle_day": 16}}
+
+        class _Today(datetime.date):
+            @classmethod
+            def today(cls):
+                return t
+        with mock.patch.object(panel_api.subprocess, "run",
+                               return_value=mock.Mock(stdout=payload, returncode=0)), \
+             mock.patch.object(panel_api.datetime, "date", _Today):
+            self.assertIsNone(panel_api._vnstat_traffic(node))
 
     def test_quota_is_reported_in_decimal_gb(self):
         got = self._run(days_back=29, per_day_gb=1.0)

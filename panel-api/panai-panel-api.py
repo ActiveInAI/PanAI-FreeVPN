@@ -877,7 +877,9 @@ def _vnstat_traffic(node):
              f"vnstat -i {iface} --json {mode}"],
             capture_output=True, text=True, timeout=30)
         data = json.loads(r.stdout)
-        buckets = data["interfaces"][0]["traffic"]["day" if cycle_day else "month"]
+        iface_data = data["interfaces"][0]
+        buckets = iface_data["traffic"]["day" if cycle_day else "month"]
+        created = (iface_data.get("created") or {}).get("date")
     except Exception:
         return None
     if not buckets:
@@ -894,13 +896,22 @@ def _vnstat_traffic(node):
         start = _vnstat_cycle_start(cycle_day, today)
         def _d(b):
             return datetime.date(b["date"]["year"], b["date"]["month"], b["date"]["day"])
-        # 日数据够不够覆盖整个周期。vnstat 默认只留 30 天(实测 NZL 28 天),
-        # 而周期可以长到 31 天 —— 覆盖不到起点就会**少算**,而少算会让保留线
-        # 在该动手的时候不动手。这个方向是危险的那一侧,必须显式失败:
-        # 返回 None → remaining_gb=None → 保留线跳过这台(不处置),
-        # 而不是拿一个偏小的数去做处置。
+        # 日数据够不够覆盖整个周期。覆盖不到起点会**少算**,而少算会让保留线
+        # 在该动手的时候不动手 —— 危险的那一侧,必须显式失败。
+        #
+        # 但"够不到起点"有两种成因,含义相反,不能混为一谈:
+        #   · 接口在周期开始**之后**才创建 —— 之前这台机器还不存在/没在服务,
+        #     没有任何流量可漏,手上这些天就是全部,求和是完整的。
+        #     新节点必然落在这一类:vnstat 库建于开服当天,而周期起点在它之前。
+        #     一律拒绝的话,新节点要空等一整个计费周期才有读数 —— 恰恰是它
+        #     最可能跑飞的那个月里,保留线什么都保护不了。
+        #   · 接口**更早就在**,数据是被 vnstat 保留策略裁掉的 —— 真的少算,失败。
+        #
+        # 判据用 vnstat 自报的接口创建日,不是"有几天数据"。
         if _d(buckets[0]) > start:
-            return None
+            if not (created and datetime.date(created["year"], created["month"],
+                                              created["day"]) >= start):
+                return None
         used = sum((b.get("rx", 0) + b.get("tx", 0)) for b in buckets if _d(b) >= start) / 1e9
     return {"used_gb": round(used, 1), "quota_gb": round(float(quota), 1),
             "remaining_gb": round(float(quota) - used, 1)}
