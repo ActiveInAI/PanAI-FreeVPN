@@ -38,7 +38,9 @@ import base64
 
 D = os.environ.get("ARCHI_SUB_DIR", "/opt/archi-sub")
 PORT = int(os.environ.get("ARCHI_SUB_PORT", "2097"))
-TITLE = os.environ.get("ARCHI_SUB_TITLE", "PanAI-FreeVPN")
+# 对外品牌 = Arch-GPT(内核 PanAI-FreeVPN 是不可见处的名字)。
+# 2026-09-17 与 nginx 订阅口的 profile-title 统一。
+TITLE = os.environ.get("ARCHI_SUB_TITLE", "Arch-GPT")
 ROUTES_DIR = os.path.join(D, "routes")
 
 # Profile-Title 头只能 latin-1,中文/非 ASCII 必须 base64 形式,否则连接会被重置
