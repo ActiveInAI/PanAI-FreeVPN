@@ -773,6 +773,34 @@ class QuotaPolicyTests(unittest.TestCase):
                          sorted(["架构专用", "全栈专用"]))
 
 
+class ClientUaTests(unittest.TestCase):
+    """客户端 UA 识别。认不出来的会落进"未知客户端",而"未知"是排查时
+    最没用的那一格 —— 分不清是设备没上报,还是我们没认出来。"""
+
+    def test_streisand_is_recognised_as_ios(self):
+        """2026-09-17 起 iOS 首选客户端由 V2RayTun 改为 Streisand。"""
+        for ua in ("Streisand/1.4.2", "Streisand", "streisand/2.0"):
+            with self.subTest(ua=ua):
+                got = panai_conn.parse_ua(ua)
+                self.assertEqual(got["app"], "Streisand")
+                self.assertEqual(got["os"], "iOS")
+                self.assertEqual(got["kind"], "client")
+
+    def test_streisand_version_is_captured_when_present(self):
+        self.assertEqual(panai_conn.parse_ua("Streisand/1.4.2")["version"], "1.4.2")
+        self.assertIsNone(panai_conn.parse_ua("Streisand")["version"])
+
+    def test_existing_clients_still_parse(self):
+        """新加一条正则不能把既有的识别挤掉 —— 顺序敏感的匹配最容易这样坏。"""
+        for ua, app, os_ in (("v2raytun/ios", "V2RayTun", "iOS"),
+                             ("v2rayNG/2.2.6", "v2rayNG", "Android"),
+                             ("v2rayN/7.24.4", "v2rayN", "Windows"),
+                             ("Shadowrocket/2.2.35", "Shadowrocket", "iOS")):
+            with self.subTest(ua=ua):
+                got = panai_conn.parse_ua(ua)
+                self.assertEqual((got["app"], got["os"]), (app, os_))
+
+
 class VnstatAccountingTests(unittest.TestCase):
     """vnstat 计量:配额单位与计费周期。
 

@@ -494,6 +494,12 @@ _CLIENTS = [
     (r"HiddifyNext/?([\d.]+)?", "Hiddify", None),
     (r"[Hh]iddify/?([\d.]+)?", "Hiddify", None),
     (r"Shadowrocket/?([\d.]+)?", "Shadowrocket", "iOS"),
+    # 2026-09-17 起 iOS 首选客户端由 V2RayTun 改为 Streisand(Xray 内核)。
+    # 不认它的话,新装的 iOS 设备会落进"未知客户端",而"未知"正是排查时
+    # 最没用的那一格 —— 分不清是没上报、还是我们没认出来。
+    # UA 的确切形态尚未在真实请求里见过,故写得宽松:带不带版本号都收。
+    # 第一台设备接入后按 sub-audit 里的原始 UA 复核一次。
+    (r"[Ss]treisand/?([\d.]+)?", "Streisand", "iOS"),
     (r"(SFA|SFI|SFM|SFT|SFW)/?([\d.]+)?", "sing-box", None),
     (r"sing-box/?([\d.]+)?", "sing-box", None),
     (r"ClashMetaForAndroid/?([\d.]+)?", "Clash.Meta", "Android"),

@@ -428,6 +428,12 @@ LIVE_SECTIONS = {
     # 而生成器里那段新代码根本没机会跑。一份说着旧规矩的处置表,
     # 比没有表更危险:它会让人按已经不存在的规则去判断要不要叫醒谁。
     "s-enforce",      # 违规处置分级
+    # 客户端表同样不是叙述,是策略的直接投影:哪个客户端是首选、要求什么
+    # 内核版本下限。2026-09-17 把 iOS 首选从 v2rayTun 改成 Streisand,
+    # 改了生成器、跑了生成器、看到"✓ 已生成" —— 而文档里那一行纹丝未动,
+    # 因为这一节当时还在"原样保留"里。与 s-enforce 当年一模一样的坑。
+    # 一份指着旧客户端的安装表,会让人照它去装一个已经不用的 App。
+    "s-clients",      # 各平台客户端与下载入口
 }
 _SEC = re.compile(r'<section id="([^"]+)">.*?</section>', re.S)
 _NAV = re.compile(r'<nav class="toc">.*?</nav>', re.S)
@@ -762,10 +768,15 @@ NZL-AKL-A1 {addr("10848")}/{addr("10849")};
 <tr><td>Windows / macOS / Android</td><td>v2rayTun</td>
 <td>{link("https://v2raytun.com/")}</td>
 <td>备选。官网按平台跳转,扫码导入</td></tr>
-<tr><td>iOS</td><td>v2rayTun</td>
-<td>{link("https://v2raytun.com/")} → App Store</td>
-<td>经官网进 App Store 安装,<strong>需非中国区 Apple ID</strong>
-(中国区 App Store 已下架此类应用)</td></tr>
+<tr><td>iOS / iPadOS</td><td>Streisand</td>
+<td>{link("https://apps.apple.com/us/app/streisand/id6450534064")}<br>
+官网 {link("https://streisandapp.com/")}</td>
+<td><strong>首选</strong>(2026-09-17 起取代 v2rayTun)。Xray 内核,
+支持 VLESS(Reality)。<strong>需非中国区 Apple ID</strong>
+(中国区 App Store 已下架此类应用)。
+<strong>首次部署必须先在一台设备上验通</strong> —— 见下方说明,
+内置 Xray 核心低于 {kern} 时握不上后量子加密,
+症状是"连不上、也查不出原因"</td></tr>
 <tr><td>华为鸿蒙</td><td>v2rayNG</td>
 <td>{link("https://github.com/2dust/v2rayNG/releases")}</td>
 <td>建议<strong>依次尝试</strong>安装 {addr("arm64-v8a.apk")} →
