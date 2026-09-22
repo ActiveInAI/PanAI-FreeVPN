@@ -815,9 +815,30 @@ def _send_feishu_dm(e, open_id):
             {"receive_id": open_id, "msg_type": "text",
              "content": json.dumps({"text": _msg_text(e)}, ensure_ascii=False)},
             headers={"Authorization": "Bearer " + tok})
-        return r.get("code") == 0
+        ok = r.get("code") == 0
+        cid = (r.get("data") or {}).get("chat_id") if ok else None
+        if cid:
+            _remember_p2p(open_id, cid)
+        return ok
     except Exception:
         return False
+
+
+P2P_CACHE = "feishu-p2p.json"
+
+
+def _remember_p2p(open_id, chat_id):
+    """记住 open_id ↔ 私聊会话 chat_id。
+
+    飞书私聊也有 oc_ 开头的 chat_id。配置里把管理员的私聊当"主群"填进
+    feishu.chat_id 时,路由与 dm 会把同一条告警往同一个会话发两遍 ——
+    2026-09-22 16:11:06 实测两条一字不差,一条带 @ 一条不带。
+    open_id→私聊 chat_id 没有查询接口,只能从发送回执 data.chat_id 里学。
+    """
+    cache = _load(P2P_CACHE, {})
+    if cache.get(open_id) != chat_id:
+        cache[open_id] = chat_id
+        _save(P2P_CACHE, cache)
 
 
 def _push_event(e):
@@ -850,7 +871,11 @@ def _push_event(e):
         if _send_feishu(e, cid, []):
             channels.append("feishu-group")
             sent_chats.add(cid)
+    p2p = _load(P2P_CACHE, {})
     for who in (e.get("dm") or []):          # 关键告警同时私发本人,避免被群消息淹没
+        if p2p.get(who) in sent_chats:
+            channels.append("feishu-dm-dedup")   # 路由已经发进了这个人的私聊,不再发第二遍
+            continue
         if _send_feishu_dm(e, who):
             channels.append("feishu-dm")
     return channels
@@ -862,6 +887,24 @@ def recent(n=20):
 
 
 # ---------- 自检:发一条测试告警(端点用) ----------
+def _sample_device_line():
+    """用最近一次取订阅的账号渲染一遍真实的"设备:"行。
+
+    自检顺带证明 _device_context 在**线上进程**里的实际输出,不用等下一条
+    真告警才知道文案改没改对(2026-09-22 去掉"不上报系统版本"括号时的需要)。
+    """
+    try:
+        ev = (_load("sub-audit.json", {}).get("events") or [])
+        if not ev:
+            return ""
+        u = ev[-1].get("uuid") or ""
+        roster = json.loads(Path(CFG.get("roster")).read_text(encoding="utf-8"))
+        name = (roster.get(u) or {}).get("name") or u[:8]
+        return f"账号「{name}」→ {_device_context(u, roster)}"
+    except Exception:
+        return ""
+
+
 def test_alert():
     """投递自检。**只私发管理员,不进任何群。**
 
@@ -871,7 +914,9 @@ def test_alert():
     群路由只在**真事件**发生时才用。
     """
     a = _acfg()
-    e = _ev("new_ip", "", "自检", "🔔 Arch-GPT-VPN 告警投递自检(仅私发,未进任何群)",
+    sample = _sample_device_line()
+    e = _ev("new_ip", "", "自检", "🔔 Arch-GPT-VPN 告警投递自检(仅私发,未进任何群)"
+            + (f"\n　设备行样例:{sample}" if sample else ""),
             [], "selftest")
     e["label"] = "🔔 自检"
     e["severity"] = "high"
