@@ -36,6 +36,9 @@ OUTBOUND_TO_NODE = {}
 APP_DIR = Path(__file__).resolve().parent
 DOWNLOAD_DIR = Path.home() / "下载"
 REGISTRY_PATH = APP_DIR / "nodes.json"
+# 手动钉住的持久化记录。故障转移守护(root,每分钟)读同一个文件 ——
+# 改这里要同步改 /usr/local/lib/panai-freevpn/quota-failover.py 的 PIN_PATH。
+PIN_PATH = APP_DIR / "pinned-node.json"
 IDENTITY_CACHE = APP_DIR / "identity-cache.json"
 REGISTER_SCRIPT = str(APP_DIR / "register-node.py")
 DEFAULT_TEMPLATE_PATHS = [
@@ -981,7 +984,29 @@ class ArchITokenVPNTray:
         arg = "-r" if code == "AUTO" else code
         out, rc = self.run_cmd(
             f"/usr/local/bin/xray api bo -s=127.0.0.1:10855 -b=auto {arg}", timeout=10)
+        if rc == 0:
+            self.persist_pin(None if code == "AUTO" else code)
         return rc == 0, out
+
+    def persist_pin(self, code):
+        """把手动选择落盘,供故障转移守护读取。
+
+        `xray api bo` 设的是**运行时**状态:xray-client 一重启就没了,出口
+        悄悄回到自动选路 —— 用户会看成"钉了又自己跑掉"。而每分钟跑一次的
+        quota-failover 守护是 root、本来就在管这个 override,让它按这份记录
+        补回去,比另起一个服务干净。
+
+        选"自动选路"(code=None)时删除记录,守护恢复全自动。
+        """
+        try:
+            if code:
+                PIN_PATH.write_text(json.dumps({"node": code}), encoding="utf-8")
+            elif PIN_PATH.exists():
+                PIN_PATH.unlink()
+        except Exception as exc:
+            # 不吞:钉住没落盘的话,下次重启它就没了,而界面看不出区别。
+            print(f"[tray] 手动钉住未能落盘({type(exc).__name__}: {exc})——"
+                  f"重启 xray-client 后会回到自动选路", file=sys.stderr, flush=True)
 
     def confirm_restart_switch(self, code, label, err):
         """热切换不可用时才问。回落路径要重启 Xray,已有连接会全断 ——
