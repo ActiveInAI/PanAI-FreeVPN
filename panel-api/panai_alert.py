@@ -485,9 +485,11 @@ def _device_context(uuid, roster, online=None):
             av = last.get("app_version")
             osn = last.get("os") or "系统未知"
             ov = last.get("os_version")
+            # 系统版本只有浏览器类 UA 才带;V2RayTun/v2rayN 等客户端 UA 形如
+            # "v2raytun/windows",天然没有版本号,缺失属正常,不在告警里注释。
             bits.append(
                 f"最近取订阅 {app}{'/' + av if av else ''}"
-                f" · {osn}{' ' + ov if ov else '(该客户端不上报系统版本)'}({when})")
+                f" · {osn}{' ' + ov if ov else ''}({when})")
             apps = sorted({e.get("app") for e in mine if e.get("app")})
             oss = sorted({e.get("os") for e in mine if e.get("os")})
             if len(apps) > 1 or len(oss) > 1:
