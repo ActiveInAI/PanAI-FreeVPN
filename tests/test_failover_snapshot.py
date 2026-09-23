@@ -1,4 +1,5 @@
 import importlib.util
+import json
 import pathlib
 import time
 import unittest
@@ -66,6 +67,41 @@ class DailySnapshotTests(unittest.TestCase):
         with patch.object(F, "feishu") as fs, patch.object(F, "log"), patch.object(F, "DRY_RUN", True):
             sent = F.maybe_daily_snapshot({}, state, {"app_id": "x"}, LINES, "USA-IAD-A1", now=_t(9))
         self.assertFalse(sent); fs.assert_not_called(); self.assertEqual(state, {})
+
+
+class HostLabelTests(unittest.TestCase):
+    def _send(self, conf):
+        seen = {}
+
+        class Resp:
+            def read(self): return b"{}"
+
+        def fake_urlopen(req, timeout=0):
+            body = json.loads(req.data.decode())
+            if "receive_id" in body:
+                seen["text"] = json.loads(body["content"])["text"]
+                return Resp()
+            class Tok:
+                def read(self): return b'{"tenant_access_token": "t"}'
+            return Tok()
+        with patch.object(F.urllib.request, "urlopen", side_effect=fake_urlopen):
+            F.feishu(conf, "🔵 出口回归 USA-LAX-A1")
+        return seen.get("text")
+
+    def test_label_prefixes_message(self):
+        conf = {"app_id": "a", "app_secret": "s", "chat_id": "oc_x", "host_label": "[笔记本]"}
+        self.assertEqual(self._send(conf), "[笔记本] 🔵 出口回归 USA-LAX-A1")
+
+    def test_no_label_keeps_message(self):
+        conf = {"app_id": "a", "app_secret": "s", "chat_id": "oc_x"}
+        self.assertEqual(self._send(conf), "🔵 出口回归 USA-LAX-A1")
+
+    def test_switch_script_is_env_configurable(self):
+        self.assertEqual(F.SWITCH_SCRIPT, "/home/insome/.local/share/panai-freevpn/switch-node.py")
+        with patch.dict(F.os.environ, {"FAILOVER_SWITCH_SCRIPT": "/tmp/x.py"}):
+            SPEC.loader.exec_module(F)
+            self.assertEqual(F.SWITCH_SCRIPT, "/tmp/x.py")
+        SPEC.loader.exec_module(F)
 
 
 if __name__ == "__main__":

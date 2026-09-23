@@ -33,7 +33,9 @@ import urllib.request
 
 CONFIG_PATH = os.environ.get("FAILOVER_CONFIG", "/etc/panai-freevpn/failover.json")
 STATE_PATH = os.environ.get("FAILOVER_STATE", "/var/lib/panai-freevpn/failover-state.json")
-SWITCH_SCRIPT = "/home/insome/.local/share/panai-freevpn/switch-node.py"
+# 多机部署(2026-09-23 起笔记本 WSL 也跑一份)时用户名不同,路径由单元的 Environment 指定
+SWITCH_SCRIPT = os.environ.get("FAILOVER_SWITCH_SCRIPT",
+                               "/home/insome/.local/share/panai-freevpn/switch-node.py")
 XRAY_CONFIG = os.environ.get("XRAY_CONFIG_PATH", "/etc/xray-client/config.json")
 DRY_RUN = os.environ.get("FAILOVER_DRY_RUN") == "1"
 BROWSER_UA = ("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
@@ -386,9 +388,16 @@ def _switch_via_script(code: str) -> bool:
 
 # —— 通知 ——
 def feishu(conf: dict, text: str) -> None:
-    """走飞书机器人应用的 IM 接口,与 A2 的 panai-monitor 同一个群、同一套凭据。"""
+    """走飞书机器人应用的 IM 接口,与 A2 的 panai-monitor 同一个群、同一套凭据。
+
+    conf.host_label(如"[笔记本]")会加在正文最前面:spark02 与笔记本各跑一份守护、
+    同一个机器人发消息,不标来源就分不清是哪台在切换。
+    """
     if not conf or not conf.get("app_id"):
         return
+    label = (conf.get("host_label") or "").strip()
+    if label:
+        text = f"{label} {text}"
     base = conf.get("base", "https://open.feishu.cn")
     try:
         token_req = urllib.request.Request(
