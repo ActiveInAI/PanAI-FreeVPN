@@ -365,7 +365,8 @@ def network_violations(online, geo, roster):
                 # 一个会把运维自己的排障流量算到用户头上的判据,不该有封号权。
                 #
                 # 真正的防护在内核:四台的 nft node4 集合按治理决令丢弃
-                # 节点间 443 互访(实测两个方向都不通),经自有节点串联这条路
+                # 节点间 443 互访(实测两个方向都不通;2026-09-23 起 LAX 因托管
+                # arch-gpt.com 改由 nginx stream 层按 SNI 执行同一策略),经自有节点串联这条路
                 # 本来就走不通。检测保留,是为了在那道防护失效时能被看见。
                 out.append({"uuid": uuid, "name": name, "ip": ip, "geo": g,
                             "level": "violation", "chain": True, "strikes": strikes[k],
@@ -548,7 +549,7 @@ def network_events(violations, roster=None, online=None):
             e = _ev("network_violation", v["uuid"], v["name"],
                     base + "　处置:仅提示,不封号 —— 该信号会被我方自身流量触发"
                            "(2026-08-25 曾误封一次);真正的阻断在节点内核的"
-                           "node4 集合,节点间 443 互访已被丢弃。\n"
+                           "node4 集合(LAX 为 nginx stream 层按 SNI 拦),节点间 443 互访已被丢弃。\n"
                            "　请人工核实:是账号方转发,还是我方运维流量经节点自代理。",
                     [v["ip"]], f"chain:{v['ip']}")
             e["at"] = at

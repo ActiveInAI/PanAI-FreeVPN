@@ -238,8 +238,21 @@ def _save_blocklist(b):
 def firewall_pass(node, ips4, ips6, thr4=(), thr6=(), node4=(), node6=(),
                   slow4=(), slow6=()):
     parts = [_SETUP]
+    if node.get("web_host"):
+        # 网站宿主节点(2026-09-23 起 LAX 托管 arch-gpt.com):官网与 REALITY 同在 443,
+        # 兄弟节点出口的 VPN 用户访问官网时来源就是兄弟 IP,内核一刀丢 443 会把官网
+        # 一起丢掉。这类节点改由 nginx stream 层按"来源:SNI"拦 —— 兄弟/自身来源只有
+        # SNI 为 arch-gpt.com 才放到网站,其余(含 REALITY 伪装)进黑洞;防环意图不变,
+        # 只是执行点从 nft 移到 stream。_SETUP 在表/链缺失时仍会建出这两条规则
+        # (节点重启后 panel-api 启动即重建),所以放在 _SETUP 之后、同一趟脚本里删掉,
+        # 中间态是"官网对兄弟不通"而非"REALITY 对兄弟放开"。
+        parts.append(
+            f"nft -a list chain {NFT} node_in 2>/dev/null"
+            " | awk '/saddr @node[46]/{for(i=1;i<=NF;i++) if($i==\"handle\") print $(i+1)}'"
+            f" | while read H; do nft delete rule {NFT} node_in handle $H 2>/dev/null; done")
     # 自有节点不应作为另一节点的上游。先在入口丢弃，避免同一账号
     # 在节点之间串联、流量重复计量后才由告警层封掉整个账号。
+    # (web_host 节点例外:见上,由 stream 层执行同一策略。)
     parts.append(f"nft flush set {NFT} node4 2>/dev/null")
     parts.append(f"nft flush set {NFT} node6 2>/dev/null")
     if node4:

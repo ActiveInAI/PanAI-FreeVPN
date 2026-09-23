@@ -295,6 +295,11 @@ python3 scripts/deploy-panel.py --apply
 
 注意 `tcp/443` 兜底从 A2 出发**必然失败** —— A1 的 `panai_gate` 防火墙
 `@node4` 集合按治理决令禁止节点间 443 互访（防反向通道，勿改）。
+**LAX 例外（2026-09-23）**：LAX 托管 arch-gpt.com 官网与 REALITY 同在 443，兄弟节点出口的
+用户访问官网时来源就是兄弟 IP。LAX 的 `node_in` 不再丢兄弟 443（面板 `web_host: true` 节点由
+`firewall_pass` 删除该规则），改由 `/etc/nginx/stream.d/archgpt-sni.conf` 按"来源:SNI"执行同一策略：
+兄弟/自身来源只有 SNI 为 arch-gpt.com/www 才进网站，其余（含 REALITY 伪装）进黑洞 upstream。
+其余三台不变。
 所以 `/healthz` 是唯一有效探针，nginx 配置里这个 location 千万别删，删了必误判死。
 
 `/healthz` 由 **nginx** 提供，不是面板后端。因此

@@ -323,6 +323,26 @@ class AdminAndAlertTests(unittest.TestCase):
         rules = cmds[0]
         self.assertIn("tcp dport 443 ip saddr @node4 drop", rules)
         self.assertIn("nft add element inet panai_gate node4 { 192.0.2.10, 192.0.2.11 }", rules)
+        self.assertNotIn("nft delete rule inet panai_gate node_in handle", rules)
+
+    def test_web_host_node_removes_node_in_drop_after_setup(self):
+        """网站宿主节点(LAX 托管 arch-gpt.com):内核不再丢兄弟 443,由 stream 层按 SNI 拦。
+        删除段必须在 _SETUP 之后(_SETUP 会在链缺失时重建规则),且只针对 web_host 节点。"""
+        cmds = []
+        old = panai_admin.CFG
+        self.addCleanup(setattr, panai_admin, "CFG", old)
+        panai_admin.CFG = {"roster": str(Path(self.tmp.name) / "roster.json")}
+        with mock.patch.object(panai_admin, "_run",
+                               side_effect=lambda n, c, timeout=15: cmds.append(c) or (0, "")):
+            panai_admin.firewall_pass({"local": True, "web_host": True}, [], [],
+                                      node4=["192.0.2.10"])
+        script = cmds[0]
+        self.assertIn("nft delete rule inet panai_gate node_in handle", script)
+        self.assertIn("saddr @node[46]", script)
+        self.assertLess(script.index("tcp dport 443 ip saddr @node4 drop"),
+                        script.index("nft delete rule inet panai_gate node_in handle"))
+        # 集合成员照常刷新:其它节点仍靠 node4 判断来源
+        self.assertIn("nft add element inet panai_gate node4 { 192.0.2.10 }", script)
 
     def test_overlay_merge_keeps_siblings_in_nested_alert_config(self):
         """覆盖层按嵌套合并,不能整体替换。
