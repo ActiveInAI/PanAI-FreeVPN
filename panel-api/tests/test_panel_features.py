@@ -487,10 +487,13 @@ class ClientRoutingTests(unittest.TestCase):
         exec(compile(textwrap.dedent(src[i:j]), "m", "exec"), ns)
 
         class F:
-            def __init__(self): self.called = []
+            def __init__(self): self.called = []; self.pinned = []
             def run_cmd(self, cmd, timeout=None):
                 self.called.append(cmd)
                 return "", 0
+            def persist_pin(self, code):
+                # d4ca7ec 起 hot_switch 成功后把选择落盘(AUTO 记 None);这里只记录不写文件
+                self.pinned.append(code)
         F.hot_switch = ns["hot_switch"]
         return F()
 
@@ -519,6 +522,7 @@ class ClientRoutingTests(unittest.TestCase):
         ok, _ = f.hot_switch("USA-LAX-A1")
         self.assertTrue(ok)
         self.assertTrue(any("api bo" in c and "USA-LAX-A1" in c for c in f.called))
+        self.assertEqual(f.pinned, ["USA-LAX-A1"])   # 成功后落盘,守护重启后据此补回
 
     def test_hot_switch_auto_also_refuses_when_bypassed(self):
         """撤销钉住同样改不动出口,不能报成功。"""
@@ -535,6 +539,7 @@ class ClientRoutingTests(unittest.TestCase):
         ok, _ = f.hot_switch("AUTO")
         self.assertTrue(ok)
         self.assertTrue(any(" -r" in c for c in f.called))
+        self.assertEqual(f.pinned, [None])          # 选自动选路 = 删除钉住记录
 
 
 class StaticSafetyTests(unittest.TestCase):
