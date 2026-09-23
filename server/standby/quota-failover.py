@@ -19,6 +19,7 @@ Python-urllib 的默认 UA 返回 403(error 1010)。无凭据的节点用量记�
 """
 from __future__ import annotations
 
+import calendar
 import json
 import os
 import pathlib
@@ -94,17 +95,46 @@ def kiwivm_usage(node: dict):
     }
 
 
+def _today():
+    return time.localtime()
+
+
+def cycle_start(cycle_day: int, today=None):
+    """当前计费期的起始日 (year, month, day)。
+
+    每台机器的购买日不同(AKL 每月 3 日、IAD 每月 16 日结算),按自然月读
+    vnstat 会让前半个月的读数偏低,极端情况下漏过 95% 让位。结算日大于当月
+    天数时(如 31 日遇 2 月)取该月最后一天,与厂商的处理一致。
+    """
+    t = today or _today()
+    y, m = t.tm_year, t.tm_mon
+    if t.tm_mday < cycle_day:
+        m -= 1
+        if m == 0:
+            y, m = y - 1, 12
+    return (y, m, min(int(cycle_day), calendar.monthrange(y, m)[1]))
+
+
+def _ymd(entry):
+    d = entry.get("date") or {}
+    return (d.get("year", 0), d.get("month", 0), d.get("day", 1))
+
+
 def vnstat_usage(node: dict):
     """节点自计量:经 SSH 读 vnstat 当期用量,叠加基线补偿。
 
+    配了 cycle_day 时读**日**数据,只累加本计费期(自 cycle_start 起)的天;
+    没配则退回自然月读数(旧口径,与 vnstat -m 一致)。
     vnstat 是在计费周期中途才装上的,之前的用量它不知道,故用 baseline_gb 补偿:
         实际用量 = baseline_gb + vnstat 本期计数
-    baseline_period 标明该基线属于哪个计费期,跨期后自动作废(vnstat 自己会归零)。
+    baseline_period 标明该基线属于哪个计费期(cycle_day 模式下形如 2026-09-16,
+    否则 2026-09),跨期后自动作废。
     口径:rx+tx 合计,与 Kuroit 控制台 TOTAL 一致;单位按十进制 GB(1e9)对齐控制台。
     """
     conf = node.get("vnstat") or {}
     host, iface = conf.get("host"), conf.get("iface", "ens3")
     plan_gb = conf.get("quota_gb")
+    cycle_day = conf.get("cycle_day")
     if not (host and plan_gb):
         return None
     # 守护以 root 运行,不依赖 ssh-agent,直接指定密钥文件(root 可读)
@@ -113,7 +143,7 @@ def vnstat_usage(node: dict):
     key = conf.get("ssh_key")
     if key:
         cmd += ["-i", key]
-    cmd += [f"root@{host}", f"vnstat -i {iface} --json m"]
+    cmd += [f"root@{host}", f"vnstat -i {iface} --json {'d' if cycle_day else 'm'}"]
     try:
         out = subprocess.run(cmd, capture_output=True, text=True, timeout=40)
         data = json.loads(out.stdout)
@@ -121,10 +151,22 @@ def vnstat_usage(node: dict):
         log(f"  vnstat 读取失败({type(exc).__name__});本轮按未知处理")
         return None
     try:
-        months = data["interfaces"][0]["traffic"]["month"]
-        cur = months[-1]
-        period = f"{cur['date']['year']}-{cur['date']['month']:02d}"
-        counted = (cur.get("rx", 0) + cur.get("tx", 0)) / 1e9
+        traffic = data["interfaces"][0]["traffic"]
+        if cycle_day:
+            start = cycle_start(int(cycle_day))
+            days = sorted(traffic["day"], key=_ymd)
+            period = "%d-%02d-%02d" % start
+            counted = sum(d.get("rx", 0) + d.get("tx", 0)
+                          for d in days if _ymd(d) >= start) / 1e9
+            if days and _ymd(days[0]) > start:
+                # vnstat 日数据比计费期起点晚(装得晚或保留天数不够):
+                # 这段缺口只能靠 baseline_gb 补,读的人得知道数字偏低。
+                log(f"  {host} vnstat 日数据自 {'%d-%02d-%02d' % _ymd(days[0])} 起,"
+                    f"计费期 {period} 之前的用量未计")
+        else:
+            cur = traffic["month"][-1]
+            period = f"{cur['date']['year']}-{cur['date']['month']:02d}"
+            counted = (cur.get("rx", 0) + cur.get("tx", 0)) / 1e9
     except Exception:
         log("  vnstat 返回结构异常,本轮按未知处理")
         return None
