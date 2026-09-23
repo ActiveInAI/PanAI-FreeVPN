@@ -422,6 +422,34 @@ def describe(code: str, quota, reachable: bool) -> str:
     return f"{code}:{used} · 出口{'通' if reachable else '不通'}"
 
 
+def maybe_daily_snapshot(cfg, state, notify, lines, active, pinned_code=None, now=None):
+    """每天推一次四台状态快照到飞书(默认 09:00 后的第一轮),不依赖切换事件。
+
+    守护只在切换时才说话,平时看不到额度走势(用户 2026-09-23 提出)。
+    快照让人每天扫一眼就知道各台额度和当前出口。发送记录存在 state 的
+    last_snapshot_date:重启或漏跑不会重复发,也不补发昨天的。
+    配置 daily_snapshot: false 关闭;{"hour": N} 改时刻;缺省 09:00 开启。
+    """
+    conf = cfg.get("daily_snapshot", {})
+    if conf is False or (isinstance(conf, dict) and conf.get("enabled") is False):
+        return False
+    hour = int(conf.get("hour", 9)) if isinstance(conf, dict) else 9
+    t = now or time.localtime()
+    today = time.strftime("%Y-%m-%d", t)
+    if t.tm_hour < hour or state.get("last_snapshot_date") == today:
+        return False
+    if DRY_RUN:
+        log(f"[dry-run] 本应推送每日快照({today})")
+        return False
+    tail = f"当前出口 {active}"
+    if pinned_code and pinned_code == active:
+        tail += "（托盘钉住,守护尊重）"
+    feishu(notify, f"🔵 每日巡检快照 {today}\n" + "\n".join(lines) + "\n" + tail)
+    state["last_snapshot_date"] = today
+    log(f"已推送每日快照({today})")
+    return True
+
+
 def main() -> int:
     cfg = load_json(CONFIG_PATH)
     if not cfg:
@@ -461,6 +489,8 @@ def main() -> int:
         reachable[code] = egress_ok(code, node)
         lines.append(describe(code, quotas[code], reachable[code]))
     log(" | ".join(lines))
+    # 每日快照:所有后续分支都会 save_state,这里只改 state 不单独落盘
+    maybe_daily_snapshot(cfg, state, notify, lines, active, read_pin())
 
     # 持久化的手动钉住:托盘把用户的选择写在 PIN_PATH。
     # 必须先完成体检，再补回运行时 override；不可用的 pin 立即释放，
