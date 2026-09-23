@@ -90,6 +90,7 @@ def kiwivm_usage(node: dict):
         "pct": used / plan * 100,
         "used_gib": used / GIB,
         "plan_gib": plan / GIB,
+        "unit": "GiB",                              # KiwiVM 按 1024 进制,套餐 2000 即 2000 GiB
         "suspended": bool(data.get("suspended")),
         "next_reset": data.get("data_next_reset"),
     }
@@ -176,6 +177,7 @@ def vnstat_usage(node: dict):
         "pct": counted / plan_gb * 100,
         "used_gib": counted,                        # 此路径下单位为十进制 GB
         "plan_gib": plan_gb,
+        "unit": "GB",
         "suspended": False,                         # Kuroit 超额是限速而非停机,无此状态
         "next_reset": None,
     }
@@ -306,21 +308,33 @@ def clear_pin(reason: str):
         return False
 
 
-def validate_pin(code, chain, reachable):
-    """只接受当前链条中且已通过出口探测的手动偏好。
+def validate_pin(code, chain, reachable, fails=None, max_fail=1):
+    """校验手动钉住。返回 (pinned, restore_ok)。
+
+    pinned     仍有效的钉住节点码;已释放或不存在则 None。
+    restore_ok 本轮可否把它补回运行时 override;探测失败但未达阈值时 False。
 
     关键顺序：先探测，再补回运行时 override。否则一台已经失效的持久化
     节点会被先切回、再被判定为故障；下一轮又会被补回，形成每分钟抖动。
+
+    释放阈值与链条切换一致(probe_failures_before_switch,默认 3 次连续失败)。
+    2026-09-23 12:08 实测:ipify 一次抖动就把用户钉的 IAD 清掉并回切 LAX-A1,
+    而同样的抖动在自动链条里要连续三次才会动手 —— 单次失败只保留钉住、
+    不补回,把判断交给既有的连续失败计数。
     """
     if not code:
-        return None
+        return None, False
     if code not in chain:
         clear_pin(f"{code} 已不在当前节点链条")
-        return None
+        return None, False
     if not reachable.get(code, False):
-        clear_pin(f"{code} 出口探测失败")
-        return None
-    return code
+        n = (fails or {}).get(code, 0) + 1          # 本轮这次也算
+        if n >= max_fail:
+            clear_pin(f"{code} 出口连续 {n} 次探测失败")
+            return None, False
+        log(f"手动钉住 {code} 本轮探测失败({n}/{max_fail}),保留钉住,暂不补回运行时状态")
+        return code, False
+    return code, True
 
 
 def current_node(chain=()):
@@ -397,7 +411,10 @@ def describe(code: str, quota, reachable: bool) -> str:
     if quota is None:
         used = "额度未知(无厂商凭据)"
     else:
-        used = f"{quota['used_gib']:.0f}/{quota['plan_gib']:.0f} GB · {quota['pct']:.1f}%"
+        # 两条取数路径各自对齐厂商口径:KiwiVM 是 GiB,vnstat/Kuroit 是十进制 GB。
+        # 百分比因此都可比,但标签得如实(2026-09-23 前统一写 GB,读的人会以为算法不同)。
+        used = (f"{quota['used_gib']:.0f}/{quota['plan_gib']:.0f} {quota.get('unit', 'GB')}"
+                f" · {quota['pct']:.1f}%")
         if quota["suspended"]:
             used += " · 厂商已暂停"
     return f"{code}:{used} · 出口{'通' if reachable else '不通'}"
@@ -447,13 +464,16 @@ def main() -> int:
     # 必须先完成体检，再补回运行时 override；不可用的 pin 立即释放，
     # 不能把它重新切回来后才发现故障。
     raw_pin = read_pin()
-    pinned = validate_pin(raw_pin, chain, reachable)
+    pinned, restore_ok = validate_pin(raw_pin, chain, reachable, fails, max_fail)
     if pinned:
         manual_override = True
         if override != pinned:
-            log(f"手动钉住 {pinned} 在运行时已丢失(override={override!r}),补回")
-            if switch_to(pinned):
-                override = active = pinned
+            if restore_ok:
+                log(f"手动钉住 {pinned} 在运行时已丢失(override={override!r}),补回")
+                if switch_to(pinned):
+                    override = active = pinned
+            else:
+                log(f"手动钉住 {pinned} 在运行时已丢失,但本轮探测失败,不补回")
     elif raw_pin and override == raw_pin:
         # pin 已被 validate_pin 释放，但内核 override 仍指向失效节点；
         # 不把这个已失效的运行时状态误认成用户仍在主动选择。
@@ -464,6 +484,11 @@ def main() -> int:
         fails[active] = 0
     else:
         fails[active] = fails.get(active, 0) + 1
+    # 钉住的不是当前出口时(运行时状态丢失且它正探测失败),也要给它计数,
+    # 否则一台已经死掉的钉住节点永远到不了释放阈值,守护会一直"尊重人工选择"
+    # 而不回归主节点。
+    if pinned and pinned != active:
+        fails[pinned] = 0 if restore_ok else fails.get(pinned, 0) + 1
 
     q = quotas[active]
     reasons = []
