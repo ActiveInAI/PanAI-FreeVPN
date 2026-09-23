@@ -31,6 +31,11 @@ BALANCER_TAG = "auto"
 DNS_SERVERS = ["223.5.5.5", "119.29.29.29", "8.8.8.8", "1.1.1.1"]
 SOCKS_PORT = 10808
 HTTP_PORT = 10809
+# 必须直连的自家域名。arch-gpt.com 解析到 USA-LAX-A1(93.179.112.188),而四台节点
+# 之间互相丢弃 443(防环/防滥用):出口落在 IAD/AMS/AKL 的客户端走代理就打不开官网。
+# 节点 IP 规则本可兜底,但那依赖客户端先解析域名;按域名直连不依赖 DNS,也不受
+# 官网日后换 IP 或上 CDN 影响。(用户 2026-09-23 要求)
+DIRECT_DOMAINS = ["domain:arch-gpt.com"]
 
 
 def outbound_for(uid: str, node: dict) -> dict:
@@ -83,6 +88,8 @@ def xray_config_for(uid: str, name: str, ordered_nodes: list) -> str:
         {"type": "field", "ip": DNS_SERVERS, "outboundTag": "direct"},
         {"type": "field", "port": 53, "outboundTag": "direct"},
     ]
+    # 自家域名直连,放在节点 IP 规则之前:域名规则不需要先解析
+    route_rules.append({"type": "field", "domain": list(DIRECT_DOMAINS), "outboundTag": "direct"})
     if node_ips:
         # 节点端点不能再被已有代理转送到另一节点，否则会形成二次代理。
         route_rules.append({"type": "field", "ip": node_ips, "outboundTag": "direct"})
