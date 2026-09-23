@@ -709,7 +709,9 @@ def _alert_sub_violations(binding, audit):
             name = (roster.get(uid) or {}).get("name", uid[:8])
             events.append(_AL._ev(
                 "sub_leak", uid, name,
-                f"订阅疑似外泄:{'；'.join(texts)};来源 {v.get('ip')}",
+                # 正文必须带账号:其余告警都以「账号」开头,这条以前没有,收到的人
+                # 只看到一个境外 IP,得回面板翻审计才知道是谁(2026-09-23 实际发生)。
+                f"账号「{name}」订阅疑似外泄:{'；'.join(texts)};来源 {v.get('ip')}",
                 [v.get("ip")], f"{v.get('cc')}:{v.get('app')}"))
     audit["last_alert_scan"] = max(newest, since)
     if not events:
