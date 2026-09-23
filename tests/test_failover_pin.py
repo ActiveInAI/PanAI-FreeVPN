@@ -62,10 +62,11 @@ class PersistentPinTests(unittest.TestCase):
 
 
 class DescribeUnitTests(unittest.TestCase):
-    def test_kiwivm_reports_gib_and_vnstat_reports_gb(self):
-        kiwi = {"used_gib": 91.2, "plan_gib": 2000, "pct": 4.56, "suspended": False, "unit": "GiB"}
+    def test_labels_follow_vendor_consoles_both_gb(self):
+        """搬瓦工按 1024 进制、Kuroit 按十进制,但两家控制台都标 GB —— 标签与控制台一致。"""
+        kiwi = {"used_gib": 91.2, "plan_gib": 2000, "pct": 4.56, "suspended": False, "unit": "GB"}
         vn = {"used_gib": 113.4, "plan_gib": 5120, "pct": 2.21, "suspended": False, "unit": "GB"}
-        self.assertEqual(FAILOVER.describe("USA-LAX-A1", kiwi, True), "USA-LAX-A1:91/2000 GiB · 4.6% · 出口通")
+        self.assertEqual(FAILOVER.describe("USA-LAX-A1", kiwi, True), "USA-LAX-A1:91/2000 GB · 4.6% · 出口通")
         self.assertEqual(FAILOVER.describe("USA-IAD-A1", vn, False), "USA-IAD-A1:113/5120 GB · 2.2% · 出口不通")
 
     def test_legacy_quota_without_unit_defaults_to_gb(self):
@@ -83,8 +84,8 @@ class DescribeUnitTests(unittest.TestCase):
         with patch.object(FAILOVER.urllib.request, "urlopen", return_value=R()), \
              patch.object(FAILOVER.json, "load", return_value=payload):
             got = FAILOVER.kiwivm_usage({"veid": "1", "api_key": "k"})
-        self.assertEqual(got["unit"], "GiB")
-        self.assertAlmostEqual(got["plan_gib"], 2000)
+        self.assertEqual(got["unit"], "GB")
+        self.assertAlmostEqual(got["plan_gib"], 2000)     # 2000×1024³ 字节 → 与控制台"2000 GB"一致
 
 
 if __name__ == "__main__":

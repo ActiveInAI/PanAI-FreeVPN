@@ -90,7 +90,9 @@ def kiwivm_usage(node: dict):
         "pct": used / plan * 100,
         "used_gib": used / GIB,
         "plan_gib": plan / GIB,
-        "unit": "GiB",                              # KiwiVM 按 1024 进制,套餐 2000 即 2000 GiB
+        # 搬瓦工按 1024 进制(API 实测 plan=2000×1024³ 字节)但控制台标"GB";
+        # 标签跟厂商控制台一致,读的人对照后台不用换算。
+        "unit": "GB",
         "suspended": bool(data.get("suspended")),
         "next_reset": data.get("data_next_reset"),
     }
@@ -411,8 +413,8 @@ def describe(code: str, quota, reachable: bool) -> str:
     if quota is None:
         used = "额度未知(无厂商凭据)"
     else:
-        # 两条取数路径各自对齐厂商口径:KiwiVM 是 GiB,vnstat/Kuroit 是十进制 GB。
-        # 百分比因此都可比,但标签得如实(2026-09-23 前统一写 GB,读的人会以为算法不同)。
+        # 两条取数路径各自对齐厂商口径:KiwiVM 是 1024 进制,vnstat/Kuroit 是十进制;
+        # 两家控制台都标"GB",这里跟控制台一致(用户 2026-09-23 定),百分比都可比。
         used = (f"{quota['used_gib']:.0f}/{quota['plan_gib']:.0f} {quota.get('unit', 'GB')}"
                 f" · {quota['pct']:.1f}%")
         if quota["suspended"]:
