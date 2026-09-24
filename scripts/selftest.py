@@ -32,6 +32,7 @@
 """
 import argparse
 import base64
+import hashlib
 import json
 import pathlib
 import re
@@ -1037,6 +1038,55 @@ def main():
             chk("N", f"{code} 磁盘水位 <80%", int(d.get("diskpct") or 0) < 80,
                 f"{d.get('diskpct','?')}%")
 
+            # 值守脚本的装机版 vs 仓库版。这批文件直到 2026-09-24 都不在版本控制里,
+            # 后果是 A2 退订后没人去改它们:告警正文仍自称 A2、仍把人指向
+            # 已退订的 104.194.83.102。哪台是值守机会变,所以不写死 ——
+            # 文件在哪台就比哪台,不在就跳过。
+            standby = {"/opt/panai-monitor.py": "server/standby/panai-monitor.py",
+                       "/root/a1-standby/takeover.sh": "server/standby/takeover.sh",
+                       "/root/a1-standby/failback.sh": "server/standby/failback.sh"}
+            probe = "; ".join(f'echo "{rp}=$(sha256sum {rp} 2>/dev/null | cut -c1-64)"'
+                              for rp in standby)
+            sr = ssh(ip, key, probe, timeout=30)
+            sd = dict(l.split("=", 1) for l in (sr.stdout or "").strip().splitlines() if "=" in l)
+            for rp, local in standby.items():
+                remote_sum = (sd.get(rp) or "").strip()
+                if not remote_sum:
+                    continue                       # 这台没装这份,不是缺陷
+                lf = REPO / local
+                want = hashlib.sha256(lf.read_bytes()).hexdigest() if lf.exists() else ""
+                chk("N", f"{code} 值守 {pathlib.Path(rp).name} 与仓库一致",
+                    bool(want) and remote_sum == want,
+                    "仓库里没有对应份" if not want else
+                    ("" if remote_sum == want else "装机版与仓库不同,改动可能只在一边"))
+
+        # 装机版 vs 仓库版:这个项目已经被同一类缺陷咬过两次 ——
+        # TUN 断网(2026-09-07)是装在机器上的 vpn-mode.py 还写死三个节点 IP,
+        # 仓库版早就改成读 nodes.json 了;quota-failover.py(2026-09-24)装的那份
+        # 落后仓库两个提交,飞书消息缺 host_label,两台机器各跑一份守护时
+        # 分不清是谁切的。两次都不是代码写错,是**没人核对过装的和仓库的是不是同一份**。
+        # 只比对有仓库对应份的;仅差 AGPL 头这种非功能差异也算漂移 —— 一旦容忍
+        # "小差异不算",就没有判据能说清多大算大。
+        pairs = []
+        for d0 in (pathlib.Path.home() / ".local/share/panai-freevpn",
+                   pathlib.Path("/usr/local/lib/panai-freevpn")):
+            for f in sorted(d0.glob("*.py")):
+                cand = [REPO / sub / f.name for sub in ("src", "server/standby", "scripts")]
+                repo_f = next((c for c in cand if c.exists()), None)
+                if repo_f:
+                    pairs.append((f, repo_f))
+        drift = []
+        for inst, repo_f in pairs:
+            try:
+                same = inst.read_bytes() == repo_f.read_bytes()
+            except OSError as exc:          # 读不到不能当一致
+                drift.append(f"{inst.name}(读不到:{type(exc).__name__})")
+                continue
+            if not same:
+                drift.append(inst.name)
+        chk("N", f"本机装机版与仓库一致({len(pairs)} 份)", pairs and not drift,
+            "、".join(drift) if drift else ("一份都没找到" if not pairs else ""))
+
 
     if run("O") and not a.quick:
         print("\nO 备份可恢复性")
@@ -1100,14 +1150,18 @@ echo "UNIT $([ -f "$D/etc/systemd/system/panai-panel-api.service" ] && echo yes 
         # 这套测试曾经 9/10 失败长达数周,因为**没有任何东西会去跑它**。
         # 一个跑不起来的测试套件在验收里看起来像覆盖率,比没有更糟。
         # 接进自检之后,它要么是绿的,要么会当场把自己暴露出来。
-        r = subprocess.run(
-            [sys.executable, "-m", "pytest", "-q", "panel-api/tests"],
-            cwd=str(pathlib.Path(__file__).resolve().parent.parent),
-            capture_output=True, text=True, timeout=300)
-        line = [x for x in (r.stdout or "").strip().splitlines() if "passed" in x
-                or "failed" in x or "error" in x]
-        chk("P", "panel-api 单元测试", r.returncode == 0,
-            (line[-1] if line else (r.stdout or r.stderr or "")[-80:]).strip())
+        # 2026-09-24:上面这段道理只兑现了一半 —— 当初只把 panel-api/tests 接进来,
+        # tests/ 下那 12 个文件(故障转移、钉住、托盘节点、漂移…)照样没有任何东西
+        # 会去跑。两个目录一起跑,别再留第二个"看起来像覆盖率"的角落。
+        for label, path in (("panel-api", "panel-api/tests"), ("tests/", "tests")):
+            r = subprocess.run(
+                [sys.executable, "-m", "pytest", "-q", path],
+                cwd=str(pathlib.Path(__file__).resolve().parent.parent),
+                capture_output=True, text=True, timeout=300)
+            line = [x for x in (r.stdout or "").strip().splitlines() if "passed" in x
+                    or "failed" in x or "error" in x]
+            chk("P", f"{label} 单元测试", r.returncode == 0,
+                (line[-1] if line else (r.stdout or r.stderr or "")[-80:]).strip())
 
         # 变异测试:把生产代码逐处改坏,看测试是否变红。没红的就是假绿灯 ——
         # "244 passed" 本身不说明判据有效,2026-09-17 就查出多条全绿却什么
