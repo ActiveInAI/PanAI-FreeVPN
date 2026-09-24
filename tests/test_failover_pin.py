@@ -1,5 +1,7 @@
 import importlib.util
+import json
 import pathlib
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -59,6 +61,59 @@ class PersistentPinTests(unittest.TestCase):
             got = FAILOVER.validate_pin("USA-IAD-A1", CHAIN, {"USA-IAD-A1": False})
         self.assertEqual(got, (None, False))
         clear.assert_called_once()
+
+
+class PinFileTests(unittest.TestCase):
+    """上面那些用例全都 patch 掉了 clear_pin,验的是"有没有调它"。
+
+    可是钉住是靠文件存在与否表达的:clear_pin 只写日志、不落盘,上面七条照样全绿,
+    而守护下一轮又会把同一个死节点补回来 —— 每分钟切两次、飞书刷两条。
+    判据必须落在"文件真的没了"上,所以这一组不 mock,用真实临时文件跑。
+    """
+
+    def setUp(self):
+        self.td = tempfile.TemporaryDirectory(prefix="pin-")
+        self.addCleanup(self.td.cleanup)
+        self.pin = pathlib.Path(self.td.name) / "pinned-node.json"
+        ctx = patch.object(FAILOVER, "PIN_PATH", str(self.pin))
+        ctx.start()
+        self.addCleanup(ctx.stop)
+
+    def write(self, code):
+        self.pin.write_text(json.dumps({"node": code}), encoding="utf-8")
+
+    def test_clear_pin_actually_removes_the_file(self):
+        self.write("USA-IAD-A1")
+        with patch.object(FAILOVER, "log"):
+            self.assertTrue(FAILOVER.clear_pin("测试"))
+        self.assertFalse(self.pin.exists(), "clear_pin 返回 True 但文件还在")
+
+    def test_clear_pin_is_idempotent(self):
+        with patch.object(FAILOVER, "log"):
+            self.assertTrue(FAILOVER.clear_pin("本来就没有"))
+
+    def test_read_pin_roundtrip(self):
+        self.write("NZL-AKL-A1")
+        self.assertEqual(FAILOVER.read_pin(), "NZL-AKL-A1")
+
+    def test_pin_file_gone_after_threshold_reached(self):
+        """端到端:达到阈值后,磁盘上那份钉住必须真的消失。"""
+        self.write("USA-IAD-A1")
+        with patch.object(FAILOVER, "log"):
+            got = FAILOVER.validate_pin("USA-IAD-A1", CHAIN, {"USA-IAD-A1": False},
+                                        fails={"USA-IAD-A1": 2}, max_fail=3)
+        self.assertEqual(got, (None, False))
+        self.assertFalse(self.pin.exists())
+        self.assertIsNone(FAILOVER.read_pin())
+
+    def test_pin_file_survives_a_single_blip(self):
+        """反向:一次抖动之后文件必须还在,否则就是 09-23 那次回归。"""
+        self.write("USA-IAD-A1")
+        with patch.object(FAILOVER, "log"):
+            got = FAILOVER.validate_pin("USA-IAD-A1", CHAIN, {"USA-IAD-A1": False},
+                                        fails={}, max_fail=3)
+        self.assertEqual(got, ("USA-IAD-A1", False))
+        self.assertEqual(FAILOVER.read_pin(), "USA-IAD-A1")
 
 
 class DescribeUnitTests(unittest.TestCase):
