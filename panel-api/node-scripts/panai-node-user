@@ -1,22 +1,55 @@
 #!/usr/bin/env python3
 # 在本节点 xray 上 加/删 一个 vless client:持久化配置 + 热加删(adu/rmu,免重启)
-import json,sys,subprocess,os
-CFG="/usr/local/etc/xray/config.json"; API="127.0.0.1:10085"; TAG="vless-in"
+import json,sys,subprocess,os,grp
+# 路径可由环境覆盖 —— 为的是这段能被测试。它改的是四台生产节点上的凭据文件,
+# 权限一旦写松没有任何报错,只能靠判据盯住。
+CFG=os.environ.get("PANAI_NODE_CFG","/usr/local/etc/xray/config.json")
+XRAY=os.environ.get("PANAI_XRAY_BIN","/usr/local/bin/xray")
+API=os.environ.get("PANAI_XRAY_API","127.0.0.1:10085"); TAG="vless-in"
 op,uid=sys.argv[1],sys.argv[2]
+# PANAI_EMAIL_ALIAS: email 不再用 uuid —— 它会原样进 access.log,
+# 而 uuid 就是 VLESS 凭据本体。第三个参数是账号名,缺省回落 uuid。
+em=sys.argv[3] if len(sys.argv)>3 and sys.argv[3].strip() else uid
+
+def _secure_open(path, mode):
+    """按指定权限新建文件,不受 umask 影响。
+
+    这两处写的都是凭据:config.json 是全部 client 的 uuid,
+    /tmp/.nodeadu.json 是本次要加的那个。用 open(path,"w") 建出来的是
+    0666 & ~umask,root 下通常就是 644 —— 放在 /tmp 这种任何人可列的目录里,
+    等于把凭据摊开一瞬间。
+    """
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
+    os.fchmod(fd, mode)          # O_CREAT 的 mode 仍会被 umask 削,显式钉死
+    return os.fdopen(fd, "w")
+
 c=json.load(open(CFG))
 ibs=[x for x in c["inbounds"] if x.get("tag")==TAG]
 if not ibs: print("NO_TAG"); raise SystemExit(1)
 ib=ibs[0]; cl=ib["settings"].setdefault("clients",[])
 if op=="add":
-    if not any(x.get("id")==uid for x in cl): cl.append({"id":uid,"email":uid})
+    if not any(x.get("id")==uid for x in cl): cl.append({"id":uid,"email":em})
 elif op=="del":
     ib["settings"]["clients"]=[x for x in cl if x.get("id")!=uid]
-tmp=CFG+".tmp.json"; open(tmp,"w").write(json.dumps(c,indent=2)); os.replace(tmp,CFG)
+tmp=CFG+".tmp.json"
+# os.replace 换掉的是整个 inode:新建的 tmp 若是 644 root:root,
+# 原文件 640 root:nogroup 的加固就随之消失 —— 每加删一个账号,
+# 凭据文件静默退回全局可读一次,而且没有任何报错。
+# xray 以 nobody 运行、需要读它,所以是 640 root:nogroup 而不是 600。
+with _secure_open(tmp, 0o640) as fh:
+    fh.write(json.dumps(c,indent=2))
+try:
+    os.chown(tmp, 0, grp.getgrnam("nogroup").gr_gid)
+except (KeyError, PermissionError, OSError):
+    pass          # 取不到 nogroup 时宁可保持 root:root 640,也不要放宽
+os.replace(tmp,CFG)
 if op=="add":
-    ibc=json.loads(json.dumps(ib)); ibc["settings"]["clients"]=[{"id":uid,"email":uid}]
-    f="/tmp/.nodeadu.json"; open(f,"w").write(json.dumps({"inbounds":[ibc]}))
-    r=subprocess.run(["/usr/local/bin/xray","api","adu","-s",API,f],capture_output=True,text=True); os.remove(f)
+    ibc=json.loads(json.dumps(ib)); ibc["settings"]["clients"]=[{"id":uid,"email":em}]
+    f="/tmp/.nodeadu.json"
+    with _secure_open(f, 0o600) as fh:
+        fh.write(json.dumps({"inbounds":[ibc]}))
+    r=subprocess.run([XRAY,"api","adu","-s",API,f],capture_output=True,text=True); os.remove(f)
     print("OK" if "Added 1 user" in (r.stdout+r.stderr) else "ADU_FAIL:"+(r.stderr or r.stdout)[:100])
 else:
-    subprocess.run(["/usr/local/bin/xray","api","rmu","-s",API,f"-tag={TAG}",uid],capture_output=True)
+    subprocess.run([XRAY,"api","rmu","-s",API,f"-tag={TAG}",uid],capture_output=True)
     print("OK")
