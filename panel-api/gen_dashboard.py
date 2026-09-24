@@ -22,7 +22,7 @@ for _p in _POL:
 _PATS=sorted({q for _p in _POL for q in (_p.get('patterns') or [])})
 _metered=lambda n: any((n or '').startswith(x) for x in _PATS)
 r=json.load(open(D+'roster.json'))
-PORD=['董事长','总经理','CTO','开发','全栈','方案','深化','财务','采购','交付','市场','生产','服务器']
+PORD=['董事长','总经理','CTO','首席','开发','全栈','方案','深化','财务','采购','交付','市场','生产','服务器']
 def prof(m):
     n=m.get('name') or ''
     for p in PORD:

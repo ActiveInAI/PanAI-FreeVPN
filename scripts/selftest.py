@@ -70,10 +70,10 @@ REPO = pathlib.Path(__file__).resolve().parent.parent
 # 2026-09-07 编制口径:访客专用→外援专用;会议室专用由职能组转入不限制组。
 FUNC_GROUPS = ["开发专用", "方案专用", "深化专用", "采购专用", "市场专用",
                "交付专用", "财务专用", "人力专用", "生产专用", "外援专用"]
-UNLIM_GROUPS = ["董事长专用", "总经理专用", "CTO专用", "全栈专用", "架构专用",
+UNLIM_GROUPS = ["董事长专用", "总经理专用", "CTO专用", "首席专用", "全栈专用", "架构专用",
                 "管理专用", "AI专用", "服务器专用", "会议室专用"]
-# 独任岗五个组各 1 人,其余各 16 人。
-SOLO_GROUPS = ["董事长专用", "总经理专用", "CTO专用", "全栈专用", "架构专用"]
+# 独任岗六个组各 1 人(09-25 加首席专用),其余各 16 人。
+SOLO_GROUPS = ["董事长专用", "总经理专用", "CTO专用", "首席专用", "全栈专用", "架构专用"]
 HEADCOUNT = {g: 16 for g in FUNC_GROUPS + ["管理专用", "AI专用", "服务器专用",
                                            "会议室专用"]}
 HEADCOUNT.update({g: 1 for g in SOLO_GROUPS})
@@ -326,7 +326,7 @@ def main():
             if pdata["limits"].get(g) not in ([0.0], None):
                 lim_bad.append(f"{g}={pdata['limits'].get(g)}")
         chk("A", "额度设置(总量封顶已取消,全为 0)", not lim_bad,
-            "、".join(lim_bad[:4]) if lim_bad else "19 个组均无总量封顶")
+            "、".join(lim_bad[:4]) if lim_bad else f"{len(FUNC_GROUPS) + len(UNLIM_GROUPS)} 个组均无总量封顶")
         chk("A", "无账号被停用", not pdata["disabled"], "、".join(pdata["disabled"][:4]))
         # 并发上限**按组**校验。旧判据是"一律不许为 0",而新策略明确要求
         # 独任岗与不限制组不限并发(=0),职能号限 5 —— 一个全局阈值表达不了
@@ -341,7 +341,7 @@ def main():
             if got not in (None, [5]):
                 mx_bad.append(f"{g}={got}(应 5)")
         chk("A", "并发上限按组符合策略(不限制组 0 / 职能号 5)", not mx_bad,
-            "、".join(mx_bad[:4]) if mx_bad else "19 组全部符合")
+            "、".join(mx_bad[:4]) if mx_bad else f"{len(FUNC_GROUPS) + len(UNLIM_GROUPS)} 组全部符合")
         q = pdata.get("quota") or {}
         chk("A", "配额 = 单节点 10GB 降速 + 合计 300GB 封顶",
             q.get("node_throttle_gb") == 10 and q.get("total_gb") == 300,
