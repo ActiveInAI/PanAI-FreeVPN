@@ -290,6 +290,56 @@ class DeployMainTests(unittest.TestCase):
             else:
                 sys.modules.pop("panai_admin", None)
 
+    def test_real_heredoc_write_matches_the_rendered_digest(self):
+        """真走一遍 heredoc 写盘:装到磁盘上的字节必须与渲染结果逐字节相同。
+
+        前面几条把 sha256sum 的返回值假造成期望值,于是"写盘时多加一个换行"
+        这种缺陷在测试里永远是绿的 —— 2026-09-24 就是这样上线后四台全报
+        "内容不一致"。这里用 {"local": True} 让 _run 真的在本机执行 cat <<EOF,
+        systemctl/nft 换成 true 桩,只验写盘这一段。
+        """
+        import os as _os, tempfile, hashlib
+        td = tempfile.TemporaryDirectory(prefix="fwwrite-"); self.addCleanup(td.cleanup)
+        sd, ud = _os.path.join(td.name, "restore"), _os.path.join(td.name, "unit")
+        bindir = _os.path.join(td.name, "bin"); _os.makedirs(bindir)
+        # 只桩 systemctl 与 nft。**不能桩 bash** —— _run 本身就是 bash -c,
+        # 桩掉它整段 heredoc 都不会执行(第一版就这么把自己骗了)。
+        for stub in ("systemctl", "nft"):
+            pth = _os.path.join(bindir, stub)
+            body = "#!/bin/sh\n"
+            if stub == "systemctl":
+                body += 'case "$*" in *is-enabled*) echo enabled;; esac\nexit 0\n'
+            else:
+                body += "exit 0\n"
+            with open(pth, "w") as fh: fh.write(body)
+            _os.chmod(pth, 0o755)
+        env = {"PANAI_FW_SCRIPT_DST": sd, "PANAI_FW_UNIT_DST": ud,
+               "PATH": bindir + ":" + _os.environ["PATH"]}
+        saved = {k: _os.environ.get(k) for k in env}
+        _os.environ.update(env)
+        self.addCleanup(lambda: [_os.environ.__setitem__(k, v) if v is not None
+                                 else _os.environ.pop(k, None) for k, v in saved.items()])
+        # 重新加载模块,让 SCRIPT_DST/UNIT_DST 读到覆盖值
+        spec = importlib.util.spec_from_file_location(
+            "dfp_write", ROOT / "scripts/deploy-firewall-persist.py")
+        m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+        real_run = ADM._run
+        fake = self.fake_adm(lambda node, cmd, timeout=22: real_run(dict(node, local=True), cmd, timeout))
+        fake.CFG = {}
+        old_mod = sys.modules.get("panai_admin"); sys.modules["panai_admin"] = fake
+        old_argv, sys.argv = sys.argv, ["x"]
+        try:
+            rc = m.main()
+        finally:
+            sys.argv = old_argv
+            if old_mod is not None: sys.modules["panai_admin"] = old_mod
+            else: sys.modules.pop("panai_admin", None)
+        want = m.render(ADM, PLAIN, ("194.5.147.41",), ())
+        got = open(sd, encoding="utf-8").read()
+        self.assertEqual(got, want, f"写盘多/少了 {len(got) - len(want)} 字节")
+        self.assertEqual(rc, 0)
+        self.assertTrue(open(ud, encoding="utf-8").read().endswith("\n"))
+
     def test_empty_node_list_aborts(self):
         """节点清单为空时下发,会把四台的 node4 清空 —— 必须中止,不是照发。"""
         mod_run = lambda node, cmd, timeout=22: (0, "")

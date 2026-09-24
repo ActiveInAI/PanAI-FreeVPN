@@ -39,8 +39,10 @@ for cand in (REPO / "panel-api", pathlib.Path("/opt/panai-panel")):
 UNIT_SRC = next((c for c in (REPO / "server/firewall/panai-firewall-restore.service",
                              HERE / "panai-firewall-restore.service")
                  if c.exists()), REPO / "server/firewall/panai-firewall-restore.service")
-UNIT_DST = "/etc/systemd/system/panai-firewall-restore.service"
-SCRIPT_DST = "/usr/local/sbin/panai-firewall-restore"
+# 可由环境覆盖:为了让测试能用 {"local": True} 真走一遍 heredoc 写盘路径。
+# 第一版就是在这条路径上多写了一个换行 —— sha 对不上,而假造 sha 的测试全绿。
+UNIT_DST = os.environ.get("PANAI_FW_UNIT_DST", "/etc/systemd/system/panai-firewall-restore.service")
+SCRIPT_DST = os.environ.get("PANAI_FW_SCRIPT_DST", "/usr/local/sbin/panai-firewall-restore")
 
 
 def out(adm, node, cmd, timeout=22):
@@ -126,9 +128,12 @@ def main():
         if same and state == "enabled":
             continue
 
-        out(adm, n, f"cat > {SCRIPT_DST}.new <<'PANAIEOF'\n{script}\nPANAIEOF\n"
+        # script 自身以 \n 结尾,heredoc 结束符前**不要**再加换行 —— 多一个字节,
+        # sha256 就对不上,装完永远报"内容不一致"。
+        out(adm, n, f"cat > {SCRIPT_DST}.new <<'PANAIEOF'\n{script}PANAIEOF\n"
                     f"chmod 700 {SCRIPT_DST}.new && mv {SCRIPT_DST}.new {SCRIPT_DST}", timeout=40)
-        out(adm, n, f"cat > {UNIT_DST} <<'UNITEOF'\n{unit}\nUNITEOF\n"
+        unit_body = unit if unit.endswith("\n") else unit + "\n"
+        out(adm, n, f"cat > {UNIT_DST} <<'UNITEOF'\n{unit_body}UNITEOF\n"
                     "systemctl daemon-reload && systemctl enable panai-firewall-restore",
             timeout=40)
         # 立刻跑一次:装上不等于跑得通,现在就让它报错,别等下次重启才发现
