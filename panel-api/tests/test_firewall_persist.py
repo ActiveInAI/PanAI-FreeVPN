@@ -270,6 +270,26 @@ class DeployMainTests(unittest.TestCase):
         """反向:三条都正常时必须返回 0,否则判据是个永远红的摆设。"""
         self.assertEqual(self.run_main(self.runner(), []), 0)
 
+    def test_old_panel_module_gives_an_actionable_message(self):
+        """面板上的 panai_admin 还是旧版时,要说人话而不是抛 AttributeError。
+
+        2026-09-24 实测:部署脚本依赖 structure_script(当天才加的),
+        而面板上跑的是旧版 —— 用户拿到的是一串 traceback,看不出该先部署面板。
+        """
+        old_mod = sys.modules.get("panai_admin")
+        fake = self.fake_adm(lambda node, cmd, timeout=22: (0, ""))
+        del fake.structure_script                     # 冒充旧版
+        sys.modules["panai_admin"] = fake
+        old_argv, sys.argv = sys.argv, ["x"]
+        try:
+            self.assertEqual(self.m.main(), 2)
+        finally:
+            sys.argv = old_argv
+            if old_mod is not None:
+                sys.modules["panai_admin"] = old_mod
+            else:
+                sys.modules.pop("panai_admin", None)
+
     def test_empty_node_list_aborts(self):
         """节点清单为空时下发,会把四台的 node4 清空 —— 必须中止,不是照发。"""
         mod_run = lambda node, cmd, timeout=22: (0, "")

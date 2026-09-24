@@ -87,6 +87,14 @@ def main():
         return 2
 
     import panai_admin as adm
+    # 面板上跑的 panai_admin 可能还是旧版 —— structure_script 是 2026-09-24 才加的。
+    # 不先拦一下的话,报错是 AttributeError 的 traceback,看不出该去做什么。
+    # (我自己就让用户撞了一次:写了依赖新函数的部署脚本,却没先部署面板。)
+    if not hasattr(adm, "structure_script"):
+        print(f"面板上的 panai_admin 还是旧版(没有 structure_script)。\n"
+              f"  先在开发机上部署面板:python3 scripts/deploy-panel.py --apply\n"
+              f"  它只改 panai_admin.py、只重启 panai-panel-api,不碰 xray/nginx/配置/数据。")
+        return 2
     adm.init(cfg)
     nodes = adm._nodes()
     if not nodes:
