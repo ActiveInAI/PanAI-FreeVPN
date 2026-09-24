@@ -31,11 +31,18 @@ BALANCER_TAG = "auto"
 DNS_SERVERS = ["223.5.5.5", "119.29.29.29", "8.8.8.8", "1.1.1.1"]
 SOCKS_PORT = 10808
 HTTP_PORT = 10809
-# 必须直连的自家域名。arch-gpt.com 解析到 USA-LAX-A1(93.179.112.188),而四台节点
-# 之间互相丢弃 443(防环/防滥用):出口落在 IAD/AMS/AKL 的客户端走代理就打不开官网。
-# 节点 IP 规则本可兜底,但那依赖客户端先解析域名;按域名直连不依赖 DNS,也不受
-# 官网日后换 IP 或上 CDN 影响。(用户 2026-09-23 要求)
-DIRECT_DOMAINS = ["domain:arch-gpt.com"]
+# 必须直连的自家域名 —— 只有内网专用子域 in.arch-gpt.com(files.in / office.in / …)。
+# 这些名字只在办公网 H3C(192.168.1.1)与 VPN 用户的 VM220 dnsmasq 里有记录,
+# 经海外节点出去必然解析失败,所以要直连并交给本机系统 DNS 解析(见 LOCAL_DNS)。
+#
+# 2026-09-25 用户定命名规范:内外不再同名,公网 @/www/edge/office/ai/design/api/help
+# **不得**设直连。此前这里是整域 domain:arch-gpt.com —— 那是 09-23 为绕开"节点间互丢
+# 443"加的;该问题已由 LAX/IAD 的 nginx stream 按"来源:SNI"放行兄弟节点解决
+# (09-24 四个出口 × 五个子域名 × 两入口实测 200),整域直连不再需要。
+DIRECT_DOMAINS = ["domain:in.arch-gpt.com"]
+# Xray 的 "localhost" DNS = 操作系统解析器。内网子域若需要由 Xray 解析,只走它,
+# 不送给公网 DNS(公网上没有这些记录,还会把内网名泄露给外部解析器)。
+LOCAL_DNS = {"address": "localhost", "domains": list(DIRECT_DOMAINS)}
 
 
 def outbound_for(uid: str, node: dict) -> dict:
@@ -106,7 +113,7 @@ def xray_config_for(uid: str, name: str, ordered_nodes: list) -> str:
     config = {
         "_说明": f"PanAI-FreeVPN · {name} · 多节点自动选路(leastPing),节点失效自动切换",
         "log": {"loglevel": "warning"},
-        "dns": {"servers": DNS_SERVERS},
+        "dns": {"servers": [dict(LOCAL_DNS)] + list(DNS_SERVERS)},
         "inbounds": [
             {"tag": "socks-in", "protocol": "socks", "listen": "127.0.0.1",
              "port": SOCKS_PORT, "settings": {"udp": True}},

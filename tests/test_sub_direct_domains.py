@@ -17,20 +17,45 @@ NODES = [
 
 
 class DirectDomainRuleTests(unittest.TestCase):
-    """arch-gpt.com 解析到 LAX-A1,节点间互相丢 443:出口在别的节点时必须直连才能打开官网。"""
+    """只有内网专用子域 in.arch-gpt.com 直连;公网名走代理(2026-09-25 命名规范)。"""
 
     def rules(self):
         cfg = json.loads(S.xray_config_for("u-1", "测试-001", NODES))
         return cfg["routing"]["rules"]
 
-    def test_arch_gpt_domain_goes_direct(self):
-        hits = [r for r in self.rules() if "domain:arch-gpt.com" in (r.get("domain") or [])]
+    def direct_domains(self):
+        return [d for r in self.rules() if r.get("outboundTag") == "direct" for d in (r.get("domain") or [])]
+
+    def test_internal_subdomain_goes_direct(self):
+        hits = [r for r in self.rules() if "domain:in.arch-gpt.com" in (r.get("domain") or [])]
         self.assertEqual(len(hits), 1)
         self.assertEqual(hits[0]["outboundTag"], "direct")
 
+    def test_public_names_are_not_direct(self):
+        """用户决令:不得把整域或公网 office/ai 设直连。按 Xray 的 domain: 语义逐个判定。"""
+        def matches(rule, host):
+            if rule.startswith("domain:"):
+                d = rule[len("domain:"):]
+                return host == d or host.endswith("." + d)
+            if rule.startswith("full:"):
+                return host == rule[len("full:"):]
+            return False
+        direct = self.direct_domains()
+        for host in ["arch-gpt.com", "www.arch-gpt.com", "edge.arch-gpt.com", "office.arch-gpt.com",
+                     "ai.arch-gpt.com", "design.arch-gpt.com", "api.arch-gpt.com", "help.arch-gpt.com"]:
+            self.assertFalse(any(matches(r, host) for r in direct), host)
+        for host in ["files.in.arch-gpt.com", "office.in.arch-gpt.com", "in.arch-gpt.com"]:
+            self.assertTrue(any(matches(r, host) for r in direct), host)
+
+    def test_internal_subdomain_resolved_by_system_dns_first(self):
+        cfg = json.loads(S.xray_config_for("u-1", "测试-001", NODES))
+        servers = cfg["dns"]["servers"]
+        self.assertEqual(servers[0], {"address": "localhost", "domains": ["domain:in.arch-gpt.com"]})
+        self.assertEqual(servers[1:], S.DNS_SERVERS)
+
     def test_domain_rule_precedes_node_ip_rule_and_balancer(self):
         rules = self.rules()
-        i_dom = next(i for i, r in enumerate(rules) if "domain:arch-gpt.com" in (r.get("domain") or []))
+        i_dom = next(i for i, r in enumerate(rules) if "domain:in.arch-gpt.com" in (r.get("domain") or []))
         i_ip = next(i for i, r in enumerate(rules) if "93.179.112.188" in (r.get("ip") or []))
         i_bal = next(i for i, r in enumerate(rules) if r.get("balancerTag") == S.BALANCER_TAG)
         self.assertLess(i_dom, i_ip)
