@@ -27,11 +27,30 @@ import sys
 
 HERE = pathlib.Path(__file__).resolve().parent
 REPO = HERE.parent
-sys.path.insert(0, str(REPO / "panel-api"))
 
-UNIT_SRC = REPO / "server/firewall/panai-firewall-restore.service"
+# 本脚本要在**面板机**上跑,而面板机上没有仓库布局:模块在 /opt/panai-panel,
+# 脚本本身通常被 scp 到 /tmp。所以两种布局都试,别假设自己在仓库里。
+for cand in (REPO / "panel-api", pathlib.Path("/opt/panai-panel")):
+    if (cand / "panai_admin.py").exists():
+        sys.path.insert(0, str(cand))
+        break
+
+# 单元文件同理:仓库里在 server/firewall/,scp 过去时通常和本脚本并排。
+UNIT_SRC = next((c for c in (REPO / "server/firewall/panai-firewall-restore.service",
+                             HERE / "panai-firewall-restore.service")
+                 if c.exists()), REPO / "server/firewall/panai-firewall-restore.service")
 UNIT_DST = "/etc/systemd/system/panai-firewall-restore.service"
 SCRIPT_DST = "/usr/local/sbin/panai-firewall-restore"
+
+
+def out(adm, node, cmd, timeout=22):
+    """跑一条并拿到 (退出码, 标准输出去空白)。
+
+    panai_admin._run 返回的是**元组** (returncode, stdout),不是字符串 ——
+    直接 .strip() 会 AttributeError。名字看不出来,只能读它的实现。
+    """
+    rc, so = adm._run(node, cmd, timeout=timeout)
+    return rc, (so or "").strip()
 
 
 def render(adm, node, node4, node6):
@@ -77,14 +96,18 @@ def main():
                               if adm.valid_ip(str(n.get("address") or "")))
     print(f"节点互访隔离名单:{', '.join(node4) or '(空)'}")
 
+    if not UNIT_SRC.exists():
+        print(f"找不到 systemd 单元文件 {UNIT_SRC} —— "
+              "把 server/firewall/panai-firewall-restore.service 和本脚本放同一目录")
+        return 2
     unit = UNIT_SRC.read_text(encoding="utf-8")
     rc = 0
     for n in nodes:
         code = n.get("code") or n.get("address") or "node"
         script = render(adm, n, node4, node6)
         want = hashlib.sha256(script.encode()).hexdigest()
-        got = (adm._run(n, f"sha256sum {SCRIPT_DST} 2>/dev/null | cut -c1-64") or "").strip()
-        state = (adm._run(n, "systemctl is-enabled panai-firewall-restore 2>/dev/null") or "").strip()
+        _, got = out(adm, n, f"sha256sum {SCRIPT_DST} 2>/dev/null | cut -c1-64")
+        _, state = out(adm, n, "systemctl is-enabled panai-firewall-restore 2>/dev/null")
         same = got == want
         print(f"  {code:14s} 脚本{'一致' if same else '缺失/不一致'} · 单元={state or '未装'}")
 
@@ -95,20 +118,21 @@ def main():
         if same and state == "enabled":
             continue
 
-        adm._run(n, f"cat > {SCRIPT_DST}.new <<'PANAIEOF'\n{script}\nPANAIEOF\n"
+        out(adm, n, f"cat > {SCRIPT_DST}.new <<'PANAIEOF'\n{script}\nPANAIEOF\n"
                     f"chmod 700 {SCRIPT_DST}.new && mv {SCRIPT_DST}.new {SCRIPT_DST}", timeout=40)
-        adm._run(n, f"cat > {UNIT_DST} <<'UNITEOF'\n{unit}\nUNITEOF\n"
+        out(adm, n, f"cat > {UNIT_DST} <<'UNITEOF'\n{unit}\nUNITEOF\n"
                     "systemctl daemon-reload && systemctl enable panai-firewall-restore",
-                 timeout=40)
+            timeout=40)
         # 立刻跑一次:装上不等于跑得通,现在就让它报错,别等下次重启才发现
-        out = (adm._run(n, f"bash {SCRIPT_DST} && echo RUN_OK", timeout=60) or "")
-        ok = "RUN_OK" in out
-        chk = (adm._run(n, f"sha256sum {SCRIPT_DST} | cut -c1-64") or "").strip()
-        st = (adm._run(n, "systemctl is-enabled panai-firewall-restore") or "").strip()
+        # 退出码才是判据。脚本里每条 nft 都带 2>/dev/null,只看输出会把失败当成功。
+        rc_run, msg = out(adm, n, f"bash {SCRIPT_DST}", timeout=60)
+        ok = rc_run == 0
+        _, chk = out(adm, n, f"sha256sum {SCRIPT_DST} | cut -c1-64")
+        _, st = out(adm, n, "systemctl is-enabled panai-firewall-restore")
         good = ok and chk == want and st == "enabled"
         print(f"     {'✓' if good else '✗'} 装好并实跑一次 · 单元={st} · "
               f"{'内容一致' if chk == want else '内容不一致'}"
-              f"{'' if ok else ' · 执行失败:' + out.strip()[-120:]}")
+              f"{'' if ok else f' · 执行失败(rc={rc_run}):' + msg[-120:]}")
         if not good:
             rc = 1
     return rc

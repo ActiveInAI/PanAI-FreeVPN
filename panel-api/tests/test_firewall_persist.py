@@ -136,9 +136,156 @@ class RenderedRestoreScriptTests(unittest.TestCase):
         self.assertTrue(s.startswith("#!/bin/bash\n"))
         self.assertIn("set -u", s)
 
+    def test_unpacks_the_run_tuple(self):
+        """panai_admin._run 返回的是 (returncode, stdout) 元组,不是字符串。
+
+        名字看不出来。我第一版把它当字符串直接 .strip(),一跑就 AttributeError ——
+        而且是在面板机上对着四台节点跑的时候才会炸。判据落在真实返回形状上。
+        """
+        class FakeAdm:
+            def _run(self, node, cmd, timeout=22):
+                return 0, "  deadbeef \n"
+        self.assertEqual(self.m.out(FakeAdm(), PLAIN, "x"), (0, "deadbeef"))
+
+    def test_propagates_the_exit_code(self):
+        """脚本里每条 nft 都带 2>/dev/null,只看输出会把失败当成功。"""
+        class Failing:
+            def _run(self, node, cmd, timeout=22):
+                return 1, "panai_gate 未建成"
+        rc, msg = self.m.out(Failing(), PLAIN, "x")
+        self.assertEqual(rc, 1)
+        self.assertIn("未建成", msg)
+
+    def test_no_bare_run_calls_outside_the_helper(self):
+        src = (ROOT / "scripts/deploy-firewall-persist.py").read_text(encoding="utf-8")
+        body = src.split("def out(", 1)[1].split("def render(", 1)[1]   # out() 之后的部分
+        self.assertNotIn("_run(", body,
+                         "又有地方绕过 out() 直接调 _run —— 元组会再被当成字符串")
+
     def test_renders_the_same_body_as_the_panel_sends(self):
         s = self.m.render(ADM, PLAIN, NODE4, ())
         self.assertIn("\n".join(ADM.structure_script(PLAIN, NODE4, ())), s)
+
+
+class DeployMainTests(unittest.TestCase):
+    """main() 的判据。
+
+    这一层非补不可:变异测试里"把退出码换成 ok = True"能在只测 out()/render()
+    的情况下**活下来** —— 而"取工具的成功信号、不取那件事真的发生了"正是
+    本项目的招牌失效式。判据必须落在"恢复脚本跑失败时 main 返回非零"上。
+    """
+
+    def setUp(self):
+        import json as _json
+        import os as _os
+        import tempfile
+        spec = importlib.util.spec_from_file_location(
+            "dfp_main", ROOT / "scripts/deploy-firewall-persist.py")
+        self.m = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.m)
+        self.td = tempfile.TemporaryDirectory(prefix="dfp-")
+        self.addCleanup(self.td.cleanup)
+        cfg = pathlib.Path(self.td.name) / "config.json"
+        cfg.write_text(_json.dumps({"nodes": []}), encoding="utf-8")
+        old = _os.environ.get("PANAI_PANEL_CONFIG")
+        _os.environ["PANAI_PANEL_CONFIG"] = str(cfg)
+        self.addCleanup(lambda: _os.environ.__setitem__("PANAI_PANEL_CONFIG", old)
+                        if old else _os.environ.pop("PANAI_PANEL_CONFIG", None))
+
+    def fake_adm(self, run):
+        """冒充 panai_admin。structure_script 用真的,别复刻。"""
+        mod = type(sys)("panai_admin")
+        mod.init = lambda cfg: None
+        mod._nodes = lambda: [PLAIN]
+        mod._split = ADM._split
+        mod.valid_ip = ADM.valid_ip
+        mod.structure_script = ADM.structure_script
+        mod._run = run
+        return mod
+
+    def run_main(self, run, argv):
+        old_mod = sys.modules.get("panai_admin")
+        sys.modules["panai_admin"] = self.fake_adm(run)
+        old_argv = sys.argv
+        sys.argv = ["deploy-firewall-persist.py"] + argv
+        try:
+            return self.m.main()
+        finally:
+            sys.argv = old_argv
+            if old_mod is not None:
+                sys.modules["panai_admin"] = old_mod
+            else:
+                sys.modules.pop("panai_admin", None)
+
+    def digest(self):
+        import hashlib
+        return hashlib.sha256(
+            self.m.render(ADM, PLAIN, ("194.5.147.41",), ()).encode()).hexdigest()
+
+    def runner(self, *, run_rc=0, post_digest=None, enabled="enabled"):
+        """构造一个只在**一个**维度上出问题的假节点。
+
+        判据必须逐条隔离。第一版我让 sha256sum 恒返回错摘要,于是"退出码被忽略"
+        这个变异照样能让测试变红 —— 红在内容不一致上,主判据根本没被求值。
+        这里:装前的 sha256sum 必须不匹配(否则 main 会跳过安装、根本不跑脚本),
+        装后的那次才是被测的那个值。
+        """
+        want = self.digest()
+        calls = {"sha": 0}
+
+        def run(node, cmd, timeout=22):
+            if "sha256sum" in cmd:
+                calls["sha"] += 1
+                if calls["sha"] == 1:
+                    return 0, "f" * 64                       # 装前:不一致 → 触发安装
+                return 0, (want if post_digest is None else post_digest)
+            if "is-enabled" in cmd:
+                return 0, enabled
+            if cmd.startswith("bash /usr/local/sbin/panai-firewall-restore"):
+                return run_rc, ("panai_gate 未建成" if run_rc else "")
+            return 0, ""
+        return run
+
+    def test_restore_script_failing_makes_main_fail(self):
+        """只有"脚本跑失败"这一个条件不满足 —— main 仍必须非零。
+
+        其余维度全部设成正常,所以这条只可能红在退出码上。
+        """
+        self.assertNotEqual(self.run_main(self.runner(run_rc=1), []), 0)
+
+    def test_content_mismatch_makes_main_fail(self):
+        """只有"装完内容对不上"这一个条件不满足。
+
+        装完的东西和该装的不一样,却因为命令都返回 0 而报成功 ——
+        这正是"工具成功 ≠ 改动落进产物"。
+        """
+        self.assertNotEqual(
+            self.run_main(self.runner(post_digest="a" * 64), []), 0)
+
+    def test_unit_not_enabled_makes_main_fail(self):
+        """只有"单元没启用"这一个条件不满足 —— 不自启等于重启后白装。"""
+        self.assertNotEqual(self.run_main(self.runner(enabled="disabled"), []), 0)
+
+    def test_everything_ok_makes_main_succeed(self):
+        """反向:三条都正常时必须返回 0,否则判据是个永远红的摆设。"""
+        self.assertEqual(self.run_main(self.runner(), []), 0)
+
+    def test_empty_node_list_aborts(self):
+        """节点清单为空时下发,会把四台的 node4 清空 —— 必须中止,不是照发。"""
+        mod_run = lambda node, cmd, timeout=22: (0, "")
+        old_mod = sys.modules.get("panai_admin")
+        fake = self.fake_adm(mod_run)
+        fake._nodes = lambda: []
+        sys.modules["panai_admin"] = fake
+        old_argv, sys.argv = sys.argv, ["x"]
+        try:
+            self.assertEqual(self.m.main(), 2)
+        finally:
+            sys.argv = old_argv
+            if old_mod is not None:
+                sys.modules["panai_admin"] = old_mod
+            else:
+                sys.modules.pop("panai_admin", None)
 
 
 if __name__ == "__main__":
