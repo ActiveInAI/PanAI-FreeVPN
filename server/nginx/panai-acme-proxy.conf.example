@@ -12,7 +12,12 @@
 server {
     listen 80;
     listen [::]:80;
-    server_name _;
+    # server_name 必须显式写出订阅域名,不能只靠 `_` 当默认站。
+    # 2026-09-23 LAX 与 IAD 加了 archgpt-web-80.conf(server_name arch-gpt.com),
+    # conf.d 按字母序加载,它排在 panai-acme.conf 之前 —— 于是**它**成了 :80 的
+    # 默认站,带 Host: sub.ko.tw.cn 的挑战请求落到 arch-gpt 的 webroot,
+    # 四台全部 404/502/504。显式域名是精确匹配,与加载顺序无关。
+    server_name sub.ko.tw.cn _;
 
     location /.well-known/acme-challenge/ {
         proxy_pass http://PANAI_CERT_HOST;
