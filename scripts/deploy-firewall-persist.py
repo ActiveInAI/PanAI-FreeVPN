@@ -1,0 +1,118 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# PanAI-FreeVPN — 把 nft 防护的"结构那一半"装到每个节点本地,开机自恢复
+# Copyright (C) 2021 PanAI
+"""在**面板机**(A1)上跑。
+
+解决的问题:整套 nft 设施此前只活在内核里,重建全靠面板每轮 sync_all 推过来。
+  · 节点重启后有一段裸奔窗口(一个采集周期,默认 25 秒):节点互访 443 不被拦
+  · 面板本身跑在 LAX 上 —— LAX 整机挂掉时,另外三台重启就没人补
+
+装上之后每台节点开机自己把表/链/集合和节点互访隔离建回来,面板只负责灌
+黑名单与限速名单(那两类变化频繁,用本地快照恢复会把过期的封禁装回去)。
+
+渲染内容直接来自 panai_admin.structure_script —— 与面板下发的是**同一份实现**,
+不是另抄一遍。自检 K 层会比对节点上装的那份与当前渲染结果是否一致,漂移会变红。
+
+    python3 scripts/deploy-firewall-persist.py            # 装 + 启用 + 验证
+    python3 scripts/deploy-firewall-persist.py --check    # 只检查,不改动
+"""
+import argparse
+import hashlib
+import json
+import os
+import pathlib
+import subprocess
+import sys
+
+HERE = pathlib.Path(__file__).resolve().parent
+REPO = HERE.parent
+sys.path.insert(0, str(REPO / "panel-api"))
+
+UNIT_SRC = REPO / "server/firewall/panai-firewall-restore.service"
+UNIT_DST = "/etc/systemd/system/panai-firewall-restore.service"
+SCRIPT_DST = "/usr/local/sbin/panai-firewall-restore"
+
+
+def render(adm, node, node4, node6):
+    """节点本地的开机恢复脚本。内容 = structure_script,面板用的也是它。"""
+    body = "\n".join(adm.structure_script(node, node4, node6))
+    return (
+        "#!/bin/bash\n"
+        "# 由 scripts/deploy-firewall-persist.py 从 panai_admin.structure_script 渲染。\n"
+        "# 不要手改 —— 自检 K 层比对本文件与当前渲染结果,改了会变红。\n"
+        "#\n"
+        "# 只建结构 + 节点互访隔离。黑名单/限速名单由面板每轮下发,\n"
+        "# 本地快照恢复它们会把过期的封禁重新装回去。\n"
+        "#\n"
+        "# 注意:全文**没有 flush ruleset** —— 本机 docker 的 nat/filter 表\n"
+        "# 与我们无关,一次误 flush 会把容器网络一起打掉。\n"
+        "set -u\n"
+        f"{body}\n"
+        "# 验证自己真的建出来了,而不是被 2>/dev/null 吞掉后假装成功。\n"
+        "nft list table inet panai_gate >/dev/null 2>&1 || { echo 'panai_gate 未建成' >&2; exit 1; }\n"
+        "nft list chain inet panai_gate throttle_in >/dev/null 2>&1 || { echo 'throttle_in 缺失' >&2; exit 1; }\n"
+        "exit 0\n")
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--check", action="store_true", help="只检查,不改动")
+    a = ap.parse_args()
+
+    cfg_path = os.environ.get("PANAI_PANEL_CONFIG", "/etc/panai-panel/config.json")
+    try:
+        cfg = json.loads(pathlib.Path(cfg_path).read_text(encoding="utf-8"))
+    except OSError as exc:
+        print(f"读不到面板配置 {cfg_path}({type(exc).__name__}) —— 本脚本要在面板机上跑")
+        return 2
+
+    import panai_admin as adm
+    adm.init(cfg)
+    nodes = adm._nodes()
+    if not nodes:
+        print("节点清单为空,中止(不要在空清单上下发 —— 那会把 node4 清空)")
+        return 2
+    node4, node6 = adm._split(str(n.get("address")) for n in nodes
+                              if adm.valid_ip(str(n.get("address") or "")))
+    print(f"节点互访隔离名单:{', '.join(node4) or '(空)'}")
+
+    unit = UNIT_SRC.read_text(encoding="utf-8")
+    rc = 0
+    for n in nodes:
+        code = n.get("code") or n.get("address") or "node"
+        script = render(adm, n, node4, node6)
+        want = hashlib.sha256(script.encode()).hexdigest()
+        got = (adm._run(n, f"sha256sum {SCRIPT_DST} 2>/dev/null | cut -c1-64") or "").strip()
+        state = (adm._run(n, "systemctl is-enabled panai-firewall-restore 2>/dev/null") or "").strip()
+        same = got == want
+        print(f"  {code:14s} 脚本{'一致' if same else '缺失/不一致'} · 单元={state or '未装'}")
+
+        if a.check:
+            if not same or state != "enabled":
+                rc = 1
+            continue
+        if same and state == "enabled":
+            continue
+
+        adm._run(n, f"cat > {SCRIPT_DST}.new <<'PANAIEOF'\n{script}\nPANAIEOF\n"
+                    f"chmod 700 {SCRIPT_DST}.new && mv {SCRIPT_DST}.new {SCRIPT_DST}", timeout=40)
+        adm._run(n, f"cat > {UNIT_DST} <<'UNITEOF'\n{unit}\nUNITEOF\n"
+                    "systemctl daemon-reload && systemctl enable panai-firewall-restore",
+                 timeout=40)
+        # 立刻跑一次:装上不等于跑得通,现在就让它报错,别等下次重启才发现
+        out = (adm._run(n, f"bash {SCRIPT_DST} && echo RUN_OK", timeout=60) or "")
+        ok = "RUN_OK" in out
+        chk = (adm._run(n, f"sha256sum {SCRIPT_DST} | cut -c1-64") or "").strip()
+        st = (adm._run(n, "systemctl is-enabled panai-firewall-restore") or "").strip()
+        good = ok and chk == want and st == "enabled"
+        print(f"     {'✓' if good else '✗'} 装好并实跑一次 · 单元={st} · "
+              f"{'内容一致' if chk == want else '内容不一致'}"
+              f"{'' if ok else ' · 执行失败:' + out.strip()[-120:]}")
+        if not good:
+            rc = 1
+    return rc
+
+
+if __name__ == "__main__":
+    sys.exit(main())

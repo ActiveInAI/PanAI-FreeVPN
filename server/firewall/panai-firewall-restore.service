@@ -1,0 +1,35 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# PanAI-FreeVPN — 开机恢复 nft 防护(不依赖面板)
+# Copyright (C) 2021 PanAI
+#
+# 装在每个节点: /etc/systemd/system/panai-firewall-restore.service
+# 配合 /usr/local/sbin/panai-firewall-restore(由 scripts/deploy-firewall-persist.py
+# 从 panai_admin.structure_script 渲染而来,两者永远同一份实现)。
+#
+# 为什么需要:整套 nft 设施(表/链/集合 + 节点互访隔离)此前只活在内核里,
+# 重建全靠面板每轮 sync_all 经 SSH 推过来。后果有二:
+#   ① 节点重启后有一段裸奔窗口(约一个采集周期,默认 25 秒),
+#      期间节点互访 443 不被拦、限速集合不存在;
+#   ② 面板跑在 LAX 上 —— LAX 整机挂掉时,另外三台重启就没人补了。
+# 装上本单元后,每台节点开机自己把结构建回来,面板只负责灌黑名单/限速名单。
+#
+# Before=docker.service:节点上的 docker 会在自己的表里建 nat/filter/mangle,
+# 两边互不相扰(我们只碰 inet panai_gate,且脚本里**没有 flush ruleset**);
+# 但先于 docker 跑可以避免任何顺序上的意外。docker 没装时该 Before 会被忽略。
+
+[Unit]
+Description=PanAI-FreeVPN 开机恢复 nft 防护(表/链/集合 + 节点互访隔离)
+DefaultDependencies=no
+After=network-pre.target nftables.service
+Before=network.target docker.service xray.service
+Wants=network-pre.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/panai-firewall-restore
+RemainAfterExit=yes
+# 失败要看得见:退出码非零时 systemd 会把单元标红,自检 K 层据此判定。
+# 不设 Restart —— 反复重试只会把一次明确的失败磨成一片噪声。
+
+[Install]
+WantedBy=multi-user.target

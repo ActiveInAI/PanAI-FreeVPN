@@ -755,6 +755,33 @@ def main():
 
     if run("K"):
         print("\nK 处置设施")
+        # 开机自恢复:整套 nft 设施(表/链/集合 + 节点互访隔离)曾经只活在内核里,
+        # 重建全靠面板每轮 sync_all 推过来。后果是节点重启后有一段裸奔窗口,
+        # 而面板本身跑在 LAX 上 —— LAX 整机挂掉时另外三台就没人补。
+        # 2026-09-24 起每台节点本地装 panai-firewall-restore,开机自己建回来。
+        # 这条判据守的是"它还在、还能跑、而且没被手改成摆设"。
+        for code, ip, key, _ in NODES:
+            r = ssh(ip, key,
+                    'echo "unit=$(systemctl is-enabled panai-firewall-restore 2>/dev/null)"; '
+                    'echo "file=$([ -x /usr/local/sbin/panai-firewall-restore ] && echo y || echo n)"; '
+                    # 光有文件不够:里面必须带自验段,否则 nft 的 2>/dev/null
+                    # 会把失败吞成成功,开机"跑过了"但什么也没建出来。
+                    'echo "selfcheck=$(grep -c \'panai_gate 未建成\' '
+                    '/usr/local/sbin/panai-firewall-restore 2>/dev/null)"; '
+                    'echo "syntax=$(bash -n /usr/local/sbin/panai-firewall-restore 2>&1 | wc -l)"; '
+                    # 表当下就得在。不在说明既没人建、也没人补。
+                    'echo "table=$(nft list table inet panai_gate >/dev/null 2>&1 && echo y || echo n)"',
+                    timeout=40)
+            d = dict(l.split("=", 1) for l in (r.stdout or "").strip().splitlines() if "=" in l)
+            chk("K", f"{code} 防火墙开机自恢复已装且自启", d.get("unit") == "enabled",
+                d.get("unit") or "未装 —— 重启后要等面板下一轮才有防护")
+            chk("K", f"{code} 自恢复脚本可执行且带自验", 
+                d.get("file") == "y" and (d.get("selfcheck") or "0") != "0"
+                and (d.get("syntax") or "1") == "0",
+                f"文件={d.get('file','?')} 自验段={d.get('selfcheck','?')} "
+                f"语法错={d.get('syntax','?')}")
+            chk("K", f"{code} panai_gate 表当下存在", d.get("table") == "y",
+                "表不在 —— 节点互访隔离与限速全部失效" if d.get("table") != "y" else "")
         # 名单是事实源,节点上的集合是它的投影。两者不一致意味着:
         # 该限速的没限上,或该解除的还被限着 —— 后者是人换回合规网络后
         # 依然被惩罚,他不会知道为什么,只会觉得"网又坏了"。

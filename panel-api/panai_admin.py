@@ -235,8 +235,20 @@ def _save_blocklist(b):
 
 
 # ---------- 单节点:建表 + 同步黑名单 + 读流量(尽量 1 次 ssh) ----------
-def firewall_pass(node, ips4, ips6, thr4=(), thr6=(), node4=(), node6=(),
-                  slow4=(), slow6=()):
+def structure_script(node, node4=(), node6=()):
+    """表/链/集合 + 节点互访隔离 —— **不依赖面板**也必须存在的那一半。
+
+    拆出来是为了让它能装到节点本地、开机自己跑一遍(见
+    scripts/deploy-firewall-persist.py 与 panai-firewall-restore.service)。
+    在此之前整套 nft 设施只活在内核里,重建全靠面板每轮 sync_all 推过来:
+    节点重启后有一段裸奔窗口,而面板本身跑在 LAX 上 —— LAX 整机挂掉时
+    另外三台就没人补了。
+
+    黑名单与限速**不**放进来:它们变化频繁,用本地快照恢复会把过期的封禁
+    重新装回去。那两类交给面板下一轮(~25 秒)即可,而这一半必须立刻在。
+
+    firewall_pass 复用本函数,所以两条路径永远是同一份实现,不会漂移。
+    """
     parts = [_SETUP]
     if node.get("web_host"):
         # 网站宿主节点(2026-09-23 起 LAX 托管 arch-gpt.com):官网与 REALITY 同在 443,
@@ -259,6 +271,12 @@ def firewall_pass(node, ips4, ips6, thr4=(), thr6=(), node4=(), node6=(),
         parts.append(f"nft add element {NFT} node4 {{ {', '.join(node4)} }} 2>/dev/null")
     if node6:
         parts.append(f"nft add element {NFT} node6 {{ {', '.join(node6)} }} 2>/dev/null")
+    return parts
+
+
+def firewall_pass(node, ips4, ips6, thr4=(), thr6=(), node4=(), node6=(),
+                  slow4=(), slow6=()):
+    parts = structure_script(node, node4, node6)
     parts.append(f"nft flush set {NFT} block4 2>/dev/null")
     parts.append(f"nft flush set {NFT} block6 2>/dev/null")
     if ips4:
