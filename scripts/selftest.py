@@ -34,6 +34,7 @@ import argparse
 import base64
 import hashlib
 import json
+import os
 import pathlib
 import re
 import socket
@@ -52,7 +53,11 @@ NODES = [
     ("NLD-AMS-A1", "185.239.69.219", "id_ed25519", 10818),
     ("USA-IAD-A1", "45.11.230.84", "freevpn_admin", 10858),
 ]
-HOME = "/home/insome"
+# 按当前用户解析,不写死 /home/insome —— 2026-09-24 定的决令是笔记本(WSL2,
+# 用户 arch-gpt--notebook001)要具备与 spark02 同等的运维能力,而写死的家目录
+# 让自检在那台上四个节点全红:密钥读不到,UserKnownHostsFile 也指向不存在的路径,
+# 于是连 host key 校验都一并失败。只用于本地密钥/known_hosts,换成 ~ 是安全的。
+HOME = os.path.expanduser("~")
 XRAY = "/usr/local/bin/xray"
 API = "127.0.0.1:10855"
 BAL = "auto"
