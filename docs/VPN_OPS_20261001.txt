@@ -43,3 +43,4 @@ Windows客户端由原LAX切换到已有IAD配置，先核对账号身份一致�
 - 本机和 Spark 当前原文件为 600、公开副本 644/root，但 root 导出脚本尚待 sudo 认证安装。本机 .codex-work/vpn-repair-20261001/install-metadata-audit.sh；Spark /home/insome/.local/share/panai-vpn-repair/20261001/install-metadata-audit.sh。不能将源码发布视为两端运行时安装完成。
 - 隔离 Requires/After 双服务测试：重启父服务后两者均 active，未复现 TUN 依赖疑点，因此未修改生产依赖。
 - 24小时观察计划截至 2026-10-02 21:12:38 AWST，尚未完成。整机重启需明确维护窗口并核验恢复入口，S2 有 5 台运行虚拟机。
+- 补充严格 TLS 验证：WSL/Spark 不带 -k 时访问 status.in 返回 curl rc60 / verify19（内部根 CA 未受信任）。证书有效期 2026-09-24 至 2028-12-27，SAN 匹配。经已验证 S4 SSH 从 gateway/certs/ca.crt 取得公有 CA，单次 --cacert 严格验证返回 TLS=0、HTTP302；未安装全局信任或改为忽略验证。此为既有内部 HTTPS 信任问题，不是 VPN 断线；普通客户端系统信任仍未整改。
