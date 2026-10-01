@@ -26,7 +26,7 @@ sys.path.insert(0, str(APP_DIR))
 # 于是托盘的重启回落路径调到这里又开始说谎。
 from xray_routing import (                                   # noqa: E402
     auto_pinned_to, has_balancer, must_stay_direct,
-    repair_direct_rules, restore_auto_balancer,
+    repair_direct_rules, restore_auto_balancer, ensure_internal_routes,
 )
 REGISTRY_PATH = APP_DIR / "nodes.json"
 # 内置节点(未登记在 nodes.json 中的两个原始节点)
@@ -122,6 +122,7 @@ def main():
     # 改写把 geoip:private 指到了节点上,之后每次切换都把它当普通代理
     # 规则继续跟着改,错误自我延续,局域网流量一直在隧道里跑。
     repaired = repair_direct_rules(config)
+    ensure_internal_routes(config)
 
     if selected == "AUTO":
         # 拔钉子:把自动入口从"钉死在某出站"改回"交给 balancer"
@@ -146,7 +147,9 @@ def main():
                 rule["outboundTag"] = selected               # 铁律 3
 
     st = os.stat(CONFIG_PATH)
-    shutil.copy2(CONFIG_PATH, f"{CONFIG_PATH}.bak-{time.strftime('%Y%m%d-%H%M%S')}")
+    backup = f"{CONFIG_PATH}.bak-{time.strftime('%Y%m%d-%H%M%S')}"
+    shutil.copy2(CONFIG_PATH, backup)
+    os.chmod(backup, 0o600)
 
     config_dir = os.path.dirname(CONFIG_PATH)
     fd, tmp_path = tempfile.mkstemp(prefix=".config.", suffix=".json", dir=config_dir)
@@ -155,7 +158,7 @@ def main():
             json.dump(config, f, ensure_ascii=False, indent=2)
             f.write("\n")
         os.chown(tmp_path, st.st_uid, st.st_gid)
-        os.chmod(tmp_path, st.st_mode & 0o777)
+        os.chmod(tmp_path, 0o600)
         os.replace(tmp_path, CONFIG_PATH)
     finally:
         if os.path.exists(tmp_path):

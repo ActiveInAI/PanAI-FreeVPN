@@ -127,3 +127,25 @@ def repair_direct_rules(config):
             rule["outboundTag"] = "direct"
             fixed += 1
     return fixed
+
+
+def ensure_internal_routes(config, office_dns="192.168.1.1"):
+    """在所有自动/固定入口之前保护私网及内部域名，并保留公网选路。"""
+    direct = next((o for o in config.get("outbounds", [])
+                   if o.get("tag") == "direct" and o.get("protocol") == "freedom"), None)
+    if direct is None:
+        raise ValueError("缺少 direct freedom 出站，拒绝改写内网路由")
+    private = {"type": "field", "ip": ["geoip:private", "127.0.0.0/8",
+               "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10"],
+               "outboundTag": "direct"}
+    internal = {"type": "field", "domain": ["domain:in.arch-gpt.com",
+                "domain:localhost", "regexp:.*\\.local$"], "outboundTag": "direct"}
+    rules = config.setdefault("routing", {}).setdefault("rules", [])
+    config["routing"]["rules"] = [private, internal] + [
+        r for r in rules if r != private and r != internal]
+    dns = config.setdefault("dns", {})
+    servers = dns.get("servers") or ["localhost"]
+    office = {"address": office_dns, "domains": ["domain:in.arch-gpt.com"],
+              "skipFallback": True}
+    dns["servers"] = [office] + [s for s in servers if s != office]
+    direct.setdefault("settings", {})["domainStrategy"] = "UseIPv4"

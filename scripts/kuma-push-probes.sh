@@ -1,0 +1,116 @@
+#!/bin/bash
+# spark02:~/bin/archgpt-kuma-push — 每分钟探测 S4 所在网段无法直达的对象，成功才向 Uptime Kuma 推送 up（C2）
+# 目标表 ~/.config/archgpt/kuma-push.env（600，每行：推送令牌<TAB>检查<TAB>名称）。检查支持：
+#   ping:<ip>                                  ICMP
+#   <https-url>                                裸 URL，2xx/3xx 即算通
+#   resolve|<host>|<ip>|<url>                  --resolve host:443:ip 再取 url，2xx/3xx（公网产品经指定出口测试，W5）
+#   resolvekw|<host>|<ip>|<url>|<keyword>       同上 + 响应体含 keyword 才算通
+#   httpkw|<url>|<keyword>                      裸 URL + keyword（同机网关等不需要 --resolve 的场景）
+#   wgssh|<vps-ip>                              经 root@<vps-ip>（ssh 已有 known_hosts/密钥）查 `wg show all latest-handshakes`，
+#                                               取 wg-s1 接口最新握手，< 180s 算通（W5 WireGuard 新鲜度，无需 S1 root）
+#   relaylog|<vps-ip>|<logpath>|<window_sec>|<max_new>   经 root@<vps-ip> 数 <logpath> 总行数，与 <window_sec> 秒前的
+#                                               采样比较，新增行数 > <max_new> 才算不通（IAD 中继兜底日志——命中说明
+#                                               WG 隧道又断了、流量正悄悄回落到 LAX，网页级探活测不出这个，见 W1 收尾）
+# 反向心跳兜底：Kuma 在 S4 上，S4/Kuma 整体不可达时 Kuma 自己发不出告警 → 连续 3 分钟连不上 Kuma 就直接经 archgpt-alert 发飞书，恢复时再发一条。
+set -u
+umask 077
+exec 9>"$HOME/.local/state/archgpt-kuma-push.lock"
+flock -n 9 || exit 0
+KUMA="${KUMA_URL:-https://status.in.arch-gpt.com}"
+RES=()
+if [ -n "${KUMA_RESOLVE_ENTRY:-}" ]; then RES=(--resolve "$KUMA_RESOLVE_ENTRY"); fi
+ST="$HOME/.local/state/archgpt-kuma-push"; mkdir -p "$ST"; chmod 700 "$ST"
+
+check_wgssh() {
+  local vps=$1 ts now
+  # ssh 必须 </dev/null：不然它会吃掉外层 while-read 循环共用的 fd0（kuma-push.env 本身），
+  # 导致这一行之后的所有目标从此再也读不到（今天真实踩过：IAD 握手/中继日志两项因此一直没在自动周期推送）
+  ts=$(timeout 12 ssh -o BatchMode=yes -o ConnectTimeout=6 -o StrictHostKeyChecking=yes "root@$vps" \
+       "wg show all latest-handshakes" </dev/null 2>/dev/null | awk '$1=="wg-s1"{print $3}')
+  [ -n "${ts:-}" ] || return 1
+  now=$(date +%s)
+  [ $((now - ts)) -lt 180 ]
+}
+
+check_relaylog() {
+  local vps=$1 path=$2 window=$3 maxnew=$4 tok=$5
+  local sf="$ST/relaylog-$tok" cnt now old_cnt new_lines
+  cnt=$(timeout 12 ssh -o BatchMode=yes -o ConnectTimeout=6 -o StrictHostKeyChecking=yes "root@$vps" \
+        "wc -l < '$path' 2>/dev/null || echo 0" </dev/null 2>/dev/null | tr -dc '0-9')
+  [ -n "${cnt:-}" ] || return 1
+  now=$(date +%s)
+  { [ -f "$sf" ] && awk -v t="$now" -v w="$window" '$1 >= t-w' "$sf"; printf '%s %s\n' "$now" "$cnt"; } > "$sf.tmp"
+  mv "$sf.tmp" "$sf"
+  old_cnt=$(head -1 "$sf" | awk '{print $2}')
+  new_lines=$(( cnt - old_cnt ))
+  [ "$new_lines" -le "$maxnew" ]
+}
+
+probe_target() {
+  local tok=$1 check=$2 name=$3 t0 ms ok code body host ip url kw port expected_ip actual_ip status msg http
+  [ -n "${tok:-}" ] || return
+  t0=$(date +%s%3N)
+  case "$check" in
+    vpn\|*)
+      IFS='|' read -r _ port expected_ip <<<"$check"
+      actual_ip=$(curl --silent --noproxy '' --socks5-hostname "127.0.0.1:$port" --connect-timeout 4 --max-time 8 https://api.ipify.org)
+      [[ "$actual_ip" == "$expected_ip" ]]; ok=$? ;;
+    ping:*)
+      ping -c2 -W2 "${check#ping:}" >/dev/null 2>&1; ok=$? ;;
+    resolve\|*)
+      IFS='|' read -r _ host ip url <<<"$check"
+      code=$(curl -sk --noproxy '*' --resolve "$host:443:$ip" -m 10 -o /dev/null -w '%{http_code}' "$url")
+      [[ "$code" =~ ^[23] ]]; ok=$? ;;
+    resolvekw\|*)
+      IFS='|' read -r _ host ip url kw <<<"$check"
+      body=$(curl -sk --noproxy '*' --resolve "$host:443:$ip" -m 10 "$url")
+      [[ "$body" == *"$kw"* ]]; ok=$? ;;
+    httpkw\|*)
+      IFS='|' read -r _ url kw <<<"$check"
+      body=$(curl -sk --noproxy '*' -m 10 "$url")
+      [[ "$body" == *"$kw"* ]]; ok=$? ;;
+    wgssh\|*)
+      IFS='|' read -r _ vps <<<"$check"
+      check_wgssh "$vps"; ok=$? ;;
+    relaylog\|*)
+      IFS='|' read -r _ vps path window maxnew <<<"$check"
+      check_relaylog "$vps" "$path" "$window" "$maxnew" "$tok"; ok=$? ;;
+    *)
+      code=$(curl -sk --noproxy '*' -m 10 -o /dev/null -w '%{http_code}' "$check"); [[ "$code" =~ ^[23] ]]; ok=$? ;;
+  esac
+  ms=$(( $(date +%s%3N) - t0 ))
+  if [ "$ok" -eq 0 ] || [[ "$check" == vpn\|* ]]; then
+    status=up; msg=OK
+    if [ "$ok" -ne 0 ]; then status=down; msg=egress_probe_failed; fi
+    # curl 从 stdin 读认证 URL，令牌不会出现在进程参数或日志中。
+    http=$(printf 'url = "%s"\n' "$KUMA/api/push/$tok?status=$status&msg=$msg&ping=$ms" | curl -sk --noproxy '*' "${RES[@]}" --max-time 8 -o /dev/null -w '%{http_code}' --config -)
+    printf '%s check_rc=%s push_http=%s\n' "$name" "$ok" "$http"
+  else
+    printf '%s check_rc=%s no_push\n' "$name" "$ok"
+  fi
+}
+running=0
+while IFS=$'\t' read -r tok check name <&3; do
+  [ -n "${tok:-}" ] || continue
+  probe_target "$tok" "$check" "$name" &
+  running=$((running+1))
+  if [ "$running" -ge 4 ]; then wait -n; running=$((running-1)); fi
+done 3< "$HOME/.config/archgpt/kuma-push.env"
+wait
+
+# 上面用 fd3 读目标表而不是 fd0：任何检查函数里再有 ssh/scp 之类会吃 stdin 的命令，都不会再拖累这个循环
+# （今天的教训：wgssh/relaylog 两个新检查类型忘了给 ssh 接 </dev/null，导致它们之后的行全部读不到——两处已单独补，这里再加一层）
+
+code=$(curl -sk --noproxy '*' "${RES[@]}" -m 10 -o /dev/null -w '%{http_code}' "$KUMA/")
+fails=$(cat "$ST/fails" 2>/dev/null || echo 0)
+if [[ "$code" =~ ^[23] ]]; then
+  if [ -f "$ST/alerted" ]; then
+    printf '【Arch-GPT 监控】🟢 恢复：Uptime Kuma（S4 %s）重新可达\n时间：%s\n详情：此前连续 %s 分钟不可达，期间 S4 上的监控无法发告警。' "$KUMA" "$(date '+%F %T')" "$fails" | "$HOME/bin/archgpt-alert" >/dev/null && rm -f "$ST/alerted"
+  fi
+  echo 0 > "$ST/fails"
+else
+  fails=$((fails+1)); echo "$fails" > "$ST/fails"
+  if [ "$fails" -ge 3 ] && [ ! -f "$ST/alerted" ]; then
+    printf '【Arch-GPT 监控】🔴 故障：Uptime Kuma（S4 %s）连续 %s 分钟不可达（HTTP %s）\n时间：%s\n详情：S4 或其网关可能宕机/断网；此期间 S4 上的全部监控不会再发告警，请立即检查 S4。' "$KUMA" "$fails" "$code" "$(date '+%F %T')" | "$HOME/bin/archgpt-alert" >/dev/null && touch "$ST/alerted"
+  fi
+fi

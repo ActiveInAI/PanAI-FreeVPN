@@ -198,6 +198,7 @@ def ensure_rule_sets():
 
 def base_dns(mode):
     servers = [
+        {"type": "udp", "tag": "office", "server": "192.168.1.1"},
         {"type": "fakeip", "tag": "fakeip", "inet4_range": "198.18.0.0/15"},
         {
             "type": "https",
@@ -226,7 +227,7 @@ def base_dns(mode):
             "tls": {"server_name": "dns.google"},
         },
     ]
-    rules = []
+    rules = [{"domain_suffix": ["in.arch-gpt.com"], "action": "route", "server": "office"}]
     if mode == "tun":
         rules.extend(
             [
@@ -285,6 +286,8 @@ def build_config(mode):
 
     route_rules = [
         {"port": 53, "action": "hijack-dns"},
+        {"domain_suffix": ["in.arch-gpt.com"], "action": "resolve", "server": "office", "strategy": "ipv4_only"},
+        {"domain_suffix": ["in.arch-gpt.com"], "action": "route", "outbound": "direct"},
         {"ip_cidr": node_cidrs, "action": "route", "outbound": "direct"},
         {"action": "sniff", "sniffer": ["tls", "http"], "timeout": "300ms"},
         {"ip_is_private": True, "action": "route", "outbound": "direct"},
