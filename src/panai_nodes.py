@@ -23,9 +23,21 @@ USA-IAD-A1 时,面板、订阅、内核、nft 里它都好好的,唯独这三处
 import json
 import re
 import sys
+import os
+import stat
 from pathlib import Path
 
 CLIENT_CONFIG = Path("/etc/xray-client/config.json")
+
+
+def public_config(data):
+    """只导出节点发现需要的字段；认证和传输密钥永不进入用户可读副本。"""
+    return {"inbounds": [{k: ib[k] for k in ("tag", "port") if k in ib}
+                         for ib in data.get("inbounds", [])],
+            "outbounds": [{"tag": ob.get("tag"), "protocol": ob.get("protocol"),
+                           "settings": {"vnext": [{k: v[k] for k in ("address", "port") if k in v}
+                                                  for v in ob.get("settings", {}).get("vnext", [])]}}
+                          for ob in data.get("outbounds", [])]}
 NODE_CODE_RE = re.compile(r"^[A-Z]{3}-[A-Z0-9]{3}-A[0-9]+$")
 
 # 只作显示名与归属地。清单本身不依赖它们 —— 认不出的代码原样显示,
@@ -64,7 +76,16 @@ def nodes_from_client_config(path=None):
     # 默认值在调用时取,不写成 path=CLIENT_CONFIG。默认参数在 def 那一刻求值,
     # 之后再改 CLIENT_CONFIG 也没用 —— 常量看着能改,实际改不动。
     path = Path(path) if path else CLIENT_CONFIG
-    data = json.loads(path.read_text(encoding="utf-8"))
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except PermissionError:
+        if path != CLIENT_CONFIG:
+            raise
+        public = path.with_name("public-config.json")
+        st = public.lstat()
+        if st.st_uid != 0 or st.st_mode & 0o022 or not stat.S_ISREG(st.st_mode):
+            raise PermissionError("节点公开元数据必须是 root 所有且不可由普通用户改写")
+        data = json.loads(public.read_text(encoding="utf-8"))
 
     # 入站 tag 大小写不统一:register-node.py 生成 socks-usa-iad-a1,
     # 早先手工写的是 socks-USA-LAX-A1。一律按小写匹配,否则其中一半
