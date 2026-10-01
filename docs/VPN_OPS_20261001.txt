@@ -35,3 +35,11 @@ Kuma 2.5.5对上一条PENDING/DOWN会进入重试检查，30秒重试早于约61
 本机原有提交已包含在已发布历史中；确认全部11个工作区文件与发布版完全相同后，保存工作区备份和stash，以fast-forward方式对齐main。未重写历史、未丢弃原改动。
 Windows客户端由原LAX切换到已有IAD配置，先核对账号身份一致；持久化选择进入运行配置后，真实出口IP确认IAD，外网204、内部域名302，分流与办公DNS保留。WSL、Spark与服务器实际出口均复核为IAD。显式代理、TUN、服务器共享代理仍按各端用途保留，不能据出口相同断言配置文件逐字节相同。
 本机38项相关测试通过，仓库工作区干净。随后文档提交也需要同步本机、Spark与已发布main。私有运行配置、登录资料、凭据与备份继续不入库。
+
+2026-10-01 21:45 AWST 追加排查（与整机重启验收分开）
+- S2 xray.service 原 StartLimitIntervalSec 放在 Service 节，实际被忽略。已移到 Unit，并明确保持实际生效的 10s / burst 5；仅 daemon-reload，没有重启 Xray。备份 /var/lib/panai-vpn-repair/20261001-214055-audit/xray.service。
+- Spark archgpt-kuma-push.service 增加 deadline.conf：TimeoutStartSec=300s、TimeoutStopSec=10s、KillMode=control-group；仅 user daemon-reload。撤销方式：删除该单个 drop-in 后 user daemon-reload。
+- refresh-client-metadata.py 旧版遇无效 JSON 时 config 保持 644；公共副本内容相同时也不会修复 666。隔离复现后修正解析前收紧原文件，以及检查公共副本类型、属主、权限后原子替换。新增 4 项测试；全仓 146 项测试通过。
+- 本机和 Spark 当前原文件为 600、公开副本 644/root，但 root 导出脚本尚待 sudo 认证安装。本机 .codex-work/vpn-repair-20261001/install-metadata-audit.sh；Spark /home/insome/.local/share/panai-vpn-repair/20261001/install-metadata-audit.sh。不能将源码发布视为两端运行时安装完成。
+- 隔离 Requires/After 双服务测试：重启父服务后两者均 active，未复现 TUN 依赖疑点，因此未修改生产依赖。
+- 24小时观察计划截至 2026-10-02 21:12:38 AWST，尚未完成。整机重启需明确维护窗口并核验恢复入口，S2 有 5 台运行虚拟机。
