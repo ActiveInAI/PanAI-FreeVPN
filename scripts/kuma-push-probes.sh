@@ -1,5 +1,5 @@
 #!/bin/bash
-# spark02:~/bin/archgpt-kuma-push — 每分钟探测 S4 所在网段无法直达的对象，成功才向 Uptime Kuma 推送 up（C2）
+# 每分钟探测；VPN显式上报状态，单个IP查询站失败会用独立站点复核。
 # 目标表 ~/.config/archgpt/kuma-push.env（600，每行：推送令牌<TAB>检查<TAB>名称）。检查支持：
 #   ping:<ip>                                  ICMP
 #   <https-url>                                裸 URL，2xx/3xx 即算通
@@ -47,14 +47,25 @@ check_relaylog() {
 }
 
 probe_target() {
-  local tok=$1 check=$2 name=$3 t0 ms ok code body host ip url kw port expected_ip actual_ip status msg http
+  local tok=$1 check=$2 name=$3 t0 ms ok code body host ip url kw port expected_ip actual_ip status msg http probe_msg provider rc mismatch=0
   [ -n "${tok:-}" ] || return
   t0=$(date +%s%3N)
   case "$check" in
     vpn\|*)
       IFS='|' read -r _ port expected_ip <<<"$check"
-      actual_ip=$(curl --silent --noproxy '' --socks5-hostname "127.0.0.1:$port" --connect-timeout 4 --max-time 8 https://api.ipify.org)
-      [[ "$actual_ip" == "$expected_ip" ]]; ok=$? ;;
+      ok=1; probe_msg=egress_probe_failed
+      for provider in https://api.ipify.org https://checkip.amazonaws.com; do
+        actual_ip=$(curl --silent --noproxy '' --socks5-hostname "127.0.0.1:$port" --connect-timeout 6 --max-time 10 "$provider"); rc=$?
+        printf '%s provider=%s rc=%s\n' "$name" "${provider#https://}" "$rc"
+        if [ "$rc" -eq 0 ] && [[ "$actual_ip" == "$expected_ip" ]]; then
+          ok=0; probe_msg=OK; break
+        fi
+        if [ "$rc" -eq 0 ] && [[ "$actual_ip" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then mismatch=1; fi
+      done
+      if [ "$ok" -ne 0 ] && [ "$mismatch" -eq 0 ]; then
+        code=$(curl --silent --noproxy '' --socks5-hostname "127.0.0.1:$port" --connect-timeout 6 --max-time 10 -o /dev/null -w '%{http_code}' https://www.google.com/generate_204); rc=$?
+        if [ "$rc" -eq 0 ] && [ "$code" = 204 ]; then ok=0; probe_msg=HTTPS_OK_IP_CHECK_UNAVAILABLE; fi
+      elif [ "$ok" -ne 0 ]; then probe_msg=egress_ip_mismatch; fi ;;
     ping:*)
       ping -c2 -W2 "${check#ping:}" >/dev/null 2>&1; ok=$? ;;
     resolve\|*)
@@ -82,6 +93,7 @@ probe_target() {
   if [ "$ok" -eq 0 ] || [[ "$check" == vpn\|* ]]; then
     status=up; msg=OK
     if [ "$ok" -ne 0 ]; then status=down; msg=egress_probe_failed; fi
+    if [[ "$check" == vpn\|* ]]; then msg=$probe_msg; fi
     # curl 从 stdin 读认证 URL，令牌不会出现在进程参数或日志中。
     http=$(printf 'url = "%s"\n' "$KUMA/api/push/$tok?status=$status&msg=$msg&ping=$ms" | curl -sk --noproxy '*' "${RES[@]}" --max-time 8 -o /dev/null -w '%{http_code}' --config -)
     printf '%s check_rc=%s push_http=%s\n' "$name" "$ok" "$http"
