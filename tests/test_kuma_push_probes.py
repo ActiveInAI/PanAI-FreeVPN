@@ -8,6 +8,36 @@ SCRIPT = Path(__file__).resolve().parents[1] / 'scripts/kuma-push-probes.sh'
 
 
 class MonitorTests(unittest.TestCase):
+    def exercise_wg(self, scenario):
+        with tempfile.TemporaryDirectory() as name:
+            home=Path(name)
+            (home/'.local/state').mkdir(parents=True)
+            (home/'.config/archgpt').mkdir(parents=True)
+            (home/'.config/archgpt/kuma-push.env').write_text('test-placeholder\twgssh|93.179.112.188\tWG test\n')
+            bin_dir=home/'bin';bin_dir.mkdir()
+            ssh=bin_dir/'ssh'
+            ssh.write_text('''#!/bin/bash
+n=$(cat "$HOME/attempts" 2>/dev/null || echo 0); n=$((n+1)); echo "$n" > "$HOME/attempts"
+if [[ "$TEST_SCENARIO" == auth ]]; then echo 'Permission denied (publickey)' >&2; exit 255; fi
+if [[ "$TEST_SCENARIO" == timeout || ( "$TEST_SCENARIO" == recovered && "$n" == 1 ) ]]; then exit 124; fi
+if [[ "$TEST_SCENARIO" == invalid ]]; then exit 0; fi
+age=10; if [[ "$TEST_SCENARIO" == stale ]]; then age=200; fi
+printf 'wg-s1 fake-public-key %s\\n' "$(( $(date +%s)-age ))"
+''');ssh.chmod(0o700)
+            curl=bin_dir/'curl'
+            curl.write_text('''#!/bin/bash
+if [[ "$*" == *--config* ]]; then
+ input=$(cat); printf '%s' "$input" > "$HOME/push-input"
+ if [[ "$input" == *status=down* ]]; then printf down > "$HOME/push-status"; else printf up > "$HOME/push-status"; fi
+fi
+printf 200
+''');curl.chmod(0o700)
+            result=subprocess.run(['bash',str(SCRIPT)],env=dict(os.environ,HOME=name,PATH=str(bin_dir)+':'+os.environ['PATH'],TEST_SCENARIO=scenario),capture_output=True,text=True,timeout=10)
+            self.assertEqual(result.returncode,0,result.stderr)
+            self.assertNotIn('fake-public-key',result.stdout+result.stderr)
+            self.assertNotIn('test-placeholder',result.stdout+result.stderr)
+            return ((home/'push-status').read_text(),int((home/'attempts').read_text()),(home/'push-input').read_text(),result.stdout)
+
     def exercise_api(self, scenario, script=SCRIPT):
         with tempfile.TemporaryDirectory() as name:
             home = Path(name)
@@ -126,6 +156,31 @@ else printf '200'; fi
 
     def test_api_json_status_is_checked_exactly(self):
         self.assertEqual(self.exercise_api('wrong_status')[:2], ('down', 1))
+
+    def test_wg_fresh_handshake_is_reported(self):
+        status,attempts,_,log=self.exercise_wg('fresh')
+        self.assertEqual((status,attempts),('up',1))
+        self.assertIn('handshake_age=',log)
+
+    def test_wg_ssh_timeout_rechecks_once(self):
+        self.assertEqual(self.exercise_wg('recovered')[:2],('up',2))
+
+    def test_wg_transport_failure_has_explicit_observer_status(self):
+        status,attempts,payload,_=self.exercise_wg('timeout')
+        self.assertEqual((status,attempts),('down',2))
+        self.assertIn('msg=wg_observer_transport_failed',payload)
+
+    def test_wg_auth_failure_is_not_retried(self):
+        status,attempts,payload,_=self.exercise_wg('auth')
+        self.assertEqual((status,attempts),('down',1))
+        self.assertIn('msg=wg_observer_auth_failed',payload)
+
+    def test_wg_stale_or_invalid_data_is_not_retried(self):
+        for scenario,reason in [('stale','wg_handshake_stale'),('invalid','wg_observer_invalid_peer_data')]:
+            with self.subTest(scenario=scenario):
+                status,attempts,payload,_=self.exercise_wg(scenario)
+                self.assertEqual((status,attempts),('down',1))
+                self.assertIn('msg='+reason,payload)
 
 
 if __name__ == '__main__':

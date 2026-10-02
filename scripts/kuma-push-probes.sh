@@ -23,6 +23,38 @@ ST="$HOME/.local/state/archgpt-kuma-push"; mkdir -p "$ST"; chmod 700 "$ST"
 
 check_wgssh() {
   local vps=$1 ts now
+  if [ "$vps" = 93.179.112.188 ]; then
+    local attempt raw errors ssh_rc age started elapsed reason
+    raw=$(mktemp "$ST/wg-query.XXXXXX") || { probe_msg=wg_observer_setup_failed; return 1; }
+    errors=$(mktemp "$ST/wg-error.XXXXXX") || { rm -f "$raw"; probe_msg=wg_observer_setup_failed; return 1; }
+    for attempt in 1 2; do
+      started=$(date +%s%3N)
+      timeout 12 ssh -F "$HOME/.ssh/config" -o BatchMode=yes -o ConnectTimeout=6 -o StrictHostKeyChecking=yes "root@$vps" \
+        'wg show all latest-handshakes' </dev/null >"$raw" 2>"$errors"; ssh_rc=$?
+      elapsed=$(( $(date +%s%3N) - started ))
+      if [ "$ssh_rc" = 0 ]; then
+        ts=$(awk '$1=="wg-s1" {print $3}' "$raw")
+        if ! [[ "$ts" =~ ^[0-9]+$ ]]; then reason=wg_observer_invalid_peer_data
+        else
+          now=$(date +%s); age=$((now - ts))
+          printf '%s attempt=%s ssh_rc=0 handshake_age=%s elapsed_ms=%s\n' "$name" "$attempt" "$age" "$elapsed"
+          if [ "$ts" -gt 0 ] && [ "$age" -ge 0 ] && [ "$age" -lt 180 ]; then
+            rm -f "$raw" "$errors"; probe_msg=OK; return 0
+          fi
+          reason=wg_handshake_stale
+        fi
+      elif grep -Eq 'Permission denied|Host key verification failed|REMOTE HOST IDENTIFICATION HAS CHANGED' "$errors"; then
+        reason=wg_observer_auth_failed
+      elif [ "$ssh_rc" = 124 ] || grep -Eq 'Connection timed out|Connection refused|Connection reset|Network is unreachable' "$errors"; then
+        reason=wg_observer_transport_failed
+      else reason=wg_observer_command_failed; fi
+      printf '%s attempt=%s ssh_rc=%s reason=%s elapsed_ms=%s\n' "$name" "$attempt" "$ssh_rc" "$reason" "$elapsed"
+      probe_msg=$reason
+      if [ "$attempt" = 1 ] && [ "$reason" = wg_observer_transport_failed ]; then continue; fi
+      break
+    done
+    rm -f "$raw" "$errors"; return 1
+  fi
   # ssh 必须 </dev/null：不然它会吃掉外层 while-read 循环共用的 fd0（kuma-push.env 本身），
   # 导致这一行之后的所有目标从此再也读不到（今天真实踩过：IAD 握手/中继日志两项因此一直没在自动周期推送）
   ts=$(timeout 12 ssh -o BatchMode=yes -o ConnectTimeout=6 -o StrictHostKeyChecking=yes "root@$vps" \
@@ -110,6 +142,7 @@ probe_target() {
       [[ "$body" == *"$kw"* ]]; ok=$? ;;
     wgssh\|*)
       IFS='|' read -r _ vps <<<"$check"
+      if [ "$vps" = 93.179.112.188 ]; then report_failure=1; fi
       check_wgssh "$vps"; ok=$? ;;
     relaylog\|*)
       IFS='|' read -r _ vps path window maxnew <<<"$check"
