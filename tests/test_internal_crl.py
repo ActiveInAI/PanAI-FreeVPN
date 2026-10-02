@@ -2,6 +2,8 @@ import importlib.util
 from datetime import datetime, timedelta, timezone
 import os
 import json
+import re
+import subprocess
 from pathlib import Path
 import tempfile
 import unittest
@@ -30,6 +32,7 @@ class InternalCrlTests(unittest.TestCase):
                   .not_valid_after(cls.now + timedelta(days=20))
                   .add_extension(x509.KeyUsage(False, False, False, False, False,
                                               True, True, False, False), True)
+                  .add_extension(x509.SubjectKeyIdentifier.from_public_key(cls.key.public_key()), False)
                   .sign(cls.key, hashes.SHA256()))
 
     def validate(self, crl, now=None, minimum=0):
@@ -132,6 +135,36 @@ class InternalCrlTests(unittest.TestCase):
                     crlmod.main()
                 install.assert_called_once()
             self.assertTrue((state / 'pending.json').exists())
+
+    def test_actual_installer_number_format_is_accepted_by_openssl(self):
+        installer = SCRIPT.with_name('install-root-crl.sh').read_text()
+        formatter = re.search(r"printf -v next_hex.*?> /var/lib/archgpt-pki/crlnumber", installer, re.S).group(0)
+        config = re.search(r"cat > /etc/archgpt-pki/openssl.cnf <<'EOF'\n(.*?)\nEOF", installer, re.S).group(1)
+        with tempfile.TemporaryDirectory() as root:
+            base = Path(root)
+            (base / 'ca-key').write_bytes(self.key.private_bytes(serialization.Encoding.PEM,
+                serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))
+            (base / 'ca-key').chmod(0o600)
+            (base / 'ca.crt').write_bytes(self.ca.public_bytes(serialization.Encoding.PEM))
+            (base / 'index.txt').write_text('')
+            config = config.replace('/var/lib/archgpt-pki', root).replace('/etc/archgpt-pki', root)
+            config = config.replace('$ENV::CREDENTIALS_DIRECTORY', root)
+            (base / 'openssl.cnf').write_text(config)
+            for previous in [0, 5, 255, 4095]:
+                code = formatter.replace('/var/lib/archgpt-pki/crlnumber', str(base / 'crlnumber'))
+                subprocess.run(['bash', '-c', code], env=dict(os.environ, number=str(previous)),
+                               check=True, capture_output=True, timeout=5)
+                hex_number = (base / 'crlnumber').read_text().strip()
+                self.assertEqual(len(hex_number) % 2, 0)
+                self.assertEqual(int(hex_number, 16), previous + 1)
+                result = subprocess.run(['openssl', 'ca', '-batch', '-config', str(base / 'openssl.cnf'),
+                                         '-gencrl', '-out', str(base / 'result.pem')],
+                                        capture_output=True, timeout=10)
+                self.assertEqual(result.returncode, 0, 'Actual installer seed rejected by OpenSSL')
+                generated = x509.load_pem_x509_crl((base / 'result.pem').read_bytes())
+                self.assertTrue(generated.is_signature_valid(self.key.public_key()))
+                self.assertEqual(generated.extensions.get_extension_for_class(x509.CRLNumber)
+                                 .value.crl_number, previous + 1)
 
 
 if __name__ == '__main__':

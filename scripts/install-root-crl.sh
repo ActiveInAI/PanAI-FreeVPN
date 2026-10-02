@@ -35,7 +35,9 @@ install -o root -g root -m 644 "$ca/ca.crt" /etc/archgpt-pki/ca.crt
 systemd-creds encrypt --with-key=host --name=ca-key "$ca/ca.key" /etc/credstore.encrypted/archgpt-ca-key.cred
 chmod 400 /etc/credstore.encrypted/archgpt-ca-key.cred
 : > /var/lib/archgpt-pki/index.txt
-printf '%X\n' "$((number+1))" > /var/lib/archgpt-pki/crlnumber
+printf -v next_hex '%X' "$((number+1))"
+if (( ${#next_hex} % 2 )); then next_hex="0$next_hex"; fi
+printf '%s\n' "$next_hex" > /var/lib/archgpt-pki/crlnumber
 cat > /etc/archgpt-pki/openssl.cnf <<'EOF'
 [ca]
 default_ca=authority
@@ -81,6 +83,7 @@ Persistent=true
 [Install]
 WantedBy=timers.target
 EOF
+chmod 644 /etc/systemd/system/archgpt-root-crl.service /etc/systemd/system/archgpt-root-crl.timer
 systemd-analyze verify /etc/systemd/system/archgpt-root-crl.service /etc/systemd/system/archgpt-root-crl.timer
 systemctl daemon-reload
 systemctl start archgpt-root-crl.service

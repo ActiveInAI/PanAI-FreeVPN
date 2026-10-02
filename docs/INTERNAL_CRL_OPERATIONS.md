@@ -77,6 +77,20 @@ sudo bash ~/dev/PanAI-FreeVPN/scripts/retire-root-crl-plaintext.sh --confirm-ret
 
 ## 回滚与观察
 
+2026-10-02 安装恢复：初版安装脚本使用 `%X` 输出CRL编号，编号小于16
+时会生成单个十六进制字符；OpenSSL ASN.1整数解析拒绝它（`short line`）。
+已改为完整字节表示，并用实际安装脚本的格式化片段测试0、5、255、4095
+及真实OpenSSL签发。已经部分安装的主机不要重跑初装或重置数据库，执行：
+
+```bash
+sudo bash ~/dev/PanAI-FreeVPN/scripts/repair-root-crl-number.sh
+```
+
+恢复脚本只为奇数长度的现有编号补前导0，保留数值、先备份，再启动新签发
+任务并核验签名、启用定时器。既有加密凭据和CA数据库不重建，原明文不删除。
+主机密钥“不位于加密介质”的提示说明软件主机密钥保护的限制，不是此次
+CRL编号解析失败的原因。
+
 - root安装失败时保留原明文和旧流程，不自动重试或删除源文件；检查已创建
   的固定路径及服务结果再处理。普通签发失败不覆盖既有公开CRL。
 - 切回用户流程的副本在 `~/.local/state/archgpt-internal-crl/client-backup/`。
