@@ -46,8 +46,31 @@ check_relaylog() {
   [ "$new_lines" -le "$maxnew" ]
 }
 
+check_api_healthz() {
+  local attempt tmp metrics curl_rc http_code
+  tmp=$(mktemp "$ST/api-health.XXXXXX") || { ok=1; probe_msg=api_probe_setup_failed; return; }
+  ok=1; probe_msg=api_probe_failed
+  for attempt in 1 2; do
+    metrics=$(curl --silent --noproxy '*' --resolve "$host:443:$ip" --connect-timeout 4 --max-time 10 \
+      -o "$tmp" -w '%{http_code} %{time_connect} %{time_starttransfer} %{time_total}' "$url"); curl_rc=$?
+    http_code=${metrics%% *}
+    printf '%s attempt=%s curl_rc=%s http=%s connect_ttfb_total=%s\n' "$name" "$attempt" "$curl_rc" "$http_code" "${metrics#* }"
+    if [ "$curl_rc" -eq 0 ] && [[ "$http_code" =~ ^[23][0-9][0-9]$ ]] && jq -e --arg expected "$kw" '.status == $expected' "$tmp" >/dev/null 2>&1; then
+      ok=0; probe_msg=OK; break
+    fi
+    probe_msg="api_probe_failed_rc${curl_rc}_http${http_code:-000}"
+    # Retry only one identified transient GET failure. Auth, certificate and
+    # keyword/response validation failures are terminal for this sample.
+    if [ "$attempt" = 1 ] && { [[ "$curl_rc" =~ ^(7|28|52|56)$ ]] || { [ "$curl_rc" = 0 ] && [[ "$http_code" =~ ^(502|503|504)$ ]]; }; }; then
+      continue
+    fi
+    break
+  done
+  rm -f "$tmp"
+}
+
 probe_target() {
-  local tok=$1 check=$2 name=$3 t0 ms ok code body host ip url kw port expected_ip actual_ip status msg http probe_msg provider rc mismatch=0
+  local tok=$1 check=$2 name=$3 t0 ms ok code body host ip url kw port expected_ip actual_ip status msg http probe_msg provider rc mismatch=0 report_failure=0
   [ -n "${tok:-}" ] || return
   t0=$(date +%s%3N)
   case "$check" in
@@ -74,8 +97,13 @@ probe_target() {
       [[ "$code" =~ ^[23] ]]; ok=$? ;;
     resolvekw\|*)
       IFS='|' read -r _ host ip url kw <<<"$check"
-      body=$(curl -sk --noproxy '*' --resolve "$host:443:$ip" -m 10 "$url")
-      [[ "$body" == *"$kw"* ]]; ok=$? ;;
+      if [ "$host" = api.arch-gpt.com ] && [ "$url" = https://api.arch-gpt.com/healthz ]; then
+        report_failure=1
+        check_api_healthz
+      else
+        body=$(curl -sk --noproxy '*' --resolve "$host:443:$ip" -m 10 "$url")
+        [[ "$body" == *"$kw"* ]]; ok=$?
+      fi ;;
     httpkw\|*)
       IFS='|' read -r _ url kw <<<"$check"
       body=$(curl -sk --noproxy '*' -m 10 "$url")
@@ -90,10 +118,10 @@ probe_target() {
       code=$(curl -sk --noproxy '*' -m 10 -o /dev/null -w '%{http_code}' "$check"); [[ "$code" =~ ^[23] ]]; ok=$? ;;
   esac
   ms=$(( $(date +%s%3N) - t0 ))
-  if [ "$ok" -eq 0 ] || [[ "$check" == vpn\|* ]]; then
+  if [ "$ok" -eq 0 ] || [[ "$check" == vpn\|* ]] || [ "$report_failure" = 1 ]; then
     status=up; msg=OK
     if [ "$ok" -ne 0 ]; then status=down; msg=egress_probe_failed; fi
-    if [[ "$check" == vpn\|* ]]; then msg=$probe_msg; fi
+    if [[ "$check" == vpn\|* ]] || [ "$report_failure" = 1 ]; then msg=$probe_msg; fi
     # curl 从 stdin 读认证 URL，令牌不会出现在进程参数或日志中。
     http=$(printf 'url = "%s"\n' "$KUMA/api/push/$tok?status=$status&msg=$msg&ping=$ms" | curl -sk --noproxy '*' "${RES[@]}" --max-time 8 -o /dev/null -w '%{http_code}' --config -)
     printf '%s check_rc=%s push_http=%s\n' "$name" "$ok" "$http"

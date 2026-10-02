@@ -8,6 +8,44 @@ SCRIPT = Path(__file__).resolve().parents[1] / 'scripts/kuma-push-probes.sh'
 
 
 class MonitorTests(unittest.TestCase):
+    def exercise_api(self, scenario, script=SCRIPT):
+        with tempfile.TemporaryDirectory() as name:
+            home = Path(name)
+            (home / '.local/state').mkdir(parents=True)
+            (home / '.config/archgpt').mkdir(parents=True)
+            (home / '.config/archgpt/kuma-push.env').write_text(
+                'test-placeholder\tresolvekw|api.arch-gpt.com|192.0.2.1|https://api.arch-gpt.com/healthz|ok\tAPI test\n')
+            bin_dir = home / 'bin'; bin_dir.mkdir()
+            curl = bin_dir / 'curl'
+            curl.write_text('''#!/bin/bash
+if [[ "$*" == *--config* ]]; then
+  input=$(cat)
+  if [[ "$input" == *status=down* ]]; then printf down > "$HOME/push-status"; else printf up > "$HOME/push-status"; fi
+  printf 200
+elif [[ "$*" == *--resolve* ]]; then
+  n=$(cat "$HOME/attempts" 2>/dev/null || echo 0); n=$((n+1)); echo "$n" > "$HOME/attempts"
+  output=''; while [ "$#" -gt 0 ]; do
+    if [ "$1" = -o ]; then output=$2; shift; fi; shift
+  done
+  code=200; rc=0; body='{"status":"ok"}'
+  if [[ "$TEST_SCENARIO" == down || ( "$TEST_SCENARIO" == recovered && "$n" == 1 ) ]]; then code=000; rc=28; body=''; fi
+  if [[ "$TEST_SCENARIO" == bad_http ]]; then code=500; fi
+  if [[ "$TEST_SCENARIO" == auth ]]; then code=403; fi
+  if [[ "$TEST_SCENARIO" == cert ]]; then code=000; rc=60; body=''; fi
+  if [[ "$TEST_SCENARIO" == keyword ]]; then body='unhealthy'; fi
+  if [[ "$TEST_SCENARIO" == wrong_status ]]; then body='{"status":"not_ok"}'; fi
+  if [ -n "$output" ]; then printf '%s' "$body" > "$output"; printf '%s 0.01 0.02 0.03' "$code"; else printf '%s' "$body"; fi
+  exit "$rc"
+else printf 200; fi
+''')
+            curl.chmod(0o700)
+            env = dict(os.environ, HOME=name, PATH=str(bin_dir)+':'+os.environ['PATH'], TEST_SCENARIO=scenario)
+            result = subprocess.run(['bash', str(script)], env=env, capture_output=True, text=True, timeout=10)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertNotIn('test-placeholder', result.stdout+result.stderr)
+            status = (home/'push-status').read_text() if (home/'push-status').exists() else 'missing'
+            return status, int((home/'attempts').read_text()), result.stdout
+
     def exercise(self, scenario):
         with tempfile.TemporaryDirectory() as name:
             home = Path(name)
@@ -63,6 +101,31 @@ else printf '200'; fi
 
     def test_returned_wrong_egress_ip_is_not_hidden_by_https_success(self):
         self.assertEqual(self.exercise('mismatch')[0], 'down')
+
+    def test_api_transient_timeout_has_one_bounded_recheck(self):
+        status, attempts, log = self.exercise_api('recovered')
+        self.assertEqual((status, attempts), ('up', 2))
+        self.assertIn('attempt=1 curl_rc=28 http=000', log)
+        self.assertIn('attempt=2 curl_rc=0 http=200', log)
+
+    def test_api_confirmed_failure_is_explicitly_reported(self):
+        status, attempts, log = self.exercise_api('down')
+        self.assertEqual((status, attempts), ('down', 2))
+        self.assertIn('push_http=200', log)
+
+    def test_api_http_error_cannot_pass_just_because_body_contains_ok(self):
+        self.assertEqual(self.exercise_api('bad_http')[:2], ('down', 1))
+
+    def test_api_auth_and_certificate_failures_are_not_retried(self):
+        for scenario in ['auth','cert']:
+            with self.subTest(scenario=scenario):
+                self.assertEqual(self.exercise_api(scenario)[:2], ('down', 1))
+
+    def test_api_keyword_failure_is_not_retried(self):
+        self.assertEqual(self.exercise_api('keyword')[:2], ('down', 1))
+
+    def test_api_json_status_is_checked_exactly(self):
+        self.assertEqual(self.exercise_api('wrong_status')[:2], ('down', 1))
 
 
 if __name__ == '__main__':
