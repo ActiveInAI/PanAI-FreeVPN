@@ -20,8 +20,6 @@ timeout 30 "${ssh_cmd[@]}" "set -eu; test ! -e /etc/archgpt-pki; test ! -e $stag
 install -d -m 700 "$backup"
 systemctl is-enabled archgpt-root-crl.timer > "$backup/root-timer.before"
 "${user_systemctl[@]}" is-enabled archgpt-internal-crl.timer > "$backup/user-timer.before"
-systemctl stop archgpt-root-crl.timer
-"${user_systemctl[@]}" stop archgpt-internal-crl.timer
 phase=staging
 recover_before_activation() {
     if [ "$phase" = staging ]; then
@@ -33,6 +31,8 @@ recover_before_activation() {
     fi
 }
 trap recover_before_activation ERR
+systemctl stop archgpt-root-crl.timer
+"${user_systemctl[@]}" stop archgpt-internal-crl.timer
 test "$(systemctl show archgpt-root-crl.service -p ActiveState --value)" = inactive
 test "$("${user_systemctl[@]}" show archgpt-internal-crl.service -p ActiveState --value)" = inactive
 tar --numeric-owner -czf "$backup/public-database.before.tar.gz" -C / etc/archgpt-pki var/lib/archgpt-pki
