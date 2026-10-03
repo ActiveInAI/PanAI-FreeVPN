@@ -117,8 +117,12 @@ CRL编号解析失败的原因。
 目标签发、发布及哈希读回通过后才启用目标定时器、禁用Notebook旧任务。
 加密原件仍保留用于恢复，不能将目标暂存/程序存在说成迁移完成。
 
-S4目前只授权Notebook管理公钥；新增S2仅限公开ca.crt/ca.crl的强制命令授权
-按原方案须另行具体确认。`receive-root-crl.py`验证固定CA指纹、签名、时间、
+S4受限S2发布公钥已按用户继续执行授权安装，实际公开CRL8发布和哈希读回通过。
+TrueNAS `/usr`只读，接收器采用现有root700目录中的
+`/mnt/tank/backup/bin/archgpt-crl-receiver.py`，不改只读系统分区。
+原authorized_keys备份在truenas_admin的`.local/state/archgpt-pki-publish-20261003/`。
+强制命令已负向核验普通shell、TCP转发和私钥字段拒绝；仅允许公开文件接口。
+`receive-root-crl.py`验证固定CA指纹、签名、时间、
 CRL编号与同编号内容一致性；输入大小和总时限受限，只允许两项公开文件。
 `publish-root-crl.py`在写之前保存私有receipt，结果未知时仅读哈希对账，不盲目重放；
 认证/主机身份失败留下阻止自动重试的标记。原CA指纹、数据库、业务证书不变。
@@ -126,7 +130,15 @@ CRL编号与同编号内容一致性；输入大小和总时限受限，只允�
 备份/失败：迁移检查点存在即拒绝重跑；激活前失败恢复原两个timer，目标暂存
 须对账。激活结果不明时保持旧timer停止，先确认目标状态，防止双签；不得
 因为失败而直接从旧编号重新签发。回迁须采用目标最新编号与吊销库。
-这些程序的校验/未知结果/认证失败边界已测试；实际跨主机迁移仍待sudo和发布授权。
+这些程序的校验/未知结果/认证失败边界已测试；实际跨主机签发迁移仅待Notebook真实sudo认证。
+
+由CA持有者在Notebook WSL执行已批准的固定迁移：
+
+```bash
+sudo bash ~/dev/PanAI-FreeVPN/scripts/migrate-root-crl-to-s2.sh --confirm-migrate
+```
+
+成功输出不替代后续S2签发/分发、NAS签名编号、Windows严格访问及旧timer停用核验。
 
 ## AKL复核
 

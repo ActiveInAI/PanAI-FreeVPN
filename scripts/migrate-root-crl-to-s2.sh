@@ -16,7 +16,7 @@ test -z "$(find /etc/archgpt-pki /var/lib/archgpt-pki -type l -print -quit)"
 test -z "$(find /etc/archgpt-pki /var/lib/archgpt-pki -type f -iname '*key*' -print -quit)"
 backup=/var/lib/panai-vpn-repair/20261003-pki-migration
 test ! -e "$backup" || { echo 'Migration checkpoint exists; reconcile before retry'; exit 1; }
-timeout 30 "${ssh_cmd[@]}" "set -eu; test ! -e /etc/archgpt-pki; test ! -e $stage/incoming.cred; /usr/bin/python3 $stage/publish-root-crl.py --preflight"
+timeout 30 "${ssh_cmd[@]}" "set -eu; test ! -e /etc/archgpt-pki; test ! -e $stage/incoming.cred; test ! -e $stage/validation-pending.json; /usr/bin/python3 $stage/publish-root-crl.py --preflight"
 install -d -m 700 "$backup"
 systemctl is-enabled archgpt-root-crl.timer > "$backup/root-timer.before"
 "${user_systemctl[@]}" is-enabled archgpt-internal-crl.timer > "$backup/user-timer.before"
