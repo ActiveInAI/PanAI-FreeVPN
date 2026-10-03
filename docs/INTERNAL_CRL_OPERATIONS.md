@@ -12,8 +12,8 @@ CRL 安装到当前用户 CA 库后，默认严格 curl 的域名/IP访问均为
 - S4 Kuma现有持久化静态目录 `upload/archgpt-pki/` 提供
   `https://status.in.arch-gpt.com/upload/archgpt-pki/ca.crl` 与 `ca.crt`。
   不修改网关配置、不重启容器。下载后必须独立核验 CA 指纹、CRL签名和有效期。
-- 本机每日用户任务只分发root签发的公开CRL到S4并更新Windows当前用户。
-  root加密凭据签发器已安装，原明文密钥已按用户明确确认退休。
+- 常在线S2每日03:10以root加密凭据签发，03:15经受限通道发布公开CRL到S4。
+  Notebook旧两个定时器已停用；原明文密钥已按用户明确确认退休，加密恢复副本保留。
 - Windows独立同步脚本 `scripts/sync-internal-crl.ps1`：直接从NAS下载，
   无需WSL或本地代理；使用CryptoAPI验证签名和时间，拒绝旧版覆盖新版。
   当前用户与机器级更新均已安装；管理员实测SYSTEM任务LastTaskResult=0。
@@ -48,7 +48,7 @@ sudo bash ~/dev/PanAI-FreeVPN/scripts/retire-root-crl-plaintext.sh --confirm-ret
 
 程序核验加密凭据、签发结果和用户分发产物一致后，只删除上述旧文件。
 不声称能从WSL虚拟磁盘、快照或已有备份中安全擦除历史数据。
-迁移后签发仍在本机WSL；Windows客户端下载不再依赖WSL。
+原阶段签发位于本机WSL；2026-10-03已完成迁至S2（见下文）。Windows下载不依赖WSL。
 若签发源超过7天不可用，CRL会过期，客户端应拒绝严格验证，不能无限延长有效期。
 
 ## Windows机器级更新（本机已完成，其他终端为安装参考）
@@ -105,12 +105,12 @@ CRL编号解析失败的原因。
 
 2026-10-03当前核验：root签发与用户分发Result=success/0；NAS下载的CRL签名
 验证通过，第8版，截止2026-10-09 19:10 UTC，与本机公开产物一致。
-签发/发布仍依赖Notebook WSL；迁移至常在线主机需要单独审阅凭据与服务迁移。
+该段为迁移前快照；最新签发/发布源已经是S2，见下文实际验收。
 
-## 迁至常在线S2（已批准方案，尚未实际迁移）
+## 迁至常在线S2（已实际完成并验收）
 
 2026-10-03用户确认迁移方案C。S2的systemd257、systemd-creds、OpenSSL已预检，
-固定主机密钥文件与目标激活/发布程序已放在root私有暂存目录；尚未传入CA凭据。
+固定主机密钥文件、加密CA凭据、原吊销数据库和CRL递增编号已迁移并核对。
 `migrate-root-crl-to-s2.sh`须CA持有者在Notebook通过真实sudo认证运行。
 它先检查S2→S4受限发布通道，再冻结旧两个定时器，迁移原吊销库与编号，
 仅用受保护管道经固定SSH传输密钥并在S2重新主机加密，不生成磁盘明文。
@@ -130,9 +130,15 @@ CRL编号与同编号内容一致性；输入大小和总时限受限，只允�
 备份/失败：迁移检查点存在即拒绝重跑；激活前失败恢复原两个timer，目标暂存
 须对账。激活结果不明时保持旧timer停止，先确认目标状态，防止双签；不得
 因为失败而直接从旧编号重新签发。回迁须采用目标最新编号与吊销库。
-这些程序的校验/未知结果/认证失败边界已测试；实际跨主机签发迁移仅待Notebook真实sudo认证。
+用户已在Notebook通过真实sudo认证完成迁移。S2两服务Result=success/0，两个
+timer enabled/active；Notebook两个旧timer disabled/inactive。加密凭据400/root。
+初次签发第9版；在旧任务停用后另运行一次S2签发/发布，第10版独立完成，
+NAS签名核验通过且SHA256与S2完全一致，有效至2026-10-10 11:06:23 UTC。
+Windows当前用户已读回第10版；默认严格curl302/verify0。
+机器级库当前仍第8版（仍有效），其下一次计划任务刷新尚未实际验收；不冒称机器缓存已更新。
+软件主机密钥保护不等于TPM/HSM，未声称加密物理介质或历史备份不可恢复。
 
-由CA持有者在Notebook WSL执行已批准的固定迁移：
+以下为已执行的参考命令，检查点存在时禁止重跑：
 
 ```bash
 sudo bash ~/dev/PanAI-FreeVPN/scripts/migrate-root-crl-to-s2.sh --confirm-migrate
