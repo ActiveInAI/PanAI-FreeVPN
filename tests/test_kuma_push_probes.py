@@ -8,6 +8,27 @@ SCRIPT = Path(__file__).resolve().parents[1] / 'scripts/kuma-push-probes.sh'
 
 
 class MonitorTests(unittest.TestCase):
+    def test_https_retry_only_before_any_connection_or_request(self):
+        for scenario, expected_attempts, expected_rc in [('recovered',2,0),('persistent',2,1),('sent',1,1),('tls',1,1)]:
+            with self.subTest(scenario=scenario), tempfile.TemporaryDirectory() as name:
+                home=Path(name); (home/'.local/state').mkdir(parents=True); (home/'.config/archgpt').mkdir(parents=True)
+                (home/'.config/archgpt/kuma-push.env').write_text('test-placeholder\thttps://example.invalid/\tDelivery test\n')
+                bin_dir=home/'bin'; bin_dir.mkdir(); curl=bin_dir/'curl'
+                curl.write_text('''#!/bin/bash
+if [[ "$*" != *--config* ]]; then printf 200; exit; fi
+cat >/dev/null
+n=$(cat "$HOME/push-count" 2>/dev/null || echo 0); n=$((n+1)); echo "$n" > "$HOME/push-count"
+if [ "$TEST_SCENARIO" = recovered ] && [ "$n" = 2 ]; then printf '200 0.01 0.02 0.03 0.001 0.02 1'; exit; fi
+if [ "$TEST_SCENARIO" = sent ]; then printf '000 0.01 0.02 8.0 0.001 0.02 1'; exit 28; fi
+if [ "$TEST_SCENARIO" = tls ]; then printf '000 0.01 0 0.02 0.001 0 1'; exit 60; fi
+printf '000 0.000000 0.000000 4.001 0.001 0.000000 0'; exit 28
+'''); curl.chmod(0o700)
+                env=dict(os.environ, HOME=name, PATH=str(bin_dir)+':'+os.environ['PATH'], TEST_SCENARIO=scenario, KUMA_PUSH_TRANSPORT='https')
+                result=subprocess.run(['bash',str(SCRIPT)],env=env,capture_output=True,text=True,timeout=10)
+                self.assertEqual(int((home/'push-count').read_text()),expected_attempts)
+                self.assertEqual(result.returncode,expected_rc)
+                self.assertNotIn('test-placeholder',result.stdout+result.stderr)
+
     def exercise_delivery(self, scenario):
         with tempfile.TemporaryDirectory() as name:
             home=Path(name);(home/'.local/state').mkdir(parents=True);(home/'.config/archgpt').mkdir(parents=True)

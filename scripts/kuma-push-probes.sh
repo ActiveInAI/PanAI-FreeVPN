@@ -50,9 +50,22 @@ publish_heartbeat() {
     http=${result:-000}
     printf '%s push_transport=ssh push_rc=%s push_http=%s\n' "$name" "$push_rc" "$http"
   else
-    result=$(printf 'url = "%s"\n' "$KUMA/api/push/$tok?status=$status&msg=$msg&ping=$ms" | curl -sk --noproxy '*' "${RES[@]}" --connect-timeout 4 --max-time 8 -o /dev/null -w '%{http_code} %{time_connect} %{time_appconnect} %{time_total}' --config -); push_rc=$?
-    http=${result%% *}; http=${http:-000}
-    printf '%s push_transport=https push_rc=%s push_http=%s connect_tls_total=%s\n' "$name" "$push_rc" "$http" "${result#* }"
+    local attempt tcp tls total dns pre connections
+    for attempt in 1 2; do
+      result=$(printf 'url = "%s"\n' "$KUMA/api/push/$tok?status=$status&msg=$msg&ping=$ms" | curl -sk --noproxy '*' "${RES[@]}" --connect-timeout 4 --max-time 8 -o /dev/null -w '%{http_code} %{time_connect} %{time_appconnect} %{time_total} %{time_namelookup} %{time_pretransfer} %{num_connects}' --config -); push_rc=$?
+      read -r http tcp tls total dns pre connections <<< "$result"
+      http=${http:-000}
+      printf '%s push_transport=https push_rc=%s push_http=%s attempt=%s connect_tls_total=%s %s %s dns=%s pretransfer=%s connections=%s\n' "$name" "$push_rc" "$http" "$attempt" "${tcp:-unknown}" "${tls:-unknown}" "${total:-unknown}" "${dns:-unknown}" "${pre:-unknown}" "${connections:-unknown}"
+      # Retry only a timeout before any TCP connection or request preparation.
+      # Connected/read timeouts have an unknown write outcome and are never replayed.
+      if [ "$attempt" = 1 ] && [ "$push_rc" = 28 ] && [ "$http" = 000 ] &&
+         [[ "${tcp:-}" =~ ^0([.]0+)?$ && "${tls:-}" =~ ^0([.]0+)?$ && "${pre:-}" =~ ^0([.]0+)?$ ]] &&
+         [ "${connections:-}" = 0 ]; then
+        printf '%s outcome=not_connected retry_once\n' "$name"
+        continue
+      fi
+      break
+    done
   fi
   if [ "$push_rc" -ne 0 ] || [ "$http" != 200 ]; then
     touch "$ST/push-delivery-failed"

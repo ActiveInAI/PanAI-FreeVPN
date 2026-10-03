@@ -31,3 +31,16 @@ S1仅允许转发S4:22、禁止shell；S4强制单一loopback heartbeat helper�
 本轮不重启设备/VPN/业务服务，不恢复已结束的24h观察，不更改监控阈值。
 脚本备份：Spark `~/.local/state/vpn-repair-20261001/kuma-push-before-sink-20261003.sh`。
 如诊断改动影响采集，仅原子恢复该文件，保持旧目标表/凭据/服务配置。
+
+## 12:14重复事件与连接前重试
+
+官网/AI/app经IAD及API经LAX的业务检查成功，但心跳提交curl rc=28、HTTP000，
+time_connect和time_appconnect为0，总耗时4.001秒。同期LAX握手项提交在2.806秒
+建立连接后成功。后续周期恢复；尚不能区分历史DNS等待与TCP丢包。
+
+现在额外记录time_namelookup、time_pretransfer和num_connects。
+仅rc28、HTTP000、TCP/TLS/pretransfer全部为0、num_connects=0时复核一次；
+任何已连接/已准备请求、未知指标、TLS或认证错误均不重试，不改变目标/凭据/阈值。
+单次仍4秒连接/8秒总截止，不使用curl自动retry，持续失败仍退出非零。
+完整172测试通过，含连接前恢复/持续失败/请求已发送/TLS失败边界；
+模拟通过不能证明历史网络问题已消失。备份kuma-push-before-connect-retry-20261003.sh。
