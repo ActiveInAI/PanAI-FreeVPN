@@ -135,7 +135,9 @@ timer enabled/active；Notebook两个旧timer disabled/inactive。加密凭据40
 初次签发第9版；在旧任务停用后另运行一次S2签发/发布，第10版独立完成，
 NAS签名核验通过且SHA256与S2完全一致，有效至2026-10-10 11:06:23 UTC。
 Windows当前用户已读回第10版；默认严格curl302/verify0。
-机器级库当前仍第8版（仍有效），其下一次计划任务刷新尚未实际验收；不冒称机器缓存已更新。
+Windows系统UAC认证后，现有ArchGPT-InternalCRL任务于2026-10-03 19:12:45 AWST
+实际运行，LastTaskResult=0；只读签名匹配核验确认CurrentUser和LocalMachine均有第10版。
+没有修改任务配置/权限或重启设备。原第8版缓存可能仍存在，不删除其他缓存或证书。
 软件主机密钥保护不等于TPM/HSM，未声称加密物理介质或历史备份不可恢复。
 
 以下为已执行的参考命令，检查点存在时禁止重跑：
