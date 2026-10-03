@@ -20,6 +20,45 @@ KUMA="${KUMA_URL:-https://status.in.arch-gpt.com}"
 RES=()
 if [ -n "${KUMA_RESOLVE_ENTRY:-}" ]; then RES=(--resolve "$KUMA_RESOLVE_ENTRY"); fi
 ST="$HOME/.local/state/archgpt-kuma-push"; mkdir -p "$ST"; chmod 700 "$ST"
+rm -f "$ST/push-delivery-failed"
+
+publish_heartbeat() {
+  local push_rc result
+  if [ "${KUMA_PUSH_TRANSPORT:-https}" = ssh ]; then
+    if [ -f "$ST/push-auth-blocked" ]; then
+      touch "$ST/push-delivery-failed"
+      http=000; printf '%s push_transport=ssh outcome=authentication_blocked; no retry\n' "$name"
+      return
+    fi
+    # Authentication data is stdin, never an argument or diagnostic. One write
+    # attempt only: no fallback/replay when the side-effect outcome is unknown.
+    local node_script='let s="";process.stdin.on("data",x=>s+=x);process.stdin.on("end",()=>{const a=s.split("\n");if(a.length<4||!/^[-A-Za-z0-9_]+$/.test(a[0])||! /^[0-9]+$/.test(a[3])||! /^(up|down)$/.test(a[1]))process.exit(2);const q=new URLSearchParams({status:a[1],msg:a[2],ping:a[3]});const r=require("http").get("http://127.0.0.1:3001/api/push/"+a[0]+"?"+q,x=>{let b="";x.on("data",d=>b+=d);x.on("end",()=>{let ok=false;try{ok=JSON.parse(b).ok===true}catch(e){};process.stdout.write(String(x.statusCode));if(x.statusCode!==200||!ok)process.exitCode=1})});r.setTimeout(8000,()=>{r.destroy();process.exitCode=3});r.on("error",()=>{process.stdout.write("000");process.exitCode=3})})'
+    local push_errors
+    push_errors=$(mktemp "$ST/push-error.XXXXXX") || { touch "$ST/push-delivery-failed"; http=000; return; }
+    local extra_ssh=()
+    if [ "${KUMA_PUSH_SSH_JUMP:-}" = s1 ]; then
+      extra_ssh=(-o "UserKnownHostsFile=$ST/kuma-host-pins"
+        -o "ProxyCommand=ssh -F $HOME/.ssh/config -o BatchMode=yes -o ConnectTimeout=5 -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$ST/kuma-host-pins -W %h:%p archgpt@10.120.0.102")
+    fi
+    result=$(printf '%s\n%s\n%s\n%s\n' "$tok" "$status" "$msg" "$ms" | timeout 15 ssh -F "$HOME/.ssh/config" "${extra_ssh[@]}" \
+      -o BatchMode=yes -o ConnectTimeout=5 -o StrictHostKeyChecking=yes truenas_admin@10.121.0.14 \
+      "sudo -n docker exec -i ix-uptime-kuma-uptime-kuma-1 node -e '$node_script'" 2>"$push_errors"); push_rc=$?
+    if grep -Eq 'Permission denied|Host key verification failed|REMOTE HOST IDENTIFICATION HAS CHANGED|a password is required' "$push_errors"; then
+      touch "$ST/push-auth-blocked"
+    fi
+    rm -f "$push_errors"
+    http=${result:-000}
+    printf '%s push_transport=ssh push_rc=%s push_http=%s\n' "$name" "$push_rc" "$http"
+  else
+    result=$(printf 'url = "%s"\n' "$KUMA/api/push/$tok?status=$status&msg=$msg&ping=$ms" | curl -sk --noproxy '*' "${RES[@]}" --connect-timeout 4 --max-time 8 -o /dev/null -w '%{http_code} %{time_connect} %{time_appconnect} %{time_total}' --config -); push_rc=$?
+    http=${result%% *}; http=${http:-000}
+    printf '%s push_transport=https push_rc=%s push_http=%s connect_tls_total=%s\n' "$name" "$push_rc" "$http" "${result#* }"
+  fi
+  if [ "$push_rc" -ne 0 ] || [ "$http" != 200 ]; then
+    touch "$ST/push-delivery-failed"
+    printf '%s outcome=push_delivery_unconfirmed probe_rc=%s; no automatic replay\n' "$name" "$ok"
+  fi
+}
 
 check_wgssh() {
   local vps=$1 ts now
@@ -156,7 +195,7 @@ probe_target() {
     if [ "$ok" -ne 0 ]; then status=down; msg=egress_probe_failed; fi
     if [[ "$check" == vpn\|* ]] || [ "$report_failure" = 1 ]; then msg=$probe_msg; fi
     # curl 从 stdin 读认证 URL，令牌不会出现在进程参数或日志中。
-    http=$(printf 'url = "%s"\n' "$KUMA/api/push/$tok?status=$status&msg=$msg&ping=$ms" | curl -sk --noproxy '*' "${RES[@]}" --max-time 8 -o /dev/null -w '%{http_code}' --config -)
+    publish_heartbeat
     printf '%s check_rc=%s push_http=%s\n' "$name" "$ok" "$http"
   else
     printf '%s check_rc=%s no_push\n' "$name" "$ok"
@@ -174,7 +213,11 @@ wait
 # 上面用 fd3 读目标表而不是 fd0：任何检查函数里再有 ssh/scp 之类会吃 stdin 的命令，都不会再拖累这个循环
 # （今天的教训：wgssh/relaylog 两个新检查类型忘了给 ssh 接 </dev/null，导致它们之后的行全部读不到——两处已单独补，这里再加一层）
 
-code=$(curl -sk --noproxy '*' "${RES[@]}" -m 10 -o /dev/null -w '%{http_code}' "$KUMA/")
+if [ "${KUMA_PUSH_TRANSPORT:-https}" = ssh ]; then
+  if [ -f "$ST/push-delivery-failed" ]; then code=000; else code=200; fi
+else
+  code=$(curl -sk --noproxy '*' "${RES[@]}" -m 10 -o /dev/null -w '%{http_code}' "$KUMA/")
+fi
 fails=$(cat "$ST/fails" 2>/dev/null || echo 0)
 if [[ "$code" =~ ^[23] ]]; then
   if [ -f "$ST/alerted" ]; then
@@ -187,3 +230,4 @@ else
     printf '【Arch-GPT 监控】🔴 故障：Uptime Kuma（S4 %s）连续 %s 分钟不可达（HTTP %s）\n时间：%s\n详情：S4 或其网关可能宕机/断网；此期间 S4 上的全部监控不会再发告警，请立即检查 S4。' "$KUMA" "$fails" "$code" "$(date '+%F %T')" | "$HOME/bin/archgpt-alert" >/dev/null && touch "$ST/alerted"
   fi
 fi
+if [ -f "$ST/push-delivery-failed" ]; then exit 1; fi

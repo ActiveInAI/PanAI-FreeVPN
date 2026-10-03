@@ -8,6 +8,26 @@ SCRIPT = Path(__file__).resolve().parents[1] / 'scripts/kuma-push-probes.sh'
 
 
 class MonitorTests(unittest.TestCase):
+    def exercise_delivery(self, scenario):
+        with tempfile.TemporaryDirectory() as name:
+            home=Path(name);(home/'.local/state').mkdir(parents=True);(home/'.config/archgpt').mkdir(parents=True)
+            (home/'.config/archgpt/kuma-push.env').write_text('test-placeholder\thttps://example.invalid/\tDelivery test\n')
+            bin_dir=home/'bin';bin_dir.mkdir()
+            curl=bin_dir/'curl';curl.write_text('#!/bin/bash\nprintf 200\n');curl.chmod(0o700)
+            ssh=bin_dir/'ssh';ssh.write_text('''#!/bin/bash
+if [[ "$*" == *test-placeholder* ]]; then echo TOKEN_ARGUMENT_LEAK >&2; exit 3; fi
+cat > "$HOME/delivered"
+echo attempted >> "$HOME/ssh-count"
+if [ "$TEST_SCENARIO" = uncertain ]; then exit 124; fi
+printf 200
+''');ssh.chmod(0o700)
+            result=subprocess.run(['bash',str(SCRIPT)],env=dict(os.environ,HOME=name,PATH=str(bin_dir)+':'+os.environ['PATH'],KUMA_PUSH_TRANSPORT='ssh',TEST_SCENARIO=scenario),capture_output=True,text=True,timeout=10)
+            self.assertNotIn('test-placeholder',result.stdout+result.stderr)
+            self.assertNotIn('TOKEN_ARGUMENT_LEAK',result.stdout+result.stderr)
+            self.assertEqual(len((home/'ssh-count').read_text().splitlines()),1)
+            self.assertIn('test-placeholder\nup\n',(home/'delivered').read_text())
+            return result
+
     def exercise_wg(self, scenario):
         with tempfile.TemporaryDirectory() as name:
             home=Path(name)
@@ -181,6 +201,17 @@ else printf '200'; fi
                 status,attempts,payload,_=self.exercise_wg(scenario)
                 self.assertEqual((status,attempts),('down',1))
                 self.assertIn('msg='+reason,payload)
+
+    def test_ssh_delivery_uses_stdin_and_reports_success(self):
+        result=self.exercise_delivery('success')
+        self.assertEqual(result.returncode,0,result.stderr)
+        self.assertIn('push_transport=ssh push_rc=0 push_http=200',result.stdout)
+
+    def test_uncertain_delivery_is_not_replayed_or_marked_healthy(self):
+        result=self.exercise_delivery('uncertain')
+        self.assertEqual(result.returncode,1)
+        self.assertIn('push_delivery_unconfirmed',result.stdout)
+        self.assertIn('no automatic replay',result.stdout)
 
 
 if __name__ == '__main__':
