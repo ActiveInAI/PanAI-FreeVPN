@@ -8,6 +8,25 @@ SCRIPT = Path(__file__).resolve().parents[1] / 'scripts/kuma-push-probes.sh'
 
 
 class MonitorTests(unittest.TestCase):
+    def test_canonical_sink_bypasses_dns_without_changing_custom_url(self):
+        for url, expected in [('https://status.in.arch-gpt.com',True),('https://example.invalid',False)]:
+            with self.subTest(url=url), tempfile.TemporaryDirectory() as name:
+                home=Path(name); (home/'.local/state').mkdir(parents=True); (home/'.config/archgpt').mkdir(parents=True)
+                (home/'.config/archgpt/kuma-push.env').write_text('test-placeholder\thttps://example.invalid/\tDelivery test\n')
+                bin_dir=home/'bin'; bin_dir.mkdir(); curl=bin_dir/'curl'
+                curl.write_text('''#!/bin/bash
+if [[ "$*" == *--config* ]]; then
+ cat >/dev/null
+ if [[ "$*" == *"--resolve status.in.arch-gpt.com:443:10.200.0.24"* ]]; then echo fixed > "$HOME/route"; else echo dns > "$HOME/route"; fi
+fi
+printf '200 0.01 0.02 0.03 0.001 0.02 1'
+'''); curl.chmod(0o700)
+                env=dict(os.environ,HOME=name,PATH=str(bin_dir)+':'+os.environ['PATH'],KUMA_URL=url,KUMA_PUSH_TRANSPORT='https')
+                env.pop('KUMA_RESOLVE_ENTRY',None)
+                result=subprocess.run(['bash',str(SCRIPT)],env=env,capture_output=True,text=True,timeout=10)
+                self.assertEqual(result.returncode,0)
+                self.assertEqual((home/'route').read_text().strip(),'fixed' if expected else 'dns')
+
     def test_https_retry_only_before_any_connection_or_request(self):
         for scenario, expected_attempts, expected_rc in [('recovered',2,0),('persistent',2,1),('sent',1,1),('tls',1,1)]:
             with self.subTest(scenario=scenario), tempfile.TemporaryDirectory() as name:
@@ -93,7 +112,7 @@ if [[ "$*" == *--config* ]]; then
   input=$(cat)
   if [[ "$input" == *status=down* ]]; then printf down > "$HOME/push-status"; else printf up > "$HOME/push-status"; fi
   printf 200
-elif [[ "$*" == *--resolve* ]]; then
+elif [[ "$*" == *"--resolve api.arch-gpt.com:"* ]]; then
   n=$(cat "$HOME/attempts" 2>/dev/null || echo 0); n=$((n+1)); echo "$n" > "$HOME/attempts"
   output=''; while [ "$#" -gt 0 ]; do
     if [ "$1" = -o ]; then output=$2; shift; fi; shift

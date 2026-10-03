@@ -44,3 +44,15 @@ time_connect和time_appconnect为0，总耗时4.001秒。同期LAX握手项提�
 单次仍4秒连接/8秒总截止，不使用curl自动retry，持续失败仍退出非零。
 完整172测试通过，含连接前恢复/持续失败/请求已发送/TLS失败边界；
 模拟通过不能证明历史网络问题已消失。备份kuma-push-before-connect-retry-20261003.sh。
+
+## 17:18解析未完成事件
+
+官网/app IAD等业务probe成功，但心跳两次均rc28、HTTP000、DNS完成时间0、
+TCP/TLS/pretransfer0、num_connects0；安全重试已执行，但两次都在解析未完成时超时。
+因此默认入口现在使用--resolve status.in.arch-gpt.com:443:10.200.0.24，
+保留URL、SNI、原端口，绕过办公DNS逐请求解析。地址经当前getent和严格HTTPS
+只读访问确认（302/verify0）；不更改系统DNS、VPN、权限、监控阈值或服务单元。
+显式KUMA_RESOLVE_ENTRY仍优先，自定义KUMA_URL不套用默认地址。
+173完整测试通过，覆盖默认入口和自定义地址边界。
+备份kuma-push-before-dns-pin-20261003.sh；地址迁移须同步更新配置并重新核验。
+该修复移除已捕获的解析依赖，不能证明办公DNS本身或所有网络抖动已根治。

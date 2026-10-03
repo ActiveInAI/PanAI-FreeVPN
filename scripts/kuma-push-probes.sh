@@ -18,7 +18,13 @@ exec 9>"$HOME/.local/state/archgpt-kuma-push.lock"
 flock -n 9 || exit 0
 KUMA="${KUMA_URL:-https://status.in.arch-gpt.com}"
 RES=()
-if [ -n "${KUMA_RESOLVE_ENTRY:-}" ]; then RES=(--resolve "$KUMA_RESOLVE_ENTRY"); fi
+if [ -n "${KUMA_RESOLVE_ENTRY:-}" ]; then
+  RES=(--resolve "$KUMA_RESOLVE_ENTRY")
+elif [ "$KUMA" = https://status.in.arch-gpt.com ]; then
+  # This private sink's verified address is stable. Keep URL/SNI unchanged,
+  # but bypass office DNS stalls for monitoring delivery and its backstop.
+  RES=(--resolve status.in.arch-gpt.com:443:10.200.0.24)
+fi
 ST="$HOME/.local/state/archgpt-kuma-push"; mkdir -p "$ST"; chmod 700 "$ST"
 rm -f "$ST/push-delivery-failed"
 
