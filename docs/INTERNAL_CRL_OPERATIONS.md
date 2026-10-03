@@ -148,6 +148,18 @@ sudo bash ~/dev/PanAI-FreeVPN/scripts/migrate-root-crl-to-s2.sh --confirm-migrat
 
 成功输出不替代后续S2签发/分发、NAS签名编号、Windows严格访问及旧timer停用核验。
 
+## SPARK01系统信任（2026-10-03实际完成）
+
+SPARK01实际地址192.168.1.104，有线enP7s7采用manual静态地址。H3C已补
+对应静态DHCP及静态ARP，其他绑定未变。此前默认内部HTTPS curl60/verify19，
+同一固定指纹公开CA通过临时--cacert验证302/verify0，定位为信任链问题。
+用户明确批准后，目标机真实sudo终端认证完成安装；只新增固定证书
+`/usr/local/share/ca-certificates/archgpt-internal-root-2026.crt`（root/644），
+刷新系统证书库，备份`/var/lib/panai-vpn-repair/20261003-spark01-ca-trust`。
+独立读回安装证书与系统链接指纹均匹配既有CA；status.in和files.in默认
+HTTPS均302/verify0，无-k、无临时CA参数。未重启设备/服务或改变网络。
+这证明系统CA信任通过，不等于SPARK01全部VPN配置已与Spark02发布对齐。
+
 ## AKL复核
 
 补查历史记忆得到专用管理密钥要求，使用既有 `freevpn_admin` 成功连接AKL。
