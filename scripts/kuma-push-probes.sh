@@ -81,7 +81,7 @@ publish_heartbeat() {
 
 check_wgssh() {
   local vps=$1 ts now
-  if [ "$vps" = 93.179.112.188 ]; then
+  if [ "$vps" = 93.179.112.188 ] || [ "$vps" = 45.11.230.84 ]; then
     local attempt raw errors ssh_rc age started elapsed reason
     raw=$(mktemp "$ST/wg-query.XXXXXX") || { probe_msg=wg_observer_setup_failed; return 1; }
     errors=$(mktemp "$ST/wg-error.XXXXXX") || { rm -f "$raw"; probe_msg=wg_observer_setup_failed; return 1; }
@@ -200,7 +200,7 @@ probe_target() {
       [[ "$body" == *"$kw"* ]]; ok=$? ;;
     wgssh\|*)
       IFS='|' read -r _ vps <<<"$check"
-      if [ "$vps" = 93.179.112.188 ]; then report_failure=1; fi
+      if [ "$vps" = 93.179.112.188 ] || [ "$vps" = 45.11.230.84 ]; then report_failure=1; fi
       check_wgssh "$vps"; ok=$? ;;
     relaylog\|*)
       IFS='|' read -r _ vps path window maxnew <<<"$check"

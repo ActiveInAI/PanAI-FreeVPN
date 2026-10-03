@@ -12,13 +12,13 @@ CRL 安装到当前用户 CA 库后，默认严格 curl 的域名/IP访问均为
 - S4 Kuma现有持久化静态目录 `upload/archgpt-pki/` 提供
   `https://status.in.arch-gpt.com/upload/archgpt-pki/ca.crl` 与 `ca.crt`。
   不修改网关配置、不重启容器。下载后必须独立核验 CA 指纹、CRL签名和有效期。
-- 本机现有每日用户任务已升级为同时发布到S4并更新Windows当前用户。
-  root签发器安装前仍使用旧的owner-only签名密钥；不能称已完成明文退休。
+- 本机每日用户任务只分发root签发的公开CRL到S4并更新Windows当前用户。
+  root加密凭据签发器已安装，原明文密钥已按用户明确确认退休。
 - Windows独立同步脚本 `scripts/sync-internal-crl.ps1`：直接从NAS下载，
   无需WSL或本地代理；使用CryptoAPI验证签名和时间，拒绝旧版覆盖新版。
-  验证与当前用户更新已实测；机器级任务尚须管理员安装。
+  当前用户与机器级更新均已安装；管理员实测SYSTEM任务LastTaskResult=0。
 
-## root加密凭据签发迁移（尚须sudo认证）
+## root加密凭据签发迁移（已完成，以下为安装参考）
 
 在本机WSL的CA持有者账号执行，安装程序从 `SUDO_USER` 查找家目录：
 
@@ -51,7 +51,7 @@ sudo bash ~/dev/PanAI-FreeVPN/scripts/retire-root-crl-plaintext.sh --confirm-ret
 迁移后签发仍在本机WSL；Windows客户端下载不再依赖WSL。
 若签发源超过7天不可用，CRL会过期，客户端应拒绝严格验证，不能无限延长有效期。
 
-## Windows机器级更新（尚须管理员认证）
+## Windows机器级更新（本机已完成，其他终端为安装参考）
 
 将审阅过的脚本复制到Windows本地目录后，在管理员PowerShell7运行：
 
@@ -63,7 +63,7 @@ sudo bash ~/dev/PanAI-FreeVPN/scripts/retire-root-crl-plaintext.sh --confirm-ret
 `LocalMachine`库，并新增 `ArchGPT-InternalCRL` SYSTEM任务（每日03:30和正常
 开机时执行）。脚本保存到受管理员/SYSTEM控制的
 `C:\ProgramData\ArchGPT-InternalPKI`。不改变PowerShell执行策略、不重启设备。
-当前会话非管理员，因此此项不能报已部署。
+本机管理员已在2026-10-02安装并执行验收；其他终端需各自管理员安装，未批量验收。
 
 其他获授权的Windows设备可携带公开 `ca.crt` 和签名 `ca.crl` 离线引导：
 
@@ -100,7 +100,12 @@ CRL编号解析失败的原因。
   的CRL哈希删除对应机器CA库CRL。只在本次新加根CA时删除该固定指纹根，
   不删除其他根、不清空整个证书库。保留旧的当前用户CRL保障已有应用。
 - 检查签发服务Result、发布pending标记、NAS签名/到期时间和Windows任务结果。
-  原24小时VPN观察继续至计划截止。用户要求短期不进行任何设备重启验收。
+  原24小时观察已按用户要求提前关闭（217样本、17.79小时），不自动恢复。
+  用户要求短期不进行任何设备重启验收。
+
+2026-10-03当前核验：root签发与用户分发Result=success/0；NAS下载的CRL签名
+验证通过，第8版，截止2026-10-09 19:10 UTC，与本机公开产物一致。
+签发/发布仍依赖Notebook WSL；迁移至常在线主机需要单独审阅凭据与服务迁移。
 
 ## AKL复核
 

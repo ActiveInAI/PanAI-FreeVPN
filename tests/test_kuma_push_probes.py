@@ -68,12 +68,12 @@ printf 200
             self.assertIn('test-placeholder\nup\n',(home/'delivered').read_text())
             return result
 
-    def exercise_wg(self, scenario):
+    def exercise_wg(self, scenario, vps='93.179.112.188'):
         with tempfile.TemporaryDirectory() as name:
             home=Path(name)
             (home/'.local/state').mkdir(parents=True)
             (home/'.config/archgpt').mkdir(parents=True)
-            (home/'.config/archgpt/kuma-push.env').write_text('test-placeholder\twgssh|93.179.112.188\tWG test\n')
+            (home/'.config/archgpt/kuma-push.env').write_text(f'test-placeholder\twgssh|{vps}\tWG test\n')
             bin_dir=home/'bin';bin_dir.mkdir()
             ssh=bin_dir/'ssh'
             ssh.write_text('''#!/bin/bash
@@ -82,6 +82,7 @@ if [[ "$TEST_SCENARIO" == auth ]]; then echo 'Permission denied (publickey)' >&2
 if [[ "$TEST_SCENARIO" == timeout || ( "$TEST_SCENARIO" == recovered && "$n" == 1 ) ]]; then exit 124; fi
 if [[ "$TEST_SCENARIO" == invalid ]]; then exit 0; fi
 age=10; if [[ "$TEST_SCENARIO" == stale ]]; then age=200; fi
+if [[ "$TEST_SCENARIO" == future ]]; then age=-100; fi
 printf 'wg-s1 fake-public-key %s\\n' "$(( $(date +%s)-age ))"
 ''');ssh.chmod(0o700)
             curl=bin_dir/'curl'
@@ -221,6 +222,16 @@ else printf '200'; fi
         status,attempts,_,log=self.exercise_wg('fresh')
         self.assertEqual((status,attempts),('up',1))
         self.assertIn('handshake_age=',log)
+
+    def test_iad_future_handshake_cannot_claim_health(self):
+        status,attempts,_,log=self.exercise_wg('future','45.11.230.84')
+        self.assertEqual((status,attempts),('down',1))
+        self.assertIn('handshake_age=-100',log)
+
+    def test_iad_auth_error_is_diagnosed_without_retry(self):
+        status,attempts,payload,_=self.exercise_wg('auth','45.11.230.84')
+        self.assertEqual((status,attempts),('down',1))
+        self.assertIn('wg_observer_auth_failed',payload)
 
     def test_wg_ssh_timeout_rechecks_once(self):
         self.assertEqual(self.exercise_wg('recovered')[:2],('up',2))
