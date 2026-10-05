@@ -209,8 +209,8 @@ def base_dns(mode):
         {
             "type": "https",
             "tag": "cn-dnspod",
-            "server": "1.12.12.12",
-            "tls": {"server_name": "doh.pub"},
+            "server": "223.5.5.5",
+            "tls": {"server_name": "dns.alidns.com"},
         },
         {
             "type": "https",

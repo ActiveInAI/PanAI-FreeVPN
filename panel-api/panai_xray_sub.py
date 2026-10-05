@@ -28,7 +28,8 @@ PROBE_URL = "https://www.gstatic.com/generate_204"
 PROBE_INTERVAL = "5m"
 BALANCER_TAG = "auto"
 # 规避 observatory/balancer/DNS 死锁:这些 DNS 服务器一律直连
-DNS_SERVERS = ["223.5.5.5", "119.29.29.29", "8.8.8.8", "1.1.1.1"]
+DNS_SERVERS = ["223.5.5.5", "114.114.114.114", "1.1.1.1",
+               "8.8.8.8", "9.9.9.9", "223.6.6.6", "114.114.115.115"]
 SOCKS_PORT = 10808
 HTTP_PORT = 10809
 # 必须直连的自家域名 —— 只有内网专用子域 in.arch-gpt.com(files.in / office.in / …)。
