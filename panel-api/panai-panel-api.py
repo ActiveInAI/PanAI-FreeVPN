@@ -467,7 +467,11 @@ def sub_audit(limit=200, uuid=None):
         raise RuntimeError("连接画像模块未就绪")
     data = panai_conn._load("sub-audit.json", {"events": []})
     geo = panai_conn._load("geo-cache.json", {})
-    evs = data.get("events", [])
+    # 兼容升级前误标为 blocked 的 304，保留原始审计文件。
+    evs = [dict(e, blocked=False, cache_not_modified=True)
+           if e.get("status") == 304 else dict(e)
+           for e in data.get("events", [])]
+    blocked = sum(1 for e in evs if e.get("blocked"))
     if uuid:
         evs = [e for e in evs if e.get("uuid") == uuid]
     evs = evs[-int(limit):][::-1]          # 最近的排前面
@@ -483,7 +487,6 @@ def sub_audit(limit=200, uuid=None):
         e["isp"] = g.get("isp_short") or _GEO_CLEAN(g.get("isp"))
         e["asn"] = g.get("as")
         e["user_name"] = (roster.get(e.get("uuid")) or {}).get("name")
-    blocked = sum(1 for e in data.get("events", []) if e.get("blocked"))
     return {"events": evs, "total": len(data.get("events", [])), "blocked_total": blocked}
 
 

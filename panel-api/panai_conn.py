@@ -439,7 +439,12 @@ def _ingest_nginx(text, submap, hist, code="", audit=None, binding=None, geo=Non
                   "app_version": info.get("version"),
                   "os_version": info.get("os_version"),
                   "kind": info["kind"], "node": code, "status": status, "fmt": fmt}
-            if status != 200:
+            if status == 304:
+                # 条件请求命中客户端缓存，没有传输新订阅，也没有被拒绝。
+                ev["blocked"] = False
+                ev["cache_not_modified"] = True
+                _audit_add(audit, ev)
+            elif status != 200:
                 # 白名单拦截(404)等:记为拦截事件,不计入该用户的客户端画像
                 ev["blocked"] = True
                 _audit_add(audit, ev)

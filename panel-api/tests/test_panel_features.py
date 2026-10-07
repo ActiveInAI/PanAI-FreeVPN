@@ -177,6 +177,31 @@ class PanelApiTests(unittest.TestCase):
 
 
 class ConnectionAuditTests(unittest.TestCase):
+    def test_cached_subscription_is_not_blocked_or_a_new_download(self):
+        uid = "test-user"
+        history, audit = {}, {"events": []}
+        lines = '\n'.join(
+            f'198.51.100.8 - - [21/Aug/2026:12:00:00 +0800] '
+            f'"GET /uabcd HTTP/1.1" {status} 0 "-" "v2rayN/7.21.3"'
+            for status in (304, 403, 404, 500))
+        panai_conn._ingest_nginx(lines, {"uabcd": {uid}}, history, audit=audit)
+        self.assertFalse(audit["events"][0]["blocked"])
+        self.assertTrue(audit["events"][0]["cache_not_modified"])
+        self.assertTrue(all(e["blocked"] for e in audit["events"][1:]))
+        self.assertEqual(history, {})
+
+    def test_historical_304_is_normalized_without_rewriting_audit(self):
+        original = {"events": [{"status": 304, "blocked": True},
+                               {"status": 404, "blocked": True}]}
+        with mock.patch.object(panai_conn, "_load", side_effect=lambda name, default:
+                               original if name == "sub-audit.json" else {}), \
+                mock.patch.object(panel_api, "load_roster", return_value={}):
+            result = panel_api.sub_audit()
+        self.assertEqual(result["blocked_total"], 1)
+        cached = next(e for e in result["events"] if e["status"] == 304)
+        self.assertFalse(cached["blocked"])
+        self.assertTrue(original["events"][0]["blocked"])
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)

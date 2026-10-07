@@ -53,7 +53,7 @@ function AuditTable({ events }: { events: AuditEvent[] }) {
       <TableBody>
         {events.map((e, i) => (
           <TableRow key={`${e.ts}-${e.ip}-${i}`} hover
-            sx={e.blocked ? { bgcolor: 'rgba(244,67,54,.06)' } : undefined}>
+            sx={e.blocked && e.status !== 304 ? { bgcolor: 'rgba(244,67,54,.06)' } : undefined}>
             <TableCell sx={{ whiteSpace: 'nowrap' }}>{when(e.ts)}</TableCell>
             <TableCell>{e.user_name ?? e.uuid?.slice(0, 8)}</TableCell>
             <TableCell sx={{ fontFamily: 'monospace' }}>{e.ip}</TableCell>
@@ -67,7 +67,9 @@ function AuditTable({ events }: { events: AuditEvent[] }) {
                 label={e.fmt === 'xray-config' ? 'Xray 完整配置' : 'vless 链接'} />
             </TableCell>
             <TableCell>
-              {e.blocked
+              {e.status === 304
+                ? <Chip size="small" color="info" label="缓存有效 304" />
+                : e.blocked
                 ? <Chip size="small" color="error" label={`拦截 ${e.status}`} />
                 : <Chip size="small" color="success" label="放行" />}
               {(e.violations ?? []).map((v, k) => (
