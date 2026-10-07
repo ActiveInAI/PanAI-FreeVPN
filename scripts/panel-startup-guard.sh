@@ -1,10 +1,18 @@
 #!/bin/bash
-# A1 面板启动守卫(ExecStartPre):A2 明确接管中(ACTIVE 存在)才阻止 A1 面板启动=杜绝双主写;
-# A2 不可达 或 无 ACTIVE → 放行(exit 0,绝不让 A2 的问题连累 A1 正常启动)。用 A1→A2 正向 ssh,不开反向通道。
-A2=45.11.230.84
-K="-i /root/.ssh/id_ed25519 -o StrictHostKeyChecking=yes -o ConnectTimeout=6 -o BatchMode=yes"
-if ssh $K root@$A2 'test -f /root/a1-standby/ACTIVE' 2>/dev/null; then
-    echo "A2 正在接管(ACTIVE 存在),A1 面板拒绝启动以防双写。请先在 A1 跑 bash /root/a1-standby/failback.sh 回切。" >&2
+# A1 面板启动守卫(ExecCondition):仅确认备用无 ACTIVE 时允许启动。
+# 接管中或身份/传输状态未知时跳过启动，保留单主约束且不触发重启风暴。
+set -uo pipefail
+if [ -e /root/a1-standby/PRIMARY_FENCED ] || [ -L /root/a1-standby/PRIMARY_FENCED ]; then
+    echo "主面板已登记停写，跳过启动；标记不自动过期。" >&2
     exit 1
 fi
-exit 0
+A2=45.11.230.84
+K="-F /dev/null -i /root/.ssh/id_ed25519 -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=6 -o BatchMode=yes"
+ssh $K root@$A2 'test -d /root/a1-standby && test -r /root/a1-standby && test -x /root/a1-standby || exit 2; test -e /root/a1-standby/ACTIVE || test -L /root/a1-standby/ACTIVE' 2>/dev/null
+rc=$?
+case "$rc" in
+    1) exit 0 ;;
+    0) echo "备用仍在接管，跳过主面板启动。" >&2 ;;
+    *) echo "无法确认备用接管状态，跳过主面板启动。" >&2 ;;
+esac
+exit 1
