@@ -471,9 +471,10 @@ def sub_audit(limit=200, uuid=None):
     geo = panai_conn._load("geo-cache.json", {})
     hidden = {uid for uid, meta in load_roster().items()
               if panai_conn.hidden_from_panel(meta, CFG)}
-    # 兼容升级前误标为 blocked 的 304，保留原始审计文件。
+    # 兼容升级前误标为 blocked 的成功响应，保留原始审计文件。
     evs = [dict(e, blocked=False, cache_not_modified=True)
-           if e.get("status") == 304 else dict(e)
+           if e.get("status") == 304 else dict(e, blocked=False)
+           if isinstance(e.get("status"), int) and 200 <= e["status"] < 300 else dict(e)
            for e in data.get("events", []) if e.get("uuid") not in hidden]
     blocked = sum(1 for e in evs if e.get("blocked"))
     if uuid:

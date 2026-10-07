@@ -307,6 +307,23 @@ class ConnectionAuditTests(unittest.TestCase):
         self.assertFalse(cached["blocked"])
         self.assertTrue(original["events"][0]["blocked"])
 
+    def test_partial_success_is_not_blocked_or_a_complete_download(self):
+        history, audit = {}, {"events": []}
+        line = ('198.51.100.8 - - [21/Aug/2026:12:00:00 +0800] '
+                '"GET /uabcd HTTP/1.1" 206 12 "-" "v2rayN/7.21.3"')
+        panai_conn._ingest_nginx(line, {"uabcd": {"ordinary"}}, history, audit=audit)
+        self.assertFalse(audit["events"][0]["blocked"])
+        self.assertEqual(history, {})
+        original = {"events": [{"status": 206, "blocked": True},
+                               {"status": 404, "blocked": True}]}
+        with mock.patch.object(panai_conn, "_load", side_effect=lambda name, default:
+                               original if name == "sub-audit.json" else {}), \
+                mock.patch.object(panel_api, "load_roster", return_value={}):
+            result = panel_api.sub_audit()
+        self.assertEqual(result["blocked_total"], 1)
+        self.assertFalse(next(e for e in result["events"] if e["status"] == 206)["blocked"])
+        self.assertTrue(original["events"][0]["blocked"])
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)

@@ -482,8 +482,8 @@ def _ingest_nginx(text, submap, hist, code="", audit=None, binding=None, geo=Non
                 ev["cache_not_modified"] = True
                 _audit_add(audit, ev)
             elif status != 200:
-                # 白名单拦截(404)等:记为拦截事件,不计入该用户的客户端画像
-                ev["blocked"] = True
+                # 206 等成功响应不代表完整订阅下载；不更新客户端画像。
+                ev["blocked"] = not 200 <= status < 300
                 _audit_add(audit, ev)
             else:
                 if own_node:
