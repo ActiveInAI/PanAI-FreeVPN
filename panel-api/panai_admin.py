@@ -432,7 +432,8 @@ def sync_all(immediate=True):
     v4, v6 = _split(blocks.keys())
     node4, node6 = _split(str(n.get("address")) for n in _nodes()
                           if valid_ip(str(n.get("address") or "")))
-    thr = load_throttle()
+    thr = {ip: entry for ip, entry in load_throttle().items()
+           if ip not in panai_conn.private_active_ips()}
     traf = {}
     per_node = {}
     for n in _nodes():

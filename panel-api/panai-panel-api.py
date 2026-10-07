@@ -488,8 +488,10 @@ def sub_audit(limit=200, uuid=None):
         # 让全国电信用户看起来都在北京金融街同一条街上。
         # 旧缓存(SCHEMA<8)还没有 isp_short,现算一次兜底 —— 等回填,
         # 界面就要在回填完成前一直显示错的。
-        e["isp"] = g.get("isp_short") or _GEO_CLEAN(g.get("isp"))
+        e["isp"] = _GEO_CLEAN(g.get("isp_short") or g.get("isp"))
         e["asn"] = g.get("as")
+        e["net_type"] = g.get("net_type")
+        e["net_label"] = g.get("net_label")
         e["user_name"] = (roster.get(e.get("uuid")) or {}).get("name")
     return {"events": evs, "total": sum(e.get("uuid") not in hidden
             for e in data.get("events", [])), "blocked_total": blocked}

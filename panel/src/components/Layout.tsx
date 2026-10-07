@@ -82,6 +82,8 @@ export default function Layout({ children }: { children: React.ReactNode }) {
   const nav2 = useNavigate();
   const me = useMe();
   const info = usePanelInfo();
+  const apiFailed = me.isError || info.isError;
+  const apiReady = !apiFailed && !!me.data && !!info.data?.version;
   const [mobileOpen, setMobileOpen] = useState(false);
 
   const drawer = (
@@ -144,7 +146,9 @@ export default function Layout({ children }: { children: React.ReactNode }) {
           <Typography variant="h6" sx={{ flex: 1 }}>
             {nav.find((n) => (n.to === '/' ? loc.pathname === '/' : loc.pathname.startsWith(n.to)))?.label ?? 'Arch-GPT VPN'}
           </Typography>
-          <Chip size="small" color="success" variant="outlined" label="● 在线" sx={{ fontWeight: 600 }} />
+          <Chip size="small" color={apiFailed ? 'error' : apiReady ? 'success' : 'warning'}
+            variant="outlined" label={apiFailed ? '● 连接异常' : apiReady ? '● 在线' : '● 正在连接'}
+            sx={{ fontWeight: 600 }} />
           <Tooltip title={me.data?.name ?? 'Admin'}>
             <Avatar sx={{ bgcolor: 'primary.main', color: '#1a1205', width: 34, height: 34, fontWeight: 800 }}>
               {(me.data?.name ?? 'A').slice(0, 1).toUpperCase()}

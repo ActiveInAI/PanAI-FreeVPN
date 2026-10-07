@@ -177,6 +177,29 @@ class PanelApiTests(unittest.TestCase):
 
 
 class ConnectionAuditTests(unittest.TestCase):
+    def test_shared_private_active_source_avoids_ip_quota_throttle(self):
+        limits = {"198.51.100.10": {"tier": "soft"},
+                  "198.51.100.11": {"tier": "soft"}}
+        with mock.patch.object(panai_conn, "private_active_ips", return_value={"198.51.100.10"}), \
+                mock.patch.object(panai_conn, "recordable_ips", return_value=set()), \
+                mock.patch.object(panai_admin, "load_throttle", return_value=limits), \
+                mock.patch.object(panai_admin, "load_blocklist", return_value={}), \
+                mock.patch.object(panai_admin, "_nodes", return_value=[{"code": "node", "address": "192.0.2.1"}]), \
+                mock.patch.object(panai_admin, "firewall_pass", return_value={}) as firewall, \
+                mock.patch.object(panai_admin, "_save"), \
+                mock.patch.object(panai_admin, "_accumulate"):
+            panai_admin.sync_all()
+        self.assertEqual(firewall.call_args.args[3], ["198.51.100.11"])
+        self.assertIn("198.51.100.10", limits, "account policy must remain stored")
+
+    def test_tencent_cloud_display_keeps_classification_and_cached_source(self):
+        value = {"isp_short": "TENCENT-NET-AP Shenzhen Tencent Computer Systems Company Limited",
+                 "net_type": "datacenter", "net_label": "云主机/主机商"}
+        result = panai_conn._geo_display({"test-source": value})["test-source"]
+        self.assertEqual(result["isp_short"], "腾讯云")
+        self.assertEqual(result["net_type"], "datacenter")
+        self.assertTrue(value["isp_short"].startswith("TENCENT-NET-AP"))
+
     def test_ip_meter_requires_known_public_owner_without_deleting_shared_history(self):
         roster = {"private": {"name": "首席专用-001"}, "public": {"name": "ordinary"}}
         history = {"private": {"ips": {"private-only": {}, "shared": {}}},

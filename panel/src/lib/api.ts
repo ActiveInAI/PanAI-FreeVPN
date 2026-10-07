@@ -283,6 +283,7 @@ export interface ConnClient {
 export interface ConnIp {
   ip: string; node?: string; first?: number; last?: number; count?: number;
   nodes?: string[]; src?: string[]; online?: boolean; blocked?: boolean;
+  own_node?: boolean;
   traffic?: { up?: number; down?: number } | null;
   client?: { app?: string; os?: string; version?: string } | null;
   geo?: {
@@ -297,6 +298,7 @@ export interface ConnIp {
     lat?: number | null; lon?: number | null;
     geo_precision?: 'city' | 'province' | 'none';
     coord_note?: string; net_label?: string; confidence?: string;
+    net_type?: string;
   } | null;
 }
 
@@ -411,6 +413,7 @@ export function useUnblockIp() {
 export interface AuditEvent {
   ts: number; sub: string; uuid: string; user_name?: string;
   ip: string; cc?: string; city?: string; isp?: string; asn?: string;
+  net_type?: string; net_label?: string;
   ua: string; app: string; os?: string; kind?: string;
   node?: string; status: number; fmt: string;
   blocked?: boolean;

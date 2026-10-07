@@ -115,6 +115,12 @@ function clientLabel(ip: ConnIp) {
   return [c.app, c.os, c.version].filter(Boolean).join(' / ');
 }
 
+function thirdPartySources(user: ConnUser): ConnIp[] {
+  const sources = new Map([...user.history, ...user.current].map((ip) => [ip.ip, ip]));
+  return [...sources.values()].filter((ip) => !ip.own_node &&
+    ['datacenter', 'proxy'].includes(ip.geo?.net_type ?? ''));
+}
+
 // 账号的全部可观测设备(来自订阅拉取的 UA):同一 app+版本+系统去重,
 // 按出现次数排序。格式「app 版本 / 系统」。版本源里没有就不显示(如 V2RayTun
 // 只带平台不带版本);系统家族来自 UA。这是「所有已连接设备」的可观测全集 ——
@@ -181,6 +187,9 @@ function IpTable({ rows, title, onBlock, onUnblock }: {
               </TableCell>
               <TableCell>
                 <Tooltip title={placeHint(r)}><span>{place(r)}</span></Tooltip>
+                {['datacenter', 'proxy'].includes(r.geo?.net_type ?? '') &&
+                  <Chip size="small" variant="outlined" sx={{ ml: 0.5 }}
+                    label={r.geo?.net_label || (r.geo?.net_type === 'proxy' ? '代理来源' : '云机房来源')} />}
               </TableCell>
               <TableCell>{clientLabel(r)}</TableCell>
               <TableCell>{r.node || (r.nodes ?? []).join(', ') || '—'}</TableCell>
@@ -232,6 +241,8 @@ export default function Devices() {
     return users.filter((u) =>
       [u.name, u.owner, u.device, u.role, u.comment, u.uuid,
        ...u.current.map((c) => c.ip), ...u.clients.map((c) => c.app)]
+       .concat([...u.history, ...u.current].flatMap((ip) =>
+         [ip.geo?.isp_short, ip.geo?.isp, ip.geo?.net_label]))
         .filter(Boolean).some((v) => String(v).toLowerCase().includes(k)));
   }, [users, q]);
 
@@ -383,6 +394,10 @@ export default function Devices() {
                       <TableCell colSpan={8} sx={{ py: 0, border: 0 }}>
                         <Collapse in={expanded} unmountOnExit>
                           <Box sx={{ py: 2 }}>
+                            <IpTable title="第三方云/代理来源" rows={thirdPartySources(u)}
+                              onBlock={(ip) => act('封禁 IP', `确认封禁 ${ip}？`,
+                                () => blockIp.mutate({ ip, uuid: u.uuid, reason: '面板手动封禁' }))}
+                              onUnblock={(ip) => unblockIp.mutate(ip)} />
                             <IpTable title="当前在线连接" rows={u.current}
                               onBlock={(ip) => act('封禁 IP',
                                 `封禁 ${ip} 后，来自该地址的连接会被防火墙丢弃。`,

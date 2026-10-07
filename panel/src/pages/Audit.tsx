@@ -59,7 +59,12 @@ function AuditTable({ events }: { events: AuditEvent[] }) {
             <TableCell sx={{ fontFamily: 'monospace' }}>{e.ip}</TableCell>
             {/* e.isp 由后端 sub_audit() 清洗过(砍掉 ASN 机构名里的公司注册地址),
                 这里拿到的已经是「中国电信」而不是「…No.31,Jin-rong Street」。 */}
-            <TableCell>{[e.cc, e.city, e.isp].filter(Boolean).join(' · ') || '—'}</TableCell>
+            <TableCell>
+              {[e.cc, e.city, e.isp].filter(Boolean).join(' · ') || '—'}
+              {['datacenter', 'proxy'].includes(e.net_type ?? '') &&
+                <Chip size="small" variant="outlined" sx={{ ml: 0.5 }}
+                  label={e.net_label || (e.net_type === 'proxy' ? '代理来源' : '云机房来源')} />}
+            </TableCell>
             <TableCell>{[e.app, e.os].filter(Boolean).join(' / ') || e.ua?.slice(0, 28)}</TableCell>
             <TableCell>{e.node || '—'}</TableCell>
             <TableCell>

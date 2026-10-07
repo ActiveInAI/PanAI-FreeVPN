@@ -37,6 +37,12 @@ def _ident():
 
 _LOGGED_ONCE = set()
 _PUBLIC_ACCOUNT_IPS = set()
+_PRIVATE_ACTIVE_IPS = set()
+
+
+def private_active_ips():
+    """短期内存状态：不能用共享IP配额限速连带限制免记录/不限量身份。"""
+    return set(_PRIVATE_ACTIVE_IPS)
 
 
 def recordable_ips():
@@ -1023,7 +1029,7 @@ def _online_ips_one_node(n):
 
 
 def online_ip_map():
-    global _PUBLIC_ACCOUNT_IPS
+    global _PUBLIC_ACCOUNT_IPS, _PRIVATE_ACTIVE_IPS
     now = time.time()
     if now - _ONLINE["ts"] < _ONLINE_TTL and _ONLINE["data"]:
         return _ONLINE["data"]
@@ -1056,7 +1062,7 @@ def online_ip_map():
         # 唯一会封号的那条规则被静默关掉,是这次迁移最大的风险点。
         index = _ident().build_index(_load_roster())
         skip = _no_record_uuids()
-        other_ips = set()
+        other_ips, private_ips = set(), set()
         unknown = set()
         for code, per_node in results:
             for email, ips in (per_node or {}).items():
@@ -1065,6 +1071,8 @@ def online_ip_map():
                     unknown.add(email)   # 归属不明:宁可漏也要先看得见
                     continue
                 if uid in skip:
+                    private_ips.update(ip for ip, last in (ips or {}).items()
+                                       if last and now - int(last) <= 300)
                     continue
                 other_ips.update((ips or {}).keys())
                 slot = m.setdefault(uid, {"nodes": [], "ips": {}})
@@ -1081,6 +1089,7 @@ def online_ip_map():
         _ONLINE["ts"] = time.time()
         _ONLINE["data"] = m
         _PUBLIC_ACCOUNT_IPS.update(other_ips)
+        _PRIVATE_ACTIVE_IPS = private_ips
         return m
 
 
@@ -1144,11 +1153,11 @@ def _geo_display(geo):
         return geo
     out = {}
     for ip, g in geo.items():
-        if not isinstance(g, dict) or g.get("isp_short") or not g.get("isp"):
+        if not isinstance(g, dict) or not (g.get("isp_short") or g.get("isp")):
             out[ip] = g
             continue
         d = dict(g)
-        d["isp_short"] = _GEO.clean_org(g.get("isp"))
+        d["isp_short"] = _GEO.clean_org(g.get("isp_short") or g.get("isp"))
         out[ip] = d
     return out
 
@@ -1176,7 +1185,8 @@ def connections_view():
                            "role": _m.get("role", ""), "comment": _m.get("comment", "")}
 
     def enrich(ip):
-        return {"traffic": traf.get(ip), "blocked": ip in blocks, "block": blocks.get(ip)}
+        return {"traffic": traf.get(ip), "blocked": ip in blocks, "block": blocks.get(ip),
+                "own_node": ip in _own_node_ips()}
 
     out = []
     for uid, su in users.items():

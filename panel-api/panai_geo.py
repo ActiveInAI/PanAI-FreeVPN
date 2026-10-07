@@ -477,6 +477,8 @@ def clean_org(org):
     if not s:
         return None
     low = s.lower()
+    if 'tencent-net' in low:
+        return '腾讯云'
     for key, name in _ORG_ALIAS:
         if key in low:
             return name
