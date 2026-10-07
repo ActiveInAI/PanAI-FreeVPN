@@ -68,7 +68,9 @@ function AuditTable({ events }: { events: AuditEvent[] }) {
             </TableCell>
             <TableCell>
               {e.status === 304
-                ? <Chip size="small" color="info" label="缓存有效 304" />
+                ? <Tooltip title="HTTP 304：订阅未变化，客户端继续使用缓存">
+                    <Chip size="small" color="success" label="放行" />
+                  </Tooltip>
                 : e.blocked
                 ? <Chip size="small" color="error" label={`拦截 ${e.status}`} />
                 : <Chip size="small" color="success" label="放行" />}

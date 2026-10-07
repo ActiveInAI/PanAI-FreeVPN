@@ -1,4 +1,4 @@
-import { Grid, Card, CardContent, Box, Typography, LinearProgress, Stack, Avatar } from '@mui/material';
+import { Grid, Card, CardContent, Box, Typography, LinearProgress, Stack, Avatar, Alert } from '@mui/material';
 import PeopleRoundedIcon from '@mui/icons-material/PeopleRounded';
 import BoltRoundedIcon from '@mui/icons-material/BoltRounded';
 import SouthRoundedIcon from '@mui/icons-material/SouthRounded';
@@ -42,26 +42,36 @@ export default function Dashboard() {
   const users = useUsers();
   const sys = ss.data?.stats?.system ?? {};
   const ramPct = sys.ram_total ? Math.round(((sys.ram_used ?? 0) / sys.ram_total) * 100) : 0;
-  const onlineUsers = (users.data ?? []).filter((u) => u.is_active).length;
+  const statisticalUsers = (users.data ?? []).filter((u) => !u.exclude_from_panel_statistics);
+  const onlineUsers = statisticalUsers.filter((u) => u.is_active).length;
+  const metricsReady = !ss.isError && !!ss.data?.stats?.system;
+  const usersReady = !users.isError && !!users.data;
+  const metric = (value: number | undefined, format: (n: number) => string) =>
+    metricsReady && typeof value === 'number' && Number.isFinite(value) ? format(value) : '—';
+  const ramReady = metricsReady && typeof sys.ram_used === 'number' && typeof sys.ram_total === 'number' && sys.ram_total > 0;
+  const cpuReady = metricsReady && typeof sys.cpu_percent === 'number';
 
   return (
     <Box>
+      {(ss.isError || users.isError) && <Alert severity="error" sx={{ mb: 2.5 }}>
+        数据读取失败。未知指标显示为“—”，请稍后重试。
+      </Alert>}
       <Grid container spacing={2.5}>
         <Grid size={{ xs: 12, sm: 6, md: 3 }}>
-          <StatCard icon={<PeopleRoundedIcon />} label="用户总数" value={String(users.data?.length ?? '—')}
-            sub={`${onlineUsers} 个活跃`} />
+          <StatCard icon={<PeopleRoundedIcon />} label="用户总数" value={usersReady ? String(statisticalUsers.length) : '—'}
+            sub={usersReady ? `${onlineUsers} 个活跃` : '等待用户数据'} />
         </Grid>
         <Grid size={{ xs: 12, sm: 6, md: 3 }}>
-          <StatCard icon={<SouthRoundedIcon />} label="实时下行" value={`${fmtBytes(sys.bytes_recv)}/s`}
-            sub={`累计 ${fmtBytes(sys.bytes_recv_cumulative)}`} accent="linear-gradient(135deg,#3ddc97,#2bb673)" />
+          <StatCard icon={<SouthRoundedIcon />} label="实时下行" value={metric(sys.bytes_recv, n => `${fmtBytes(n)}/s`)}
+            sub={metricsReady ? `累计 ${metric(sys.bytes_recv_cumulative, fmtBytes)}` : '等待统计数据'} accent="linear-gradient(135deg,#3ddc97,#2bb673)" />
         </Grid>
         <Grid size={{ xs: 12, sm: 6, md: 3 }}>
-          <StatCard icon={<NorthRoundedIcon />} label="实时上行" value={`${fmtBytes(sys.bytes_sent)}/s`}
-            sub={`累计 ${fmtBytes(sys.bytes_sent_cumulative)}`} accent="linear-gradient(135deg,#7c9cff,#5a78e0)" />
+          <StatCard icon={<NorthRoundedIcon />} label="实时上行" value={metric(sys.bytes_sent, n => `${fmtBytes(n)}/s`)}
+            sub={metricsReady ? `累计 ${metric(sys.bytes_sent_cumulative, fmtBytes)}` : '等待统计数据'} accent="linear-gradient(135deg,#7c9cff,#5a78e0)" />
         </Grid>
         <Grid size={{ xs: 12, sm: 6, md: 3 }}>
           <StatCard icon={<BoltRoundedIcon />} label="连接数 / 独立IP"
-            value={`${sys.total_connections ?? 0} / ${sys.total_unique_ips ?? 0}`} sub="实时"
+            value={`${metric(sys.total_connections, String)} / ${metric(sys.total_unique_ips, String)}`} sub="实时"
             accent="linear-gradient(135deg,#ffb347,#ff7c5c)" />
         </Grid>
 
@@ -72,10 +82,10 @@ export default function Dashboard() {
                 <MemoryRoundedIcon color="primary" />
                 <Typography variant="h6">服务器资源 (主面板节点)</Typography>
               </Stack>
-              <Typography variant="body2" color="text.secondary">内存 {fmtBytes(sys.ram_used)} / {fmtBytes(sys.ram_total)} ({ramPct}%)</Typography>
-              <LinearProgress variant="determinate" value={ramPct} sx={{ my: 1, height: 10, borderRadius: 6 }} />
-              <Typography variant="body2" color="text.secondary">CPU {Math.round(sys.cpu_percent ?? 0)}%</Typography>
-              <LinearProgress variant="determinate" value={Math.round(sys.cpu_percent ?? 0)} color="warning" sx={{ mt: 1, height: 10, borderRadius: 6 }} />
+              <Typography variant="body2" color="text.secondary">{ramReady ? `内存 ${fmtBytes(sys.ram_used)} / ${fmtBytes(sys.ram_total)} (${ramPct}%)` : '内存 —'}</Typography>
+              {ramReady && <LinearProgress variant="determinate" value={ramPct} sx={{ my: 1, height: 10, borderRadius: 6 }} />}
+              <Typography variant="body2" color="text.secondary">{cpuReady ? `CPU ${Math.round(sys.cpu_percent!)}%` : 'CPU —'}</Typography>
+              {cpuReady && <LinearProgress variant="determinate" value={Math.round(sys.cpu_percent!)} color="warning" sx={{ mt: 1, height: 10, borderRadius: 6 }} />}
             </CardContent>
           </Card>
         </Grid>

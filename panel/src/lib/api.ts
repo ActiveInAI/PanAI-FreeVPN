@@ -33,6 +33,7 @@ function client() {
 export interface ApiUser {
   uuid: string;
   name: string;
+  exclude_from_panel_statistics?: boolean;
   comment?: string;
   current_usage_GB?: number;
   usage_limit_GB?: number;
@@ -119,6 +120,7 @@ export function usePanelInfo() {
   return useQuery({
     queryKey: ['panel_info'],
     queryFn: async () => (await client().get('/panel/info/')).data as { version: string },
+    refetchInterval: 10000,
   });
 }
 

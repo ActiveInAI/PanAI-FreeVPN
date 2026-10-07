@@ -335,6 +335,8 @@ def to_api_user(uid, meta, online=None):
     return {
         "uuid": uid,
         "name": meta.get("name", uid[:8]),
+        "exclude_from_panel_statistics": bool(panai_conn and
+            panai_conn.excluded_from_panel_statistics(meta, CFG)),
         "comment": comment,
         "current_usage_GB": meta.get("current_usage_GB", 0),
         "usage_limit_GB": meta.get("usage_limit_GB", 0),
@@ -534,6 +536,8 @@ def node_usage():
 
     rows = []
     for uid, meta in roster.items():
+        if panai_conn and panai_conn.excluded_from_panel_statistics(meta, CFG):
+            continue
         name = meta.get("name") or uid[:8]
         limit, metered = limit_for(name)
         used = {}

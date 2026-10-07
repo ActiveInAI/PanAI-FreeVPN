@@ -177,6 +177,46 @@ class PanelApiTests(unittest.TestCase):
 
 
 class ConnectionAuditTests(unittest.TestCase):
+    def test_panel_statistics_exclusion_preserves_management_account(self):
+        for name in ("CTO专用-001", "全栈专用-001", "架构专用-001"):
+            meta = {"name": name, "enable": True}
+            user = panel_api.to_api_user("test-user", meta)
+            self.assertTrue(user["exclude_from_panel_statistics"])
+            self.assertTrue(user["enable"])
+        self.assertFalse(panai_conn.excluded_from_panel_statistics({"name": "总经理专用-001"}))
+        self.assertFalse(panai_conn.excluded_from_panel_statistics({"name": "CTO专用-001-copy"}))
+
+    def test_traffic_statistics_excludes_only_exclusive_account_ips(self):
+        stores = {
+            "ip-traffic-total.json": {"exclusive": {"up": 10}, "shared": {"up": 20},
+                                      "unknown": {"up": 30}},
+            "ip-traffic-daily.json": {"2026-10-07": {"exclusive": {"up": 10},
+                                      "shared": {"up": 20}, "unknown": {"up": 30}}},
+            "conn-history.json": {"skip": {"ips": {"exclusive": {}, "shared": {}}},
+                                  "keep": {"ips": {"shared": {}}}},
+        }
+        roster = {"skip": {"name": "CTO专用-001"}, "keep": {"name": "ordinary"}}
+        with mock.patch.object(panai_conn, "_load", side_effect=lambda name, default:
+                               stores.get(name, default)), \
+                mock.patch.object(panai_conn, "_load_roster", return_value=roster), \
+                mock.patch.object(panai_conn, "_server_users", return_value=roster):
+            report = panai_conn.traffic_report()
+        self.assertEqual([u["uuid"] for u in report["per_user"]], ["keep"])
+        self.assertEqual({x["ip"] for x in report["top_ips"]}, {"shared", "unknown"})
+        self.assertEqual(report["grand"]["up"], 50)
+        self.assertEqual(report["daily"][0]["up"], 50)
+
+    def test_connection_statistics_omit_excluded_accounts(self):
+        roster = {"skip": {"name": "架构专用-001", "role": "", "comment": ""},
+                  "keep": {"name": "ordinary", "role": "", "comment": ""}}
+        with mock.patch.object(panai_conn, "_load", side_effect=lambda name, default: default), \
+                mock.patch.object(panai_conn, "_load_roster", return_value=roster), \
+                mock.patch.object(panai_conn, "_server_users", return_value=roster), \
+                mock.patch.object(panai_conn, "online_ip_map", return_value={}):
+            result = panai_conn.connections_view()
+        self.assertEqual([u["uuid"] for u in result["users"]], ["keep"])
+
+
     def test_cached_subscription_is_not_blocked_or_a_new_download(self):
         uid = "test-user"
         history, audit = {}, {"events": []}

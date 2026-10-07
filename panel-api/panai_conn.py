@@ -123,6 +123,14 @@ def init(cfg):
 _NO_REC_DEFAULT = ["CTO专用", "全栈专用", "架构专用", "AI专用", "管理专用"]
 
 
+def excluded_from_panel_statistics(meta, cfg=None):
+    """展示层统计排除；与日志采集、配额、鉴权策略相互独立。"""
+    cfg = CFG if cfg is None else cfg
+    names = cfg.get("panel_statistics_excluded_names",
+                    ["CTO专用-001", "全栈专用-001", "架构专用-001"])
+    return (meta or {}).get("name", "") in names
+
+
 def _no_record_uuids():
     groups = CFG.get("no_traffic_record_groups")
     if groups is None:
@@ -1140,6 +1148,8 @@ def connections_view():
 
     out = []
     for uid, su in users.items():
+        if excluded_from_panel_statistics(roster.get(uid) or su):
+            continue
         h = hist.get(uid, {"ips": {}, "clients": {}})
         on = online.get(uid, {"nodes": [], "ips": {}})
         # IP→客户端/系统 映射(同一 IP 配最近一次抓订阅的客户端)
@@ -1211,10 +1221,21 @@ def traffic_report(days=14):
     geo = _load("geo-cache.json", {})
     hist = _load("conn-history.json", {})
     users = _server_users()
+    roster = _load_roster()
+    users = {uid: user for uid, user in users.items()
+             if not excluded_from_panel_statistics(roster.get(uid) or user)}
     ip2u = {}
     for uid, h in hist.items():
         for ip in (h.get("ips", {}) or {}):
             ip2u.setdefault(ip, set()).add(uid)
+    excluded_ids = {uid for uid, meta in roster.items()
+                    if excluded_from_panel_statistics(meta)}
+    # 只能扣除明确仅属于排除账号的 IP；共享或未知归属不能冒充可拆分流量。
+    excluded_ips = {ip for ip, owners in ip2u.items()
+                    if owners and owners <= excluded_ids}
+    total = {ip: value for ip, value in total.items() if ip not in excluded_ips}
+    daily = {date: {ip: value for ip, value in values.items() if ip not in excluded_ips}
+             for date, values in daily.items()}
     per_user = {uid: {"uuid": uid, "name": su["name"], "up": 0, "down": 0, "ips": 0}
                 for uid, su in users.items()}
     top_ips = []
