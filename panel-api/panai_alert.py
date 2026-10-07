@@ -71,6 +71,11 @@ def init(cfg):
     CFG.setdefault("roster", "/etc/panai-panel/roster.json")
 
 
+def _no_record_name(name):
+    groups = CFG.get("no_traffic_record_groups") or []
+    return any((name or "").startswith(group) for group in groups)
+
+
 def _dir():
     return Path(CFG.get("roster", "/etc/panai-panel/roster.json")).parent
 
@@ -345,6 +350,8 @@ def network_violations(online, geo, roster):
     out = []
     live = set()
     for uuid, on in (online or {}).items():
+        if _no_record_name((roster.get(uuid) or {}).get("name")):
+            continue
         name = (roster.get(uuid, {}) or {}).get("name") or uuid[:8]
         if name in (a.get("exempt_accounts") or ()):   # 豁免账号:不做入网违规检查
             continue
@@ -608,6 +615,8 @@ def detect(online, history, geo, roster, auto_blocked=None):
     lastloc = state.setdefault("lastloc", {})
     events = []
     for uuid, on in (online or {}).items():
+        if _no_record_name((roster.get(uuid) or {}).get("name")):
+            continue
         ipmap = on.get("ips", {}) or {}
         ips = list(ipmap.keys())
         if not ips:
@@ -707,6 +716,8 @@ def dispatch(events):
     now = int(time.time())
     sent = 0
     for e in events:
+        if _no_record_name(e.get("name")):
+            continue
         sig = f"{e['type']}:{e['uuid']}:{e['key']}"
         if now - int(fired.get(sig, 0)) < cooldown:
             continue
@@ -843,6 +854,8 @@ def _remember_p2p(open_id, chat_id):
 
 
 def _push_event(e):
+    if _no_record_name(e.get("name")):
+        return []
     a = _acfg()
     rank = SEV_RANK.get(e.get("severity", "medium"), 1)
     high_at_all = a.get("high_at_all")

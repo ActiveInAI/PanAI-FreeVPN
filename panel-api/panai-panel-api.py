@@ -469,10 +469,12 @@ def sub_audit(limit=200, uuid=None):
         raise RuntimeError("连接画像模块未就绪")
     data = panai_conn._load("sub-audit.json", {"events": []})
     geo = panai_conn._load("geo-cache.json", {})
+    hidden = {uid for uid, meta in load_roster().items()
+              if panai_conn.hidden_from_panel(meta, CFG)}
     # 兼容升级前误标为 blocked 的 304，保留原始审计文件。
     evs = [dict(e, blocked=False, cache_not_modified=True)
            if e.get("status") == 304 else dict(e)
-           for e in data.get("events", [])]
+           for e in data.get("events", []) if e.get("uuid") not in hidden]
     blocked = sum(1 for e in evs if e.get("blocked"))
     if uuid:
         evs = [e for e in evs if e.get("uuid") == uuid]
@@ -489,7 +491,8 @@ def sub_audit(limit=200, uuid=None):
         e["isp"] = g.get("isp_short") or _GEO_CLEAN(g.get("isp"))
         e["asn"] = g.get("as")
         e["user_name"] = (roster.get(e.get("uuid")) or {}).get("name")
-    return {"events": evs, "total": len(data.get("events", [])), "blocked_total": blocked}
+    return {"events": evs, "total": sum(e.get("uuid") not in hidden
+            for e in data.get("events", [])), "blocked_total": blocked}
 
 
 def sub_bindings():
@@ -501,6 +504,8 @@ def sub_bindings():
     out = []
     for uid, rec in b.items():
         meta = roster.get(uid) or {}
+        if panai_conn.hidden_from_panel(meta, CFG):
+            continue
         vio = rec.get("violations", [])
         out.append({
             "uuid": uid, "name": meta.get("name"), "owner": meta.get("owner"),
@@ -563,6 +568,8 @@ def list_users():
     out = []
     for uid in server_ids:
         meta = roster.get(uid, {})
+        if panai_conn and panai_conn.hidden_from_panel(meta, CFG):
+            continue
         if not meta:
             meta = {"name": "（共享订阅·老用户合用）", "comment": "同事扫老订阅都在此身份,IP数=在连人数;建议改发独立用户", "enable": True}
         out.append(to_api_user(uid, meta, online=om.get(uid)))

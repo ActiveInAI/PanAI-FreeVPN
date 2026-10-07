@@ -426,6 +426,8 @@ def tier_split(thr, code):
 
 
 def sync_all(immediate=True):
+    import panai_conn
+    recordable_ips = panai_conn.recordable_ips()
     blocks = load_blocklist()
     v4, v6 = _split(blocks.keys())
     node4, node6 = _split(str(n.get("address")) for n in _nodes()
@@ -439,6 +441,7 @@ def sync_all(immediate=True):
         t4, t6 = _split(soft)
         s4, s6 = _split(hard)
         t = firewall_pass(n, v4, v6, t4, t6, node4, node6, s4, s6)
+        t = {ip: value for ip, value in t.items() if ip in recordable_ips}
         per_node[n.get("code") or n.get("address") or "node"] = t
         for ip, b in t.items():
             r = traf.setdefault(ip, {"up": 0, "down": 0})

@@ -119,6 +119,8 @@ if not migrating:
 
 snapshot_nodes = dict(previous_by_node)
 snapshot_nodes.update(current_by_node)
+snapshot_nodes = {code: {uid: value for uid, value in values.items() if uid not in SKIP}
+                  for code, values in snapshot_nodes.items()}
 snapshot = {"_schema": 2, "nodes": snapshot_nodes,
             "node_codes": [node_code(node) for node in nodes]}
 is_month_start = time.strftime("%d") == "01"
@@ -159,7 +161,7 @@ if is_month_start:
 
 for uid, meta in roster.items():
     if uid in SKIP:
-        meta["current_usage_GB"] = 0      # 不记录 = 名册上也不留用量数字
+        meta.pop("current_usage_GB", None)
         meta.pop("quota_throttled", None)
         continue
     used = round(monthly.get(uid, 0), 2)

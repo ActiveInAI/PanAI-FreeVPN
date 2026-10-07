@@ -177,6 +177,48 @@ class PanelApiTests(unittest.TestCase):
 
 
 class ConnectionAuditTests(unittest.TestCase):
+    def test_ip_meter_requires_known_public_owner_without_deleting_shared_history(self):
+        roster = {"private": {"name": "首席专用-001"}, "public": {"name": "ordinary"}}
+        history = {"private": {"ips": {"private-only": {}, "shared": {}}},
+                   "public": {"ips": {"shared": {}, "public-only": {}}},
+                   "unknown": {"ips": {"unknown-ip": {}}}}
+        cfg = {"no_traffic_record_groups": ["首席专用"]}
+        with mock.patch.object(panai_conn, "CFG", cfg), \
+                mock.patch.object(panai_conn, "_load_roster", return_value=roster), \
+                mock.patch.object(panai_conn, "_load", return_value=history), \
+                mock.patch.object(panai_conn, "_PUBLIC_ACCOUNT_IPS", set()):
+            self.assertEqual(panai_conn.recordable_ips(), {"shared", "public-only"})
+        self.assertIn("shared", history["public"]["ips"])
+
+    def test_private_accounts_are_filtered_before_ingest_and_panel_listing(self):
+        roster = {"private": {"name": "首席专用-001"}, "ordinary": {"name": "ordinary"}}
+        cfg = {"no_traffic_record_groups": ["首席专用"], "panel_hidden_groups": ["首席专用"]}
+        history, audit = {}, {"events": []}
+        with mock.patch.object(panai_conn, "CFG", cfg), \
+                mock.patch.object(panai_conn, "_load_roster", return_value=roster):
+            panai_conn._ingest_xray('2026/10/07 12:00:00 from 198.51.100.8:443 accepted tcp:example.com:443 email: private', 'node', history)
+            panai_conn._ingest_nginx('198.51.100.8 - - [07/Oct/2026:12:00:00 +0800] "GET /uprivate HTTP/1.1" 200 1 "-" "v2rayN"',
+                                    {"uprivate": {"private"}}, history, audit=audit)
+        self.assertEqual(history, {})
+        self.assertEqual(audit["events"], [])
+        with mock.patch.object(panel_api, "CFG", cfg), \
+                mock.patch.object(panel_api, "load_roster", return_value=roster), \
+                mock.patch.object(panel_api, "xray_load", return_value={}), \
+                mock.patch.object(panel_api, "xray_clients", return_value=[{"id": u} for u in roster]), \
+                mock.patch.object(panel_api, "online_map", return_value={}), \
+                mock.patch.object(panel_api, "to_api_user", side_effect=lambda uid, meta, online=None: {"uuid": uid}):
+            self.assertEqual(panel_api.list_users(), [{"uuid": "ordinary"}])
+
+    def test_private_account_events_never_dispatch_or_persist(self):
+        event = {"uuid": "private", "name": "首席专用-001", "type": "new_ip", "key": "fixture"}
+        with mock.patch.object(panai_alert, "CFG", {"no_traffic_record_groups": ["首席专用"]}), \
+                mock.patch.object(panai_alert, "_load", side_effect=lambda name, default: default), \
+                mock.patch.object(panai_alert, "_save") as save, \
+                mock.patch.object(panai_alert, "_push_event") as push:
+            self.assertEqual(panai_alert.dispatch([event]), 0)
+        push.assert_not_called()
+        self.assertTrue(all('private' not in json.dumps(c.args[1]) for c in save.call_args_list))
+
     def test_panel_statistics_exclusion_preserves_management_account(self):
         for name in ("CTO专用-001", "全栈专用-001", "架构专用-001"):
             meta = {"name": name, "enable": True}

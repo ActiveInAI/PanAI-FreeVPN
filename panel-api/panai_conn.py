@@ -36,6 +36,17 @@ def _ident():
 
 
 _LOGGED_ONCE = set()
+_PUBLIC_ACCOUNT_IPS = set()
+
+
+def recordable_ips():
+    """只累计确认属于非免记录账号的来源，不推测未知IP归属。"""
+    skip = _no_record_uuids()
+    roster = _load_roster()
+    history = _load("conn-history.json", {})
+    known = {ip for uid, item in history.items() if uid in roster and uid not in skip
+             for ip in item.get("ips", {})}
+    return known | set(_PUBLIC_ACCOUNT_IPS)
 
 
 def _log_once(key, msg):
@@ -128,7 +139,14 @@ def excluded_from_panel_statistics(meta, cfg=None):
     cfg = CFG if cfg is None else cfg
     names = cfg.get("panel_statistics_excluded_names",
                     ["CTO专用-001", "全栈专用-001", "架构专用-001"])
-    return (meta or {}).get("name", "") in names
+    return ((meta or {}).get("name", "") in names or
+            hidden_from_panel(meta, cfg))
+
+
+def hidden_from_panel(meta, cfg=None):
+    cfg = CFG if cfg is None else cfg
+    name = (meta or {}).get("name", "")
+    return any(name.startswith(group) for group in cfg.get("panel_hidden_groups", []))
 
 
 def _no_record_uuids():
@@ -183,6 +201,7 @@ def _purge_no_record(hist, audit, binding):
             _save(_fn, _kept)
             n += len(_d) - len(_kept)
     return n
+
 
 # ---- 节点 ----
 def _nodes():
@@ -326,6 +345,7 @@ def _ingest_xray(text, code, hist, index=None):
     而两边都"看起来正常"。
     """
     unknown = set()
+    skip = _no_record_uuids()
     for line in text.splitlines():
         m = _RE_XRAY.search(line)
         if not m:
@@ -340,6 +360,8 @@ def _ingest_xray(text, code, hist, index=None):
                 unknown.add(email)
                 continue
             email = uid
+        if email in skip:
+            continue
         ts = _xray_ts(m.group("ts"))
         u = hist.setdefault(email, {"ips": {}, "clients": {}})
         rec = u["ips"].setdefault(ip, {"first": ts, "last": ts, "count": 0, "nodes": [], "src": []})
@@ -420,12 +442,13 @@ def _nginx_ts(s):
 
 def _ingest_nginx(text, submap, hist, code="", audit=None, binding=None, geo=None):
     own_node_ips = _own_node_ips()
+    skip = _no_record_uuids()
     for line in text.splitlines():
         m = _RE_NGINX.search(line)
         if not m:
             continue
         sub = m.group("sub")
-        uuids = submap.get(sub)
+        uuids = set(submap.get(sub) or ()) - skip
         if not uuids:
             continue
         ua = m.group("ua")
@@ -760,6 +783,8 @@ def collect_once():
             _ingest_nginx(nt, submap, hist, code, audit, binding, geo)
         offs[f"{code}:nginx"] = no
     # geo 补全(所有已知 IP)
+    # 在地理富化和任何写入之前排除免记录账号。
+    _purge_no_record(hist, audit, binding)
     allips = set()
     for u in hist.values():
         allips.update(u.get("ips", {}).keys())
@@ -998,6 +1023,7 @@ def _online_ips_one_node(n):
 
 
 def online_ip_map():
+    global _PUBLIC_ACCOUNT_IPS
     now = time.time()
     if now - _ONLINE["ts"] < _ONLINE_TTL and _ONLINE["data"]:
         return _ONLINE["data"]
@@ -1029,6 +1055,8 @@ def online_ip_map():
         # 并发超限检测看到零个 IP,于是永不封号,且毫无报错。
         # 唯一会封号的那条规则被静默关掉,是这次迁移最大的风险点。
         index = _ident().build_index(_load_roster())
+        skip = _no_record_uuids()
+        other_ips = set()
         unknown = set()
         for code, per_node in results:
             for email, ips in (per_node or {}).items():
@@ -1036,6 +1064,9 @@ def online_ip_map():
                 if uid is None:
                     unknown.add(email)   # 归属不明:宁可漏也要先看得见
                     continue
+                if uid in skip:
+                    continue
+                other_ips.update((ips or {}).keys())
                 slot = m.setdefault(uid, {"nodes": [], "ips": {}})
                 if code not in slot["nodes"]:
                     slot["nodes"].append(code)
@@ -1049,6 +1080,7 @@ def online_ip_map():
                       % (len(unknown), "、".join(sorted(unknown)[:5])))
         _ONLINE["ts"] = time.time()
         _ONLINE["data"] = m
+        _PUBLIC_ACCOUNT_IPS.update(other_ips)
         return m
 
 
