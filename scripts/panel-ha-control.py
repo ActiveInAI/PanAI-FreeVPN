@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Restricted HA transaction: durable fence, stop proof, and bounded snapshot."""
 import fcntl
+import ast
 import hashlib
 import json
 import os
@@ -143,6 +144,31 @@ def scheduler_fingerprint():
     return digest(json.dumps(manifest,sort_keys=True).encode())
 
 
+def runtime_sources(base):
+    base=Path(base)
+    sources=set(base.glob('*.py'));pending=list(sources)
+    while pending:
+        path=pending.pop()
+        if path.is_symlink() or not path.resolve().is_relative_to(base.resolve()):
+            raise RuntimeError('runtime dependency escapes reviewed source tree')
+        try:tree=ast.parse(path.read_text())
+        except (OSError,ValueError,SyntaxError):raise RuntimeError('runtime source cannot be reviewed')
+        names=[]
+        for node in ast.walk(tree):
+            if isinstance(node,ast.Import):names.extend(alias.name for alias in node.names)
+            elif isinstance(node,ast.ImportFrom) and node.module:names.append(node.module)
+            elif isinstance(node,ast.Constant) and isinstance(node.value,str) and node.value.startswith(str(base)+'/') and node.value.endswith('.py'):
+                candidate=Path(node.value)
+                if candidate.is_file() and candidate not in sources:sources.add(candidate);pending.append(candidate)
+        for name in names:
+            parts=name.split('.')
+            for count in range(1,len(parts)+1):
+                prefix=base.joinpath(*parts[:count])
+                for candidate in (prefix.with_suffix('.py'),prefix/'__init__.py'):
+                    if candidate.is_file() and candidate not in sources:sources.add(candidate);pending.append(candidate)
+    return sources
+
+
 def api_healthy():
     try:
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -174,7 +200,7 @@ class Controller:
             raise RuntimeError('configuration changed; new review required')
         sources = value['sources']
         required = {str(self.sources_root / name) for name in (*WRITERS, 'panai_ha_gate.py')}
-        required.update(str(path) for path in self.sources_root.rglob('*.py'))
+        required.update(str(path) for path in runtime_sources(self.sources_root))
         if not required.issubset(sources):raise RuntimeError('incomplete writer inventory')
         for name, expected in sources.items():
             path = Path(name)

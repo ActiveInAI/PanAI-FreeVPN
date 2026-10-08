@@ -132,6 +132,15 @@ class ControllerTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):self.control.stop(self.op)
         self.assertFalse(self.control.fence.exists())
 
+    def test_runtime_inventory_follows_packages_without_unrelated_deploy_files(self):
+        package=self.sources/'implementation';package.mkdir();(package/'__init__.py').write_text('')
+        (package/'writer.py').write_text('')
+        (self.sources/'panai_admin.py').write_text('import implementation.writer')
+        deploy=self.sources/'deploy';deploy.mkdir();(deploy/'publish.py').write_text('unused=1')
+        actual=ha.runtime_sources(self.sources)
+        self.assertIn(package/'writer.py',actual)
+        self.assertNotIn(deploy/'publish.py',actual)
+
     def test_wrong_mandatory_record_type_retains_pending_snapshot(self):
         for name in ha.STATE_FILES[:4]:
             p=self.data/name;p.write_text('[]');p.chmod(0o600)
