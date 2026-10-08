@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+import fcntl
 ROOT=Path(__file__).resolve().parents[1]
 spec=importlib.util.spec_from_file_location('receiver',ROOT/'scripts/panel-ha-receiver.py')
 r=importlib.util.module_from_spec(spec);spec.loader.exec_module(r)
@@ -14,7 +15,6 @@ class ReceiverTests(unittest.TestCase):
         self.op='a'*32;self.proof={'operation_id':self.op,'fence_operation_id':self.op,'fence_phase':'writers_stopped','writer_policy_verified':True,'safe_to_takeover':True}
         self.control=r.ha.Controller(self.root,self.data,b/'policy',b/'lease',healthy=lambda:False,state=lambda:dict(r.ha.STOPPED))
         self.control.verified_policy=lambda:'policy-hash'
-        self.control.status=lambda operation:{'safe_to_takeover':operation==self.op}
         r.ha.atomic(self.control.fence,{'operation_id':self.op,'phase':'writers_stopped','policy_sha256':'policy-hash'})
         self.receiver=r.Receiver(self.control,lambda operation:self.proof)
         self.value={'schema':1,'operation_id':self.op,'policy_sha256':'peer-policy','records':{},'manifest':{},'absent_files':list(r.ha.STATE_FILES[4:])}
@@ -49,3 +49,25 @@ class ReceiverTests(unittest.TestCase):
         finally:r.ha.atomic=old
         self.assertEqual(self.control.marker()['phase'],'import_pending')
         with self.assertRaises(RuntimeError):self.receiver.apply(self.op)
+
+    def test_competing_operation_cannot_prepare_or_apply(self):
+        with (self.root/'operation.lock').open('a') as lock:
+            (self.root/'operation.lock').chmod(0o600)
+            fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+            with self.assertRaises(BlockingIOError):self.receiver.prepare(self.raw,self.op,self.sha)
+        self.receiver.prepare(self.raw,self.op,self.sha)
+        with (self.root/'operation.lock').open('a') as lock:
+            fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+            with self.assertRaises(BlockingIOError):self.receiver.apply(self.op)
+
+    def test_old_local_snapshot_cannot_survive_state_import(self):
+        self.receiver.prepare(self.raw,self.op,self.sha)
+        marker=self.control.marker();marker['snapshot_sha256']='0'*64;r.ha.atomic(self.control.fence,marker)
+        with self.assertRaises(RuntimeError):self.receiver.apply(self.op)
+        self.assertFalse((self.data/'roster.json').exists())
+
+    def test_original_snapshot_format_is_preserved(self):
+        raw=json.dumps(self.value,indent=2).encode();sha=r.ha.digest(raw)
+        directory=self.receiver.prepare(raw,self.op,sha)
+        self.assertEqual((directory/'bundle.json').read_bytes(),raw)
+        self.receiver.apply(self.op)
