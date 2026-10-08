@@ -155,24 +155,24 @@ def hidden_from_panel(meta, cfg=None):
     return any(name.startswith(group) for group in cfg.get("panel_hidden_groups", []))
 
 
-def _no_record_uuids():
+def _no_record_uuids(include_future=True):
     groups = CFG.get("no_traffic_record_groups")
     if groups is None:
         groups = _NO_REC_DEFAULT
-    if not groups:
+    if not groups and not (include_future and CFG.get('no_record_names')):
         return set()
     roster = _load_roster()
     out = set()
     for uid, m in roster.items():
         name = m.get("name") or ""
-        if any(name.startswith(g) for g in groups):
+        if any(name.startswith(g) for g in groups) or (include_future and _ident().future_no_record(m, CFG)):
             out.add(uid)
     return out
 
 
 def _purge_no_record(hist, audit, binding):
     """从三份持久库里剔除免记录账号。已经记下的历史一并清掉。"""
-    skip = set(_no_record_uuids())
+    skip = set(_no_record_uuids(include_future=False))
     extra = CFG.get("no_location_record_groups") or []
     if extra:                                  # 仅免登录地点/连接历史,不影响流量与配额统计
         for _uid, _m in _load_roster().items():
@@ -792,7 +792,10 @@ def collect_once():
     # 在地理富化和任何写入之前排除免记录账号。
     _purge_no_record(hist, audit, binding)
     allips = set()
-    for u in hist.values():
+    skip_future = _no_record_uuids()
+    for uid, u in hist.items():
+        if uid in skip_future:
+            continue
         allips.update(u.get("ips", {}).keys())
         for c in u.get("clients", {}).values():
             allips.update(c.get("ips", []))

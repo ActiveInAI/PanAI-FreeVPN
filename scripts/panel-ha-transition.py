@@ -103,7 +103,7 @@ class NativeBackend:
 
     def inspect_local(self):
         self.control.verified_policy()
-        business={k:self.cfg.get(k) for k in ['nodes','panel_hidden_groups','no_traffic_record_groups',
+        business={k:self.cfg.get(k) for k in ['nodes','panel_hidden_groups','no_traffic_record_groups','no_record_names',
                    'no_location_record_groups','node_quota_policies','network_watch','roles',
                    'default_role','never_auto_disable_groups','quota_policy','traffic_alert_gb',
                    'alerts','sub_base','version','admin_key','admins']}

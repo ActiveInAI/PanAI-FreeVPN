@@ -33,6 +33,11 @@ UUID_RE = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}"
 UNSAFE = re.compile(r"[\s\"'\\<>]|>>>")
 
 
+def future_no_record(meta, cfg):
+    """Exact-account prospective exclusion; existing group retention is unchanged."""
+    return (meta or {}).get('name', '') in (cfg or {}).get('no_record_names', [])
+
+
 def is_uuid(s):
     return bool(UUID_RE.match(str(s or "")))
 

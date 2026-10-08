@@ -73,7 +73,7 @@ def init(cfg):
 
 def _no_record_name(name):
     groups = CFG.get("no_traffic_record_groups") or []
-    return any((name or "").startswith(group) for group in groups)
+    return name in CFG.get('no_record_names', []) or any((name or "").startswith(group) for group in groups)
 
 
 def _dir():

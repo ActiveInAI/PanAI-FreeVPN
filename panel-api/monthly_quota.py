@@ -10,6 +10,7 @@ import subprocess
 import time
 
 from node_policy import all_nodes, is_local, node_code, nodes_for_user
+from panai_identity import future_no_record
 
 from panai_ha_gate import acquire_writer_lease
 _HA_LEASE = acquire_writer_lease()
@@ -109,9 +110,10 @@ _NO_REC = cfg.get("no_traffic_record_groups")
 if _NO_REC is None:
     _NO_REC = ["架构专用", "全栈专用"]   # 2026-09-07 收缩为两组,见 panai_node_quota.NO_REC_DEFAULT
 SKIP = {u for u, m in roster.items()
-        if any((m.get("name") or "").startswith(g) for g in (_NO_REC or []))}
+        if any((m.get("name") or "").startswith(g) for g in (_NO_REC or [])) or future_no_record(m, cfg)}
+PRESERVE = {u for u, m in roster.items() if future_no_record(m, cfg)}
 for _u in list(monthly):
-    if _u in SKIP:
+    if _u in SKIP and _u not in PRESERVE:
         monthly.pop(_u, None)
 
 if not migrating:
@@ -124,6 +126,9 @@ snapshot_nodes = dict(previous_by_node)
 snapshot_nodes.update(current_by_node)
 snapshot_nodes = {code: {uid: value for uid, value in values.items() if uid not in SKIP}
                   for code, values in snapshot_nodes.items()}
+for code, values in previous_by_node.items():
+    for uid in PRESERVE & values.keys():
+        snapshot_nodes.setdefault(code, {})[uid] = values[uid]
 snapshot = {"_schema": 2, "nodes": snapshot_nodes,
             "node_codes": [node_code(node) for node in nodes]}
 is_month_start = time.strftime("%d") == "01"
@@ -149,6 +154,8 @@ def quota_throttle(uid, meta, on, reason=""):
 
 if is_month_start:
     for uid, meta in roster.items():
+        if uid in PRESERVE:
+            continue
         if meta.get("quota_throttled"):
             meta["quota_throttled"] = False
             quota_throttle(uid, meta, False)
@@ -160,9 +167,11 @@ if is_month_start:
             meta["quota_disabled"] = False
             node_op("add", uid, meta)
             acted.append("恢复 " + str(meta.get("name")))
-    monthly = {}
+    monthly = {uid: value for uid, value in monthly.items() if uid in PRESERVE}
 
 for uid, meta in roster.items():
+    if uid in PRESERVE:
+        continue
     if uid in SKIP:
         meta.pop("current_usage_GB", None)
         meta.pop("quota_throttled", None)
@@ -189,12 +198,13 @@ save("roster.json", roster)
 
 names = {uid: (meta.get("name") or uid[:8]) for uid, meta in roster.items()}
 online_ids = set().union(*(set(stats) for stats in current_by_node.values())) if current_by_node else set()
+online_ids -= SKIP
 state = "迁移四节点快照,本轮不计增量" if migrating else "按节点增量"
 print("[%s]%s 按uuid计费: 节点%d 在线uuid=%d (%s) | 限速/解除%d" %
       (time.strftime("%Y-%m-%d %H:%M"), " [DRY]" if DRY else "",
        len(current_by_node), len(online_ids), state, len(acted)))
 top = sorted(((names[uid], monthly.get(uid, 0), roster.get(uid, {}).get("usage_limit_GB", 0))
-              for uid in roster if monthly.get(uid, 0) > 0), key=lambda item: -item[1])[:12]
+              for uid in roster if uid not in SKIP and monthly.get(uid, 0) > 0), key=lambda item: -item[1])[:12]
 for name, used, limit in top:
     print("   %-16s 本月%.2fGB / %s" %
           (name, used, ("%dGB" % limit if limit else "不限")))

@@ -166,10 +166,10 @@ def no_record_uuids(cfg, roster):
     groups = cfg.get("no_traffic_record_groups")
     if groups is None:
         groups = NO_REC_DEFAULT
-    if not groups:
+    if not groups and not cfg.get('no_record_names'):
         return set()
     return {u for u, m in roster.items()
-            if any((m.get("name") or "").startswith(g) for g in groups)}
+            if any((m.get("name") or "").startswith(g) for g in groups) or _ident().future_no_record(m, cfg)}
 
 
 def collect(cfg, skip=(), roster=None):
@@ -180,6 +180,7 @@ def collect(cfg, skip=(), roster=None):
     """
     period = time.strftime("%Y-%m")
     store = load_json(STORE, {})
+    preserve = {u for u, m in (roster or {}).items() if _ident().future_no_record(m, cfg)}
     if store.get("period") != period:
         # 跨月只把 used 归零,**last 必须留下**。
         #
@@ -192,14 +193,14 @@ def collect(cfg, skip=(), roster=None):
         prev = store.get("nodes") or {}
         log(f"  进入新计费期 {period},用量归零(保留计数器基线 {sum(len(b or {}) for b in prev.values())} 条)")
         store = {"period": period,
-                 "nodes": {code: {u: {"used": 0, "last": int((r or {}).get("last") or 0)}
+                 "nodes": {code: {u: (dict(r) if u in preserve else {"used": 0, "last": int((r or {}).get("last") or 0)})
                                   for u, r in (book or {}).items()}
                            for code, book in prev.items()}}
     skip = set(skip or ())
     purged = 0
     for code in list((store.get("nodes") or {})):
         for uuid in list(store["nodes"][code]):
-            if uuid in skip:
+            if uuid in skip and uuid not in preserve:
                 store["nodes"][code].pop(uuid, None)
                 purged += 1
     if purged:
@@ -350,6 +351,8 @@ def plan(cfg, roster, store, cur_thr, reserve=None):
     out = []
     for uuid, meta in roster.items():
         name = meta.get("name") or ""
+        if _ident().future_no_record(meta, cfg):
+            continue
         if not covered(name, pol):
             continue
         usage = {c: ((store.get("nodes") or {}).get(c) or {}).get(uuid, {}).get("used", 0)

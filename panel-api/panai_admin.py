@@ -152,6 +152,8 @@ _SETUP = (
 def init(cfg):
     global CFG
     CFG = cfg
+    import panai_conn
+    panai_conn.init(cfg)  # Privacy policy must precede the first firewall counter sync.
     CFG.setdefault("xray_bin", "/usr/local/bin/xray")
     CFG.setdefault("xray_api", "127.0.0.1:10085")
     CFG.setdefault("inbound_tag", "vless-in")

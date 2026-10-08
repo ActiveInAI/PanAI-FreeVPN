@@ -300,6 +300,9 @@ def _store_fix(uuid, payload, ua, src_ip):
 
     分成两套实现的话,迟早有一条悄悄放行不合格的坐标,而且不会报错。
     """
+    roster = _load('roster.json', {})
+    if (roster.get(uuid) or {}).get('name', '') in CFG.get('no_record_names', []):
+        raise ValueError('该账号不采集位置')
     if not isinstance(payload, dict):
         raise ValueError("上报体格式不对")
     try:
