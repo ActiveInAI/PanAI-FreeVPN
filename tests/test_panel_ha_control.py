@@ -54,6 +54,12 @@ class ControllerTests(unittest.TestCase):
         self.assertFalse(self.control.fence.exists())
         self.assertNotIn(['systemctl','stop','panai-panel-api'],self.calls)
 
+    def test_explicit_planned_fence_can_stop_healthy_api(self):
+        self.control.healthy=lambda:True
+        proof=self.control.stop(self.op,allow_healthy=True)
+        self.assertTrue(proof['safe_to_takeover'])
+        self.assertEqual(self.calls.count(['systemctl','stop','panai-panel-api']),1)
+
     def test_cron_or_source_drift_never_stops_a_live_primary(self):
         self.cron+=b'# unexpected scheduler change\n'
         with self.assertRaises(RuntimeError):self.control.stop(self.op)
