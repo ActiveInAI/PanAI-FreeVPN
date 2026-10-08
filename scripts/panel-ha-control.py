@@ -81,6 +81,16 @@ def atomic(path, value):
         if os.path.exists(name):os.unlink(name)
 
 
+def durable_move(source,target):
+    if target.exists() or target.is_symlink():raise RuntimeError('archive target already exists')
+    protected(source)
+    os.replace(source,target)
+    for directory in {source.parent,target.parent}:
+        descriptor=os.open(directory,os.O_DIRECTORY)
+        try:os.fsync(descriptor)
+        finally:os.close(descriptor)
+
+
 def service_state(cgroup_root=Path('/sys/fs/cgroup')):
     raw = run(['systemctl','show','panai-panel-api','-p','LoadState','-p','ActiveState',
                '-p','SubState','-p','ControlGroup','-p','MainPID']).decode()
@@ -226,6 +236,7 @@ class Controller:
                 'fence_operation_id': marker.get('operation_id') if marker else None,
                 'fence_phase': marker.get('phase') if marker else None,
                 'writer_policy_verified': bool(policy_hash), 'safe_to_takeover': safe,
+                'policy_sha256':policy_hash,'snapshot_sha256':marker.get('snapshot_sha256') if marker else None,
                 'fence_present': bool(marker), 'state': state}
 
     def exclusive(self, deadline):
@@ -338,6 +349,34 @@ def verify_snapshot(raw, operation, expected):
 
 def main():
     if os.getuid() != 0:raise SystemExit(2)
+    local_action = (sys.argv[1] if len(sys.argv)==3 and re.fullmatch('[0-9a-f]{32}',sys.argv[2])
+                    and not os.environ.get('SSH_ORIGINAL_COMMAND') else None)
+    if local_action == '--inspect':
+        control=Controller();policy=control.verified_policy()
+        cfg=json.loads((DATA/'config.json').read_text())
+        business={k:cfg.get(k) for k in ['nodes','panel_hidden_groups','no_traffic_record_groups',
+                     'no_location_record_groups','node_quota_policies','network_watch','roles',
+                     'default_role','never_auto_disable_groups','quota_policy','traffic_alert_gb',
+                     'alerts','sub_base','version','admin_key','admins']}
+        business['nodes']=[{k:v for k,v in node.items() if k!='local'} for node in business['nodes']]
+        print(json.dumps({'policy_sha256':policy,'state':control.state(),
+                          'local_api_healthy':api_healthy(),
+                          'business_sha256':digest(json.dumps(business,sort_keys=True).encode()),
+                          'local_nodes':[n['address'] for n in cfg['nodes'] if n.get('local')]}))
+        return
+    if local_action == '--retire-active':
+        control=Controller();operation=sys.argv[2]
+        descriptor=os.open(ROOT/'operation.lock',os.O_CREAT|os.O_RDWR|os.O_NOFOLLOW,0o600)
+        with os.fdopen(descriptor,'a') as lock:
+            fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+            with control.exclusive(time.monotonic()+5):
+                if not control.status(operation)['safe_to_takeover']:raise RuntimeError('standby stop proof required')
+                active=ROOT/'ACTIVE'
+                if os.path.lexists(active):
+                    target=ROOT/'operations'/operation/'ACTIVE.retired';target.parent.mkdir(parents=True,mode=0o700,exist_ok=True)
+                    durable_move(active,target)
+        print(json.dumps({'operation_id':operation,'ACTIVE_retired':True}))
+        return
     planned = (len(sys.argv)==3 and sys.argv[1]=='--planned-fence'
                and not os.environ.get('SSH_ORIGINAL_COMMAND')
                and re.fullmatch('[0-9a-f]{32}',sys.argv[2]))
