@@ -11,6 +11,9 @@ import urllib.request
 
 from node_policy import all_nodes, is_local, node_code, nodes_for_user
 
+from panai_ha_gate import acquire_writer_lease
+_HA_LEASE = acquire_writer_lease()
+
 D = "/etc/panai-panel/"
 HELPER = "/usr/local/bin/panai-node-user"
 cfg = json.load(open(D + "config.json", encoding="utf-8"))

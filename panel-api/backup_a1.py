@@ -10,6 +10,9 @@ import subprocess,time,os,hashlib,atexit
 # 账号 UUID(UUID 就是 VLESS 凭据本体)。默认 umask 会把它生成成 644,
 # 而 /tmp 是世界可写目录 —— 本机四个有登录 shell 的服务账户都能整包读走。
 # 2026-09-07 真的在 /tmp 里发现过一份 8/29 的 644 残留,躺了 9 天没人知道。
+from panai_ha_gate import acquire_writer_lease
+_HA_LEASE = acquire_writer_lease()
+
 os.umask(0o077)
 # 2026-09-17:USA-LAX-A2 退订,冷备落地机=值守机 USA-IAD-A1。
 KEY='/root/.ssh/id_ed25519'; A2='45.11.230.84'

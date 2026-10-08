@@ -20,6 +20,9 @@ import json
 import time
 import urllib.request
 import importlib.util as _iu
+from panai_ha_gate import acquire_writer_lease
+_HA_LEASE = acquire_writer_lease()
+
 _s = _iu.spec_from_file_location('adm', '/opt/panai-panel/panai_admin.py')
 _adm = _iu.module_from_spec(_s); _s.loader.exec_module(_adm)
 from pathlib import Path

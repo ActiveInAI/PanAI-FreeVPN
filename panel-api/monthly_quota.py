@@ -11,6 +11,9 @@ import time
 
 from node_policy import all_nodes, is_local, node_code, nodes_for_user
 
+from panai_ha_gate import acquire_writer_lease
+_HA_LEASE = acquire_writer_lease()
+
 D = "/etc/panai-panel/"
 DRY = os.environ.get("DRY")
 APIPORT = "10085"

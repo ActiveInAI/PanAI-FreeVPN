@@ -1427,6 +1427,8 @@ class H(BaseHTTPRequestHandler):
 
 
 def main():
+    from panai_ha_gate import acquire_writer_lease
+    _ha_lease = acquire_writer_lease()
     if not admin_records():
         raise SystemExit("config 缺管理员密钥")
     if not any(n.get("encryption") for n in all_nodes()):

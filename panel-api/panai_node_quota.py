@@ -44,6 +44,9 @@ import time
 import urllib.request
 from pathlib import Path
 
+from panai_ha_gate import acquire_writer_lease
+_HA_LEASE = acquire_writer_lease()
+
 CFG_PATH = "/etc/panai-panel/config.json"
 STORE = Path("/etc/panai-panel/node-user-traffic.json")
 API_BASE = "http://127.0.0.1:9009"

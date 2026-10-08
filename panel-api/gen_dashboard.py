@@ -5,6 +5,10 @@
 # 数据:roster 职业分组/在线/用量 + 全部配置节点 xray 健康 + 自愈 cron 日志。cron 每小时刷新。
 import json,subprocess,time,html
 from node_policy import all_nodes, is_local, node_code
+from panai_conn import hidden_from_panel
+from panai_ha_gate import acquire_writer_lease
+_HA_LEASE = acquire_writer_lease()
+
 D='/etc/panai-panel/'; KEY='/root/.ssh/id_ed25519'; OUT='/opt/panai-panel/dist/ops.html'
 cfg=json.load(open(D+'config.json')); configured_nodes=all_nodes(cfg); KEY=cfg.get('node_ssh_key',KEY)
 
@@ -21,7 +25,11 @@ for _p in _POL:
         _NODECAP[_c]=min(_NODECAP[_c],_v) if _c in _NODECAP else _v
 _PATS=sorted({q for _p in _POL for q in (_p.get('patterns') or [])})
 _metered=lambda n: any((n or '').startswith(x) for x in _PATS)
-r=json.load(open(D+'roster.json'))
+def visible_roster(roster, config):
+    return {uid: meta for uid, meta in roster.items()
+            if not hidden_from_panel(meta, config)}
+
+r=visible_roster(json.load(open(D+'roster.json')),cfg)
 PORD=['董事长','总经理','CTO','首席','开发','全栈','方案','深化','财务','采购','交付','市场','生产','服务器']
 def prof(m):
     n=m.get('name') or ''

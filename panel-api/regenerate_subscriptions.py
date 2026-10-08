@@ -16,6 +16,9 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 
+from panai_ha_gate import acquire_writer_lease
+_HA_LEASE = acquire_writer_lease()
+
 PANEL = Path("/opt/panai-panel/panai-panel-api.py")
 CONFIG = Path("/etc/panai-panel/config.json")
 ROSTER = Path("/etc/panai-panel/roster.json")

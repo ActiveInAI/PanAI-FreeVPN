@@ -71,10 +71,19 @@ class StandbyMonitorTests(unittest.TestCase):
             "#!/usr/bin/env python3\n"
             "import json,os,sys\n"
             "m=json.load(open(os.environ['FAKE_CURL_MAP']))\n"
-            "u=sys.argv[-1]\n"
+            "u=' '.join(sys.argv[1:])\n"
             "print(next((v for k,v in m.items() if k in u), '000'), end='')\n",
             encoding="utf-8")
         (binp / "curl").chmod(0o755)
+        (binp / 'ssh').write_text(
+            '#!/usr/bin/env python3\n'
+            'import json,os,sys\n'
+            'nonce=sys.argv[-1].split()[-1]\n'
+            'valid=os.environ.get("FAKE_WRITER_PROOF")=="valid"\n'
+            'print(json.dumps({"operation_id":nonce,"fence_operation_id":nonce,\n'
+            ' "fence_phase":"writers_stopped","writer_policy_verified":valid,\n'
+            ' "safe_to_takeover":valid}))\n')
+        (binp / 'ssh').chmod(0o755)
         (binp / "timeout").write_text(
             "#!/usr/bin/env python3\n"
             "import os,sys\n"
@@ -82,6 +91,34 @@ class StandbyMonitorTests(unittest.TestCase):
             encoding="utf-8")
         (binp / "timeout").chmod(0o755)
         cls.bin = binp
+        (cls.tmp / 'sitecustomize.py').write_text(
+            'import socket,os\n'
+            '_original=socket.create_connection\n'
+            'class Connected:\n'
+            ' def __enter__(self): return self\n'
+            ' def __exit__(self,*args): return False\n'
+            'def create(address,*args,**kwargs):\n'
+            ' if address[1]==443 and address[0]==os.environ.get("STANDBY_A1"):\n'
+            '  if os.environ.get("FAKE_TCP443")=="up": return Connected()\n'
+            '  raise OSError("simulated unreachable peer")\n'
+            ' return _original(address,*args,**kwargs)\n'
+            'socket.create_connection=create\n')
+        with (cls.tmp / 'sitecustomize.py').open('a') as output:
+            output.write(
+                'import urllib.request,json\n'
+                '_build=urllib.request.build_opener\n'
+                'class LocalResponse:\n'
+                ' status=200\n'
+                ' def __enter__(self): return self\n'
+                ' def __exit__(self,*args): return False\n'
+                ' def read(self,*args): return json.dumps({"version":"fixture"} if os.environ.get("FAKE_LOCAL_API")=="up" else {}).encode()\n'
+                'def build(*args,**kwargs):\n'
+                ' opener=_build(*args,**kwargs);original=opener.open\n'
+                ' def opened(url,*a,**kw):\n'
+                '  if url=="http://127.0.0.1:9009/panel/info/": return LocalResponse()\n'
+                '  return original(url,*a,**kw)\n'
+                ' opener.open=opened;return opener\n'
+                'urllib.request.build_opener=build\n')
         cls.cfg = cls.tmp / "monitor.json"
         cls.cfg.write_text(json.dumps({"feishu": {"app_id": "a", "app_secret": "s",
                                                   "chat_id": "oc_test", "base": cls.base}}),
@@ -93,7 +130,8 @@ class StandbyMonitorTests(unittest.TestCase):
         cls.td.cleanup()
 
     def run_round(self, name, *, a1_code, self_code, takeover_rc, pre_active,
-                  pre_stamp_fresh=False, split_every=21600):
+                  pre_stamp_fresh=False, split_every=21600, host_up=None, grace_pending=False,
+                  writer_proof='valid', local_api_up=None):
         """跑一轮值守,返回 (本轮发出的消息, ACTIVE 是否存在)。"""
         d = self.tmp / name
         d.mkdir(exist_ok=True)
@@ -113,13 +151,21 @@ class StandbyMonitorTests(unittest.TestCase):
         tk.write_text(f"#!/bin/bash\necho '假接管输出'\nexit {takeover_rc}\n", encoding="utf-8")
         tk.chmod(0o755)
         cmap = d / "curlmap.json"
-        cmap.write_text(json.dumps({f"{A1_IP}:8443": a1_code, f"{SELF_IP}:8443": self_code}),
+        cmap.write_text(json.dumps({A1_IP: a1_code, SELF_IP: self_code}),
                         encoding="utf-8")
+        unavailable = d / 'unavailable-since'
+        unavailable.write_text('test observation')
+        if not grace_pending:
+            import time
+            os.utime(unavailable, (time.time()-300, time.time()-300))
 
         env = dict(os.environ,
                    PATH=f"{self.bin}:{os.environ['PATH']}",
+                   PYTHONPATH=str(self.tmp),
                    FAKE_CURL_MAP=str(cmap),
-                   FAKE_TCP443=("up" if a1_code == "200" else "down"),
+                   FAKE_WRITER_PROOF=writer_proof,
+                   FAKE_LOCAL_API=('up' if (local_api_up if local_api_up is not None else self_code=='200') else 'down'),
+                   FAKE_TCP443=("up" if (host_up if host_up is not None else a1_code == "200") else "down"),
                    STANDBY_DIR=str(d), STANDBY_A1=A1_IP, STANDBY_SELF_IP=SELF_IP,
                    STANDBY_SELF_CODE="USA-IAD-A1", STANDBY_CFG=str(self.cfg),
                    STANDBY_TAKEOVER=str(tk), STANDBY_SPLIT_EVERY=str(split_every),
@@ -175,6 +221,33 @@ class StandbyMonitorTests(unittest.TestCase):
         msgs, _ = self.run_round("normal", a1_code="200", self_code="200",
                                  takeover_rc=0, pre_active=False)
         self.assertEqual(msgs, [], "一切正常时不该发告警")
+
+    def test_host_reachable_but_api_failed_does_not_take_over(self):
+        msgs, active = self.run_round('host-only', a1_code='502', self_code='200',
+                                     takeover_rc=0, pre_active=False, host_up=True)
+        self.assertEqual(msgs, [])
+        self.assertFalse(active)
+
+    def test_startup_grace_prevents_immediate_takeover(self):
+        msgs, active = self.run_round('startup-grace', a1_code='000', self_code='200',
+                                     takeover_rc=0, pre_active=False, grace_pending=True)
+        self.assertEqual(msgs, [])
+        self.assertFalse(active)
+
+    def test_unverified_writer_policy_prevents_takeover(self):
+        msgs, active = self.run_round('missing-proof', a1_code='000', self_code='200',
+                                     takeover_rc=0, pre_active=False, writer_proof='invalid')
+        self.assertEqual(msgs, [])
+        self.assertFalse(active)
+        self.assertFalse((self.tmp / 'missing-proof' / 'last-takeover-try').exists())
+
+    def test_peer_proxy_200_cannot_claim_local_takeover_success(self):
+        msgs, active = self.run_round('peer-only', a1_code='000', self_code='200',
+                                     takeover_rc=0, pre_active=False, local_api_up=False)
+        self.assertFalse(active)
+        self.assertEqual(len(msgs),1)
+        self.assertIn('失败',msgs[0])
+        self.assertIn('local_api_unavailable',msgs[0])
 
     def test_no_message_carries_retired_a2_identity(self):
         self.assertFalse([m for m in _Feishu.sent if "104.194.83.102" in m])

@@ -7,6 +7,9 @@
 #  首次运行建基线。DRY=1 只检测打印、不改config/不写基线/不发飞书。
 import json,base64,subprocess,hashlib,os,time,urllib.request
 from node_policy import all_nodes, is_local, node_code
+from panai_ha_gate import acquire_writer_lease
+_HA_LEASE = acquire_writer_lease()
+
 D='/etc/panai-panel/'; KEY='/root/.ssh/id_ed25519'; DRY=os.environ.get('DRY')
 cfg=json.load(open(D+'config.json')); nodes=all_nodes(cfg); byaddr={n['address']:n for n in nodes}
 KEY=cfg.get('node_ssh_key',KEY)

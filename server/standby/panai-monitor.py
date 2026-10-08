@@ -17,6 +17,9 @@ import os
 import subprocess
 import time
 import urllib.request
+import fcntl
+import socket
+import sys
 
 # 路径与阈值都可由环境变量覆盖 —— 不是为了灵活,是为了这套值守终于能被测试。
 # 在此之前它没有任何自动化判据:上一版把 ACTIVE 写早了、把死 IP 写进告警,
@@ -33,19 +36,60 @@ TRY_STAMP = MON_DIR + '/last-takeover-try'
 SPLIT_EVERY = int(os.environ.get('STANDBY_SPLIT_EVERY', 6 * 3600))
 RETRY_EVERY = int(os.environ.get('STANDBY_RETRY_EVERY', 3600))
 PROBE_GAP = float(os.environ.get('STANDBY_PROBE_GAP', 8))   # 三次探测之间的间隔
+DOMAIN = os.environ.get('STANDBY_PANEL_DOMAIN', 'vpn.arch-gpt.com')
+UNAVAILABLE = MON_DIR + '/unavailable-since'
+STARTUP_GRACE = int(os.environ.get('STANDBY_STARTUP_GRACE', 180))
+
+os.makedirs(MON_DIR, mode=0o700, exist_ok=True)
+_lock = open(MON_DIR + '/operation.lock', 'a')
+try:
+    fcntl.flock(_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+except BlockingIOError:
+    print('another standby operation is running; no side effects')
+    sys.exit(0)
+if os.path.exists(MON_DIR + '/MAINTENANCE'):
+    print('standby maintenance is active; no probe or takeover')
+    sys.exit(0)
 
 f = json.load(open(CFG))['feishu']
 
 
 def probe_once():
     panel = subprocess.run(
-        ['curl', '-sk', '-o', '/dev/null', '-w', '%{http_code}', '--max-time', '6',
-         'https://%s:8443/healthz' % A1],
-        capture_output=True, text=True).stdout.strip() == '200'
-    if panel:
-        return True
-    return subprocess.run('timeout 5 bash -c "echo >/dev/tcp/%s/443" 2>/dev/null' % A1,
-                          shell=True).returncode == 0
+        ['curl', '-sS', '--noproxy', '*', '--resolve', '%s:443:%s' % (DOMAIN, A1),
+         '-o', '/dev/null', '-w', '%{http_code}', '--connect-timeout', '4', '--max-time', '8',
+         'https://%s/healthz' % DOMAIN], capture_output=True, text=True)
+    return panel.returncode == 0 and panel.stdout.strip() == '200'
+
+
+def host_alive():
+    """Host reachability prevents a false takeover; it never proves API readiness."""
+    try:
+        with socket.create_connection((A1, 443), timeout=3):
+            return True
+    except OSError:
+        return False
+
+
+def writer_stop_proof():
+    """Observe the restricted channel. Unreviewed/missing proof denies takeover."""
+    nonce = os.urandom(16).hex()
+    try:
+        result = subprocess.run(
+            ['ssh', '-F', '/dev/null', '-i', '/root/.ssh/panai-panel-fence',
+             '-o', 'IdentitiesOnly=yes', '-o', 'BatchMode=yes',
+             '-o', 'StrictHostKeyChecking=yes', '-o', 'ConnectTimeout=6',
+             'root@' + A1, 'status ' + nonce], capture_output=True, text=True, timeout=10)
+        if result.returncode:
+            return False
+        proof = json.loads(result.stdout)
+        return (proof.get('operation_id') == nonce
+                and proof.get('fence_operation_id') == nonce
+                and proof.get('fence_phase') == 'writers_stopped'
+                and proof.get('writer_policy_verified') is True
+                and proof.get('safe_to_takeover') is True)
+    except Exception:
+        return False
 
 
 def a1_alive():
@@ -63,11 +107,20 @@ def standby_panel_ok():
     成功不等于 8443 绑上了 —— 同端口上另有一个更具体的 127.0.0.1 监听时,
     通配监听根本不会生效,而脚本照样 echo "接管完成"。只有真探一次才算数。
     """
-    out = subprocess.run(
-        ['curl', '-sk', '-o', '/dev/null', '-w', '%{http_code}', '--max-time', '8',
-         'https://%s:8443/healthz' % SELF_IP],
-        capture_output=True, text=True).stdout.strip()
-    return out == '200', out or '000'
+    result = subprocess.run(
+        ['curl', '-sS', '--noproxy', '*', '--resolve', '%s:443:%s' % (DOMAIN, SELF_IP),
+         '-o', '/dev/null', '-w', '%{http_code}', '--connect-timeout', '4', '--max-time', '8',
+         'https://%s/healthz' % DOMAIN],
+        capture_output=True, text=True)
+    out = result.stdout.strip()
+    local_ok = False
+    try:
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with opener.open('http://127.0.0.1:9009/panel/info/', timeout=3) as response:
+            local_ok = response.status == 200 and bool(json.loads(response.read(65536)).get('version'))
+    except Exception:
+        pass
+    return result.returncode == 0 and out == '200' and local_ok, (out or '000') if local_ok else 'local_api_unavailable'
 
 
 def feishu(m):
@@ -107,6 +160,22 @@ def unstamp(path):
 
 alive = a1_alive()
 active = os.path.exists(ACTIVE)
+
+if not alive and not active:
+    if host_alive():
+        unstamp(UNAVAILABLE)
+        print('primary host reachable, API not ready; no automatic takeover')
+        sys.exit(0)
+    if not os.path.exists(UNAVAILABLE):
+        stamp(UNAVAILABLE)
+    if not aged(UNAVAILABLE, STARTUP_GRACE):
+        print('primary unavailable; startup grace retained, no takeover')
+        sys.exit(0)
+    if not writer_stop_proof():
+        print('primary writer-stop proof unavailable; no automatic takeover')
+        sys.exit(0)
+elif alive:
+    unstamp(UNAVAILABLE)
 
 if not alive and not active:
     if not aged(TRY_STAMP, RETRY_EVERY):

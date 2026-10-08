@@ -26,6 +26,9 @@ import time
 import urllib.request
 from pathlib import Path
 
+from panai_ha_gate import acquire_writer_lease
+_HA_LEASE = acquire_writer_lease()
+
 DATA = Path("/opt/panai-panel/geodata")
 TMP = Path("/tmp/geo-update")
 ASN_URL = "https://iptoasn.com/data/ip2asn-v4.tsv.gz"
