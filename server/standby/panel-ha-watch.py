@@ -4,6 +4,8 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import re
+import stat
 import subprocess
 import time
 import uuid
@@ -48,13 +50,30 @@ def primary_healthy():
     return False
 
 
-def main():
-    if os.getuid()!=0:raise SystemExit('root required')
-    spec=importlib.util.spec_from_file_location('ha_watch_control',ENGINE.with_name('panel-ha-control.py'))
-    ha=importlib.util.module_from_spec(spec);spec.loader.exec_module(ha)
+def verify_completion(ha,operation,result):
+    if not isinstance(result,dict) or result.get('phase')!='active' or result.get('operation_id')!=operation:
+        raise RuntimeError('transition result unverified')
+    active=json.loads(ha.protected(ROOT/'ACTIVE'))
+    journal=json.loads(ha.protected(ROOT/'operations'/operation/'transition'/'journal.json'))
+    if not isinstance(active,dict) or not isinstance(journal,dict):
+        raise RuntimeError('invalid durable completion evidence')
+    expected=journal.get('snapshot_sha256')
+    if not (isinstance(expected,str) and re.fullmatch('[0-9a-f]{64}',expected)
+            and active.get('operation_id')==operation and active.get('phase')=='active'
+            and active.get('snapshot_sha256')==expected
+            and journal.get('operation_id')==operation and journal.get('phase')=='active'
+            and journal.get('direction')=='takeover' and journal.get('mode')=='automatic'
+            and ha.api_healthy()):
+        raise RuntimeError('durable role, transaction or actual API not verified')
+
+
+def run_round(ha):
     fd=os.open(ROOT/'monitor.lock',os.O_CREAT|os.O_RDWR|os.O_NOFOLLOW,0o600)
     import fcntl
     with os.fdopen(fd,'a') as lock:
+        info=os.fstat(lock.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_uid!=os.getuid() or info.st_mode&0o077:
+            raise RuntimeError('unsafe monitor lock')
         fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
         if os.path.lexists(ROOT/'MAINTENANCE'):return
         path=ROOT/'verified-monitor-state.json'
@@ -74,7 +93,7 @@ def main():
             p=subprocess.run(['/usr/bin/python3',str(ENGINE),'takeover',operation,'--mode','automatic'],capture_output=True,timeout=240)
             if p.returncode:raise RuntimeError('automatic transition incomplete/refused')
             result=json.loads(p.stdout)
-            if result.get('phase')!='active' or result.get('operation_id')!=operation:raise RuntimeError('transition result unverified')
+            verify_completion(ha,operation,result)
             ha.atomic(path,{'phase':'active','operation_id':operation,'checked_at':time.time()})
             try:
                 notify(operation,'【Arch-GPT VPN】已验证自动接管完成，面板写入端为 IAD；LAX 保持停写。'+
@@ -87,5 +106,12 @@ def main():
             notify(operation,'【Arch-GPT VPN】自动接管未得到完整验收，已阻止重放。'+
                    '\n操作号：'+operation+'\n请核对持久事务与停写标记；不要直接解包冷备或强行清标记。')
             raise SystemExit('transition not verified; manual reconciliation required')
+
+
+def main():
+    if os.getuid()!=0:raise SystemExit('root required')
+    spec=importlib.util.spec_from_file_location('ha_watch_control',ENGINE.with_name('panel-ha-control.py'))
+    ha=importlib.util.module_from_spec(spec);spec.loader.exec_module(ha)
+    run_round(ha)
 
 if __name__=='__main__':main()
