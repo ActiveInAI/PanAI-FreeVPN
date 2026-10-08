@@ -241,14 +241,14 @@ class Controller:
                     handle.close();raise RuntimeError('writers still running; fence retained')
                 time.sleep(.1)
 
-    def stop(self, operation):
+    def stop(self, operation, allow_healthy=False):
         policy_hash = self.verified_policy()
         marker = self.marker()
         if marker:
             proof = self.status(operation)
             if proof['safe_to_takeover']:return proof
             raise RuntimeError('existing fence needs reconciliation; no repeated stop')
-        if self.healthy():
+        if self.healthy() and not allow_healthy:
             raise RuntimeError('primary API is healthy; external failure cannot authorize fencing')
         atomic(self.fence, {'operation_id': operation, 'phase': 'stop_pending',
                             'policy_sha256': policy_hash,'actor_uid':os.getuid(),
@@ -338,16 +338,22 @@ def verify_snapshot(raw, operation, expected):
 
 def main():
     if os.getuid() != 0:raise SystemExit(2)
+    planned = (len(sys.argv)==3 and sys.argv[1]=='--planned-fence'
+               and not os.environ.get('SSH_ORIGINAL_COMMAND')
+               and re.fullmatch('[0-9a-f]{32}',sys.argv[2]))
     match = re.fullmatch(r'(status|fence|snapshot|export) ([0-9a-f]{32})(?: ([0-9a-f]{64}))?',
                          os.environ.get('SSH_ORIGINAL_COMMAND', ''))
-    if not match:raise SystemExit(2)
-    action, operation, expected = match.groups()
+    if not match and not planned:raise SystemExit(2)
+    action, operation, expected = ('fence',sys.argv[2],None) if planned else match.groups()
     if (action == 'export') != bool(expected):raise SystemExit(2)
     ROOT.mkdir(mode=0o700, exist_ok=True)
     descriptor = os.open(ROOT / 'operation.lock', os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
     with os.fdopen(descriptor, 'a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         control = Controller()
+        if planned:
+            print(json.dumps(control.stop(operation,allow_healthy=True)))
+            return
         if action == 'export':
             sys.stdout.buffer.write(control.export(operation, expected))
             return
