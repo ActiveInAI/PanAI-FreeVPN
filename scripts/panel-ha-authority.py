@@ -176,6 +176,16 @@ class Authority:
     def status(self):
         with self._connection() as db:return self._metadata(self._row(db))
 
+    def commit_receipt(self, holder, operation):
+        """Read a past commit without attempting that write again."""
+        host(holder);operation_id(operation)
+        with self._connection() as db:
+            row = db.execute('SELECT kind,receipt FROM operations WHERE operation=?', (operation,)).fetchone()
+            if row is None or row['kind'] != 'commit':raise RuntimeError('confirmed commit receipt not found')
+            receipt = json.loads(row['receipt'])
+            if receipt['holder'] != holder:raise RuntimeError('commit receipt caller mismatch')
+            return dict(receipt, historical_receipt=True, commit_operation_id=operation)
+
     def snapshot(self):
         with self._connection() as db:
             row = self._row(db)

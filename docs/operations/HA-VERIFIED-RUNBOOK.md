@@ -73,3 +73,17 @@
 只读代码核对还确认：当前 `create_user` 先下发节点再保存名册；`_sub_sync_to_peers` 为 best-effort；连接采集的 `_save` 会吞保存异常。这些现有路径尚未迁移，不能声称已实现零丢失。SPARK02 既有特权修复入口只提供 VPN 修复动作，不提供任意受保护配置读取；没有借它扩大权限。
 
 管理入口核对：本机 `/etc/panai-freevpn/failover.json` 存在但当前身份不可读，非交互 sudo 不可用；SPARK02 对该受保护配置的读取和非交互 sudo 同样不可用。不能据此断言厂商凭据不存在，也不能借既有 VPN 修复 helper 绕过访问控制。IAD 上当前不存在可用的独立隔离配置引用。这是整机失联路径的实际能力阻塞，不影响现有 API-only 自动值守。
+
+## 认证事务通道（开发阶段，未启用）
+
+`scripts/panel-ha-rpc.py` 提供 SSH forced-command 的标准输入/输出协议，不监听新端口、不执行请求里的 shell 命令。候选独立权威主机固定为既有 AMS。每把专用公钥须由 root 所有的 `authorized_keys` 固定 `--caller LAX` 或 `--caller IAD`，限制来源地址、转发、PTY、user-rc 和环境注入；脚本再检查原始命令及 SSH 来源/目的地址。部署脚本本身不等于完成这些认证条件。
+
+RPC 仅允许 `status`、`snapshot`、`commit`、`receipt`。请求不能填写 holder；服务端使用已认证的调用身份提交。初始化、隔离、角色转移和任意执行均不在客户端 RPC 白名单中。数据库只允许打开现有实例，不因请求到来自动创建。
+
+`scripts/panel-ha-client.py` 只读取受保护的客户端配置，固定 AMS 地址、主机密钥文件和专用 SSH 身份。禁用全局 known_hosts 和 DNS 主机密钥信任路径，开启严格主机校验。配置仅保存 `schema`、`host`、`caller`、`ssh_key`、`known_hosts`；后两项是绝对路径，不内联私钥。
+
+帧头不超过 4096 字节，载荷不超过 256 MiB。响应在读取阶段限量；超限或超过期限会终止并等待本地 SSH 进程。对端 stderr 不进入日志。私有状态只经受保护的 SSH 标准输入/输出传输；本地临时输入文件为私有匿名文件。
+
+传输后的错误一律按未知结果处理，不自动重试。`resolve_commit(operation, epoch, revision, expected_sha)` 仅读取历史回执，核对原请求身份、代际、版本及摘要后确认该次提交；它不授予当前写入权。本地 SSH 退出不能证明远端没有提交。
+
+26 项通道测试覆盖身份冒充、禁止动作、畸形帧、伪成功、丢回复后只读核对、响应限量、超时及进程回收。全量测试当前为 285 项。IAD 的临时 Python fixture 用于远端运行时兼容性检查，未安装 forced-command 密钥、未建立生产 RPC、未启用权威数据库，也未迁移业务写入路径。
