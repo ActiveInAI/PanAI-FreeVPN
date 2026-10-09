@@ -44,6 +44,29 @@ class Fixture:
 
 
 class RPCTests(Fixture, unittest.TestCase):
+    def test_node_observers_can_read_but_never_commit_state(self):
+        result,raw=self.serve(frame('status'),caller='AKL')
+        self.assertEqual(result['result']['holder'],'LAX')
+        payload=bundle('b'*32,1)
+        for caller in ('AMS','AKL'):
+            with self.assertRaises(RuntimeError):
+                self.serve(frame('commit',raw=payload,epoch=1,revision=0,operation_id='b'*32,
+                                 snapshot_sha256=r.authority.ha.digest(payload)),caller=caller)
+
+    def test_readonly_forced_key_cannot_mutate_even_for_a_writer_identity(self):
+        raw=bundle('b'*32,1);header,payload=r.read_frame(io.BytesIO(frame('commit',raw=raw,epoch=1,revision=0,
+            operation_id='b'*32,snapshot_sha256=r.authority.ha.digest(raw))))
+        with self.assertRaises(RuntimeError):r.dispatch(self.store,'LAX',header,payload,read_only=True)
+        self.assertEqual(self.store.status()['revision'],0)
+
+    def test_frozen_checkpoint_read_is_bound_to_handover_and_original_commit(self):
+        self.store.begin_handover('c'*32,'LAX','IAD',1,0)
+        result,raw=self.serve(frame('handover_checkpoint',handover_operation_id='c'*32),caller='AKL')
+        metadata=result['result'];r.authority.verify_transfer(raw,'c'*32,metadata)
+        self.assertEqual(metadata['commit_sha256'],self.store.status()['sha256'])
+        self.assertEqual(metadata['phase'],'fencing_pending')
+        with self.assertRaises(RuntimeError):self.serve(frame('handover_checkpoint',handover_operation_id='d'*32),caller='AKL')
+
     def test_forced_command_source_identity_is_required(self):
         env = {'SSH_ORIGINAL_COMMAND':r.COMMAND, 'SSH_CONNECTION':'93.179.112.188 12345 185.239.69.219 22'}
         self.assertEqual(r.authenticated_caller('LAX', env), 'LAX')
@@ -132,6 +155,32 @@ class ClientTests(Fixture, unittest.TestCase):
         self.assertIn('StrictHostKeyChecking=yes', self.calls[0])
         self.assertIn('IdentitiesOnly=yes', self.calls[0])
         self.assertNotIn(raw.decode(), ' '.join(self.calls[-1]))
+
+    def patch(self):
+        before=json.loads(self.store.snapshot()['raw']);name=r.authority.ha.STATE_FILES[0]
+        changes={name:{'base_sha256':before['manifest'][name],'present':True,'value':{'fixture':12}}}
+        raw=r.authority.encoded({'schema':1,'operation_id':'d'*32,'changes':changes})
+        expected=r.authority.ha.digest(r.authority.apply_patch_value(before,changes,'d'*32))
+        return raw,r.authority.ha.digest(raw),expected
+
+    def test_group_patch_round_trip_transmits_only_changed_records(self):
+        raw,patch_sha,state_sha=self.patch();client=c.Client(self.config,runner=self.runner)
+        value,_=client.request('commit_patch','d'*32,raw,epoch=1,revision=0,
+                               patch_sha256=patch_sha,snapshot_sha256=state_sha)
+        self.assertEqual(value['revision'],1);self.assertEqual(value['payload_sha256'],patch_sha)
+        self.assertEqual(set(json.loads(raw)['changes']),{r.authority.ha.STATE_FILES[0]})
+
+    def test_unknown_patch_ack_can_only_be_resolved_by_exact_read_receipt(self):
+        raw,patch_sha,state_sha=self.patch()
+        def lost(argv,**kwargs):
+            self.runner(argv,**kwargs);raise subprocess.TimeoutExpired('fixture',55)
+        with self.assertRaises(c.UnknownOutcome):
+            c.Client(self.config,runner=lost).request('commit_patch','d'*32,raw,epoch=1,revision=0,
+                patch_sha256=patch_sha,snapshot_sha256=state_sha)
+        value=c.Client(self.config,runner=self.runner).resolve_patch('d'*32,1,0,patch_sha,state_sha)
+        self.assertTrue(value['historical_receipt']);self.assertEqual(self.store.status()['revision'],1)
+        with self.assertRaises(c.UnknownOutcome):
+            c.Client(self.config,runner=self.runner).resolve_patch('d'*32,1,0,'f'*64,state_sha)
 
     def test_client_reads_and_verifies_exact_snapshot(self):
         client = c.Client(self.config, runner=self.runner)

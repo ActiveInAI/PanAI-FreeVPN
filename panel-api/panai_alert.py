@@ -6,15 +6,17 @@
 # 渠道配置在 /etc/panai-panel/config.json 的 "alerts" 块;缺凭证则只落库+面板红条,不报错。
 # 诚实:个人微信无官方推送 API,这里"微信"=企业微信群机器人 webhook(官方可行)。
 import json
+import hashlib
 import re
 import math
 import os
 import time
 import urllib.request
 from pathlib import Path
+import panai_ha_state as _state
 
 CFG = {}
-_TOK = {"v": "", "exp": 0.0}
+_TOK = {"v": "", "exp": 0.0,'key':None}
 
 TYPE_LABEL = {
     "multi_country": "🌍 多国IP同现", "over_limit": "🔢 在线IP超阈值",
@@ -81,6 +83,7 @@ def _dir():
 
 
 def _load(n, d):
+    if _state.enabled():return _state.load(n,d)
     try:
         return json.loads((_dir() / n).read_text(encoding="utf-8"))
     except Exception:
@@ -88,6 +91,7 @@ def _load(n, d):
 
 
 def _save(n, o):
+    if _state.enabled():return _state.save(n,o)
     try:
         d = _dir()
         d.mkdir(parents=True, exist_ok=True)
@@ -168,6 +172,7 @@ WATCH_DEFAULTS = {"action": "alert", "strikes": 3, "enabled": True}
 WATCH_WRITABLE = ("action", "strikes", "enabled")
 
 
+@_state.atomic
 def set_settings(body):
     save = _load("alert-settings.json", {})
     for k in ("enabled", "ip_threshold", "cooldown_sec", "impossible_speed_kmh",
@@ -329,6 +334,7 @@ def _own_node_ips():
     return {str(n.get("address")) for n in (CFG.get("nodes") or []) if n.get("address")}
 
 
+@_state.atomic
 def network_violations(online, geo, roster):
     """受监控账号的入网检查。
 
@@ -603,6 +609,7 @@ def network_events(violations, roster=None, online=None):
     return evs
 
 # ---------- 检测 ----------
+@_state.atomic
 def detect(online, history, geo, roster, auto_blocked=None):
     a = _acfg()
     thr = int(a.get("ip_threshold", 3))
@@ -705,6 +712,7 @@ def detect(online, history, geo, roster, auto_blocked=None):
 
 
 # ---------- 去重/冷却 + 分发 + 落库 ----------
+@_state.atomic
 def dispatch(events):
     if not events:
         return 0
@@ -724,7 +732,10 @@ def dispatch(events):
         fired[sig] = now
         e["label"] = TYPE_LABEL.get(e["type"], e["type"])
         e["severity"] = _severity(e["type"])
-        e["channels"] = _push_event(e)
+        if _state.enabled():
+            import panai_ha_notifications
+            e['channels']=[];panai_ha_notifications.queue(__import__(__name__),e)
+        else:e["channels"] = _push_event(e)
         log.insert(0, e)
         sent += 1
     state["fired"] = {k: v for k, v in fired.items() if now - v < cooldown * 4}
@@ -733,6 +744,7 @@ def dispatch(events):
     return sent
 
 
+@_state.atomic
 def tick(online, history, geo, roster, auto_blocked=None):
     if not _acfg().get("enabled", True):
         return 0
@@ -754,7 +766,8 @@ def _http_json(url, payload, headers=None, timeout=10):
 
 def _feishu_token(f):
     now = time.time()
-    if _TOK["v"] and now < _TOK["exp"]:
+    key=hashlib.sha256(json.dumps({field:f.get(field) for field in ('base','app_id','app_secret')},sort_keys=True).encode()).hexdigest()
+    if _TOK["v"] and now < _TOK["exp"] and _TOK.get('key')==key:
         return _TOK["v"]
     base = f.get("base", "https://open.feishu.cn")
     try:
@@ -763,6 +776,7 @@ def _feishu_token(f):
         tok = r.get("tenant_access_token")
         if tok:
             _TOK["v"] = tok
+            _TOK['key']=key
             _TOK["exp"] = now + int(r.get("expire", 7000)) - 120
             return tok
     except Exception:
@@ -911,14 +925,17 @@ def _sample_device_line():
         ev = (_load("sub-audit.json", {}).get("events") or [])
         if not ev:
             return ""
-        u = ev[-1].get("uuid") or ""
-        roster = json.loads(Path(CFG.get("roster")).read_text(encoding="utf-8"))
+        roster = _state.load('roster.json',{}) if _state.enabled() else json.loads(Path(CFG.get("roster")).read_text(encoding="utf-8"))
+        eligible=[event for event in ev if not _no_record_name((roster.get(event.get('uuid')) or {}).get('name'))]
+        if not eligible:return ''
+        u = eligible[-1].get("uuid") or ""
         name = (roster.get(u) or {}).get("name") or u[:8]
         return f"账号「{name}」→ {_device_context(u, roster)}"
     except Exception:
         return ""
 
 
+@_state.atomic
 def test_alert():
     """投递自检。**只私发管理员,不进任何群。**
 
@@ -937,6 +954,12 @@ def test_alert():
     dm = list((a.get("ban_notify") or {}).get("dm") or [])
     for w in ("network_watch", "offsite_watch"):
         dm += list((a.get(w) or {}).get("dm") or [])
+    if _state.enabled():
+        import panai_ha_notifications
+        count=panai_ha_notifications.private_test(e,dm)
+        return {'queued':True,'queued_recipients':count,'sent_channels':[],
+                'routes':len(_routes()),'feishu_configured':bool((a.get('feishu') or {}).get('app_secret')),
+                'wecom_configured':bool(a.get('wecom_webhook'))}
     ch = []
     for who in dict.fromkeys(dm):
         if _send_feishu_dm(e, who):

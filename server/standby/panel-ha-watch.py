@@ -13,6 +13,8 @@ import urllib.request
 
 ROOT=Path('/root/a1-standby')
 ENGINE=Path('/usr/local/lib/panai-panel/panel-ha-transition.py')
+WHOLE_ENGINE=Path('/usr/local/lib/panai-panel/panel-ha-whole-host.py')
+WHOLE_POLICY=Path('/etc/panai-panel/whole-host-policy.json')
 
 
 def notify(operation,message):
@@ -54,7 +56,8 @@ def verify_completion(ha,operation,result):
     if not isinstance(result,dict) or result.get('phase')!='active' or result.get('operation_id')!=operation:
         raise RuntimeError('transition result unverified')
     active=json.loads(ha.protected(ROOT/'ACTIVE'))
-    journal=json.loads(ha.protected(ROOT/'operations'/operation/'transition'/'journal.json'))
+    whole=result.get('source')=='LAX' and result.get('destination')=='IAD' and result.get('authority_epoch') is not None
+    journal=json.loads(ha.protected(ROOT/'operations'/operation/('whole-host' if whole else 'transition')/'journal.json'))
     if not isinstance(active,dict) or not isinstance(journal,dict):
         raise RuntimeError('invalid durable completion evidence')
     expected=journal.get('snapshot_sha256')
@@ -62,7 +65,11 @@ def verify_completion(ha,operation,result):
             and active.get('operation_id')==operation and active.get('phase')=='active'
             and active.get('snapshot_sha256')==expected
             and journal.get('operation_id')==operation and journal.get('phase')=='active'
-            and journal.get('direction')=='takeover' and journal.get('mode')=='automatic'
+            and ((whole and active.get('whole_host') is True
+                  and type(result['authority_epoch']) is int and result['authority_epoch']>=2
+                  and active.get('authority_epoch')==journal.get('authority_epoch')==result['authority_epoch']
+                  and journal.get('source')=='LAX' and journal.get('destination')=='IAD')
+                 or (not whole and journal.get('direction')=='takeover' and journal.get('mode')=='automatic'))
             and ha.api_healthy()):
         raise RuntimeError('durable role, transaction or actual API not verified')
 
@@ -87,10 +94,17 @@ def run_round(ha):
         if action=='observe':
             ha.atomic(path,dict(state,phase='observing',unavailable_since=state.get('unavailable_since') or time.time()))
             print('primary unavailable; startup grace retained');return
+        whole=os.path.lexists(WHOLE_POLICY)
+        if whole:
+            policy=json.loads(ha.protected(WHOLE_POLICY))
+            if policy.get('enabled') is not True:
+                ha.atomic(path,dict(state,phase='observing',unavailable_since=state.get('unavailable_since') or time.time()))
+                print('whole-host authority mode staged; takeover not armed');return
         operation=uuid.uuid4().hex
         ha.atomic(path,dict(state,phase='attempt_pending',operation_id=operation))
         try:
-            p=subprocess.run(['/usr/bin/python3',str(ENGINE),'takeover',operation,'--mode','automatic'],capture_output=True,timeout=240)
+            command=['/usr/bin/python3',str(WHOLE_ENGINE),operation] if whole else ['/usr/bin/python3',str(ENGINE),'takeover',operation,'--mode','automatic']
+            p=subprocess.run(command,capture_output=True,timeout=240)
             if p.returncode:raise RuntimeError('automatic transition incomplete/refused')
             result=json.loads(p.stdout)
             verify_completion(ha,operation,result)

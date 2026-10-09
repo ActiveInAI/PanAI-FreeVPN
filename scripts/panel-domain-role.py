@@ -41,7 +41,7 @@ def main():
         ready = False
         while time.monotonic() < deadline:
             try:
-                with urllib.request.urlopen('http://127.0.0.1:9009/panel/info/', timeout=2) as q:
+                with urllib.request.urlopen('http://127.0.0.1:9009/panel/info/', timeout=8) as q:
                     ready = q.status == 200 and bool(json.loads(q.read(65536)).get('version'))
                 if ready:
                     break

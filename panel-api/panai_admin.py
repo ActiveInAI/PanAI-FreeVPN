@@ -17,6 +17,7 @@ from node_policy import all_nodes as _policy_all_nodes
 import panai_identity as _ident
 
 CFG = {}
+import panai_ha_state as _state
 _LOCK = threading.RLock()
 NFT = "inet panai_gate"
 PORT = "443"
@@ -170,6 +171,7 @@ def _p(n):
 
 
 def _load(n, d):
+    if _state.enabled():return _state.load(n,d)
     try:
         return json.loads(_p(n).read_text(encoding="utf-8"))
     except Exception:
@@ -177,6 +179,7 @@ def _load(n, d):
 
 
 def _save(n, o):
+    if _state.enabled():return _state.save(n,o)
     try:
         d = _store_dir()
         d.mkdir(parents=True, exist_ok=True)
@@ -199,7 +202,7 @@ def _run(node, cmd, timeout=22):
             r = subprocess.run(["bash", "-c", cmd], capture_output=True, text=True, timeout=timeout)
         else:
             r = subprocess.run(
-                ["ssh", "-i", key, "-o", "StrictHostKeyChecking=no", "-o", "ConnectTimeout=8",
+                ["ssh", "-i", key, "-o", "StrictHostKeyChecking=yes", "-o", "ConnectTimeout=8",
                  "-o", "BatchMode=yes", "-o", "ServerAliveInterval=5", "-o", "ServerAliveCountMax=3",
                  f"root@{node['address']}", cmd],
                 capture_output=True, text=True, timeout=timeout)
@@ -278,6 +281,21 @@ def structure_script(node, node4=(), node6=()):
 
 def firewall_pass(node, ips4, ips6, thr4=(), thr6=(), node4=(), node6=(),
                   slow4=(), slow6=()):
+    if _state.enabled():
+        _state.effect('firewall',node['code'],{
+            key:sorted(set(values)) for key,values in (
+                ('block4',ips4),('block6',ips6),('throttle4',thr4),('throttle6',thr6),
+                ('node4',node4),('node6',node6),('slow4',slow4),('slow6',slow6))})
+        if _state.node_is_offline(node['code']):return None
+        # Accounting observes existing counters; policy changes execute after commit.
+        rc,out=_run(node,f'nft -j list table {NFT}')
+        if rc:raise _state.StateBlocked('node counters unavailable; accounting not committed')
+        return _parse_traffic(out)
+    rc,out=_run(node,firewall_script(node,ips4,ips6,thr4,thr6,node4,node6,slow4,slow6))
+    return _parse_traffic(out)
+
+
+def firewall_script(node,ips4,ips6,thr4=(),thr6=(),node4=(),node6=(),slow4=(),slow6=()):
     parts = structure_script(node, node4, node6)
     parts.append(f"nft flush set {NFT} block4 2>/dev/null")
     parts.append(f"nft flush set {NFT} block6 2>/dev/null")
@@ -304,8 +322,7 @@ def firewall_pass(node, ips4, ips6, thr4=(), thr6=(), node4=(), node6=(),
         parts.append(f"nft add element {NFT} slow6 {{ {', '.join(slow6)} }} 2>/dev/null")
 
     parts.append(f"nft -j list table {NFT} 2>/dev/null")
-    rc, out = _run(node, "\n".join(parts))
-    return _parse_traffic(out)
+    return "\n".join(parts)
 
 
 def _parse_traffic(out):
@@ -343,6 +360,7 @@ def _save_throttle(t):
     _save("ip-throttle.json", t)
 
 
+@_state.atomic
 def set_throttle(ip, on, reason="", nodes=None, tier="soft", hard_nodes=None):
     """把 IP 加入/移出限速名单。nodes 为适用的节点码列表,None/空 = 全部节点。
 
@@ -384,6 +402,7 @@ def load_account_throttle():
     return _load("account-throttle.json", {})
 
 
+@_state.atomic
 def set_account_throttle(uuid, on, reason="", nodes=None, tier="soft", hard_nodes=None):
     tier = tier if tier in TIERS else "soft"
     with _LOCK:
@@ -427,6 +446,7 @@ def tier_split(thr, code):
     return sorted(hard), sorted(ip for ip in mine if ip not in hard_set)
 
 
+@_state.atomic
 def sync_all(immediate=True):
     import panai_conn
     recordable_ips = panai_conn.recordable_ips()
@@ -444,6 +464,7 @@ def sync_all(immediate=True):
         t4, t6 = _split(soft)
         s4, s6 = _split(hard)
         t = firewall_pass(n, v4, v6, t4, t6, node4, node6, s4, s6)
+        if t is None:continue
         t = {ip: value for ip, value in t.items() if ip in recordable_ips}
         per_node[n.get("code") or n.get("address") or "node"] = t
         for ip, b in t.items():
@@ -454,10 +475,12 @@ def sync_all(immediate=True):
     try:
         _accumulate(per_node)               # 长期累计+按日入库(抗计数器重置)
     except Exception:
+        if _state.enabled():raise
         pass
     return traf
 
 
+@_state.atomic
 def _accumulate(per_node):
     """按 (节点,IP) 差分 nft 计数器→累加到长期总量 + 当日桶;计数器重置(现值<上次)时按现值计。"""
     with _LOCK:
@@ -491,6 +514,7 @@ def _accumulate(per_node):
 
 
 # ---------- 管理动作 ----------
+@_state.atomic
 def block_ip(ip, reason="", by="admin", uuid=None, auto=False):
     if not valid_ip(ip):
         raise ValueError("非法 IP")
@@ -503,6 +527,7 @@ def block_ip(ip, reason="", by="admin", uuid=None, auto=False):
     return {"ok": True, "ip": ip, "blocked": True}
 
 
+@_state.atomic
 def unblock_ip(ip):
     with _LOCK:
         b = load_blocklist()
@@ -559,7 +584,15 @@ def enforce_max_ips(online, history, roster):
 
 
 # ---------- 踢下线:rmu+adu(断当前连接,uuid 不变可重连) ----------
+@_state.atomic
 def kick(uuid):
+    if _state.enabled():
+        meta=_load('roster.json',{}).get(uuid)
+        if meta is None:raise ValueError('未知账号')
+        targets=[node for node in _nodes() if not _state.node_is_offline(node['code'])]
+        for node in targets:
+            _state.effect('kick',node['code'],{'uuid':uuid,'alias':_ident.email_for(uuid,meta),'present':True})
+        return {'ok':True,'uuid':uuid,'nodes':len(targets)}
     xbin, api, tag = CFG["xray_bin"], CFG["xray_api"], CFG["inbound_tag"]
     key = CFG.get("node_ssh_key", "/root/.ssh/id_ed25519")
     ok = 0

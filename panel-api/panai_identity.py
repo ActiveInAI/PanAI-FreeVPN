@@ -56,6 +56,11 @@ def email_for(uuid, meta):
     名字不可用时回落到 uuid —— 宁可这一个账号继续用旧形态,
     也不要写进一个会把统计键拆坏的值。
     """
+    override=(meta or {}).get('node_email_alias')
+    if override is not None:
+        if not isinstance(override,str) or len(override)>80 or safe_alias(override)!=override:
+            raise ValueError('invalid canonical forwarding alias')
+        return override
     return safe_alias((meta or {}).get("name")) or uuid
 
 
@@ -67,6 +72,8 @@ def build_index(roster):
         alias = safe_alias((meta or {}).get("name"))
         if alias:
             idx[alias] = uuid
+        if (meta or {}).get('node_email_alias') is not None:
+            idx[email_for(uuid,meta)] = uuid
     return idx
 
 

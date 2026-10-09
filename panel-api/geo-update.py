@@ -25,6 +25,7 @@ import sys
 import time
 import urllib.request
 from pathlib import Path
+import panai_ha_state as _state
 
 from panai_ha_gate import acquire_writer_lease
 _HA_LEASE = acquire_writer_lease()
@@ -51,6 +52,7 @@ def log(m):
 
 
 def feishu(text):
+    _state.check_writer_role()
     try:
         conf = (json.loads(Path(FAILOVER_CONFIG).read_text(encoding="utf-8"))
                 .get("feishu") or {})
@@ -186,6 +188,7 @@ def main():
         log("锚点校验通过")
 
         stamp = time.strftime("%Y%m%d-%H%M%S")
+        _state.check_writer_role()  # Revalidate after long downloads before publication.
         for f in updated:
             cur = DATA / f
             if cur.exists():
@@ -196,8 +199,10 @@ def main():
 
         # 面板进程 mmap 着旧文件,不重启读不到新数据。重启只影响管理接口,
         # 不碰 xray,同事的连接一条都不会断。
-        subprocess.run(["systemctl", "restart", "panai-panel-api"],
-                       capture_output=True, timeout=90)
+        _state.check_writer_role()
+        result=subprocess.run(["systemctl", "restart", "panai-panel-api"],
+                              capture_output=True, timeout=55)
+        if result.returncode:raise RuntimeError('panel restart not confirmed')
         log("面板已重启,新库生效")
     except Exception as e:
         log(f"更新失败:{type(e).__name__}: {e}")

@@ -19,12 +19,12 @@
 import json
 import time
 import urllib.request
-import importlib.util as _iu
+import panai_ha_state as _state
+import panai_ha_config as _shared_cfg
+import panai_admin as _adm
 from panai_ha_gate import acquire_writer_lease
 _HA_LEASE = acquire_writer_lease()
 
-_s = _iu.spec_from_file_location('adm', '/opt/panai-panel/panai_admin.py')
-_adm = _iu.module_from_spec(_s); _s.loader.exec_module(_adm)
 from pathlib import Path
 
 ROSTER = "/etc/panai-panel/roster.json"
@@ -35,6 +35,8 @@ WARN_DAYS = (7, 3, 1)
 
 
 def load(path, default):
+    if Path(path).name=='config.json' and _state.enabled():return _shared_cfg.load(path)
+    if Path(path).name!='config.json' and _state.enabled():return _state.load(Path(path).name,default)
     try:
         return json.loads(Path(path).read_text(encoding="utf-8"))
     except Exception:
@@ -83,9 +85,15 @@ def plan(roster, now, never=()):
     return expired, warn
 
 
+@_state.atomic
 def main():
     cfg = load(CONFIG, {})
+    _adm.init(cfg)
     roster = load(ROSTER, {})
+    groups=cfg.get('no_traffic_record_groups') or []
+    names=cfg.get('no_record_names') or []
+    roster={uid:meta for uid,meta in roster.items()
+            if meta.get('name','') not in names and not any(meta.get('name','').startswith(group) for group in groups)}
     key = cfg.get("admin_key")
     now = int(time.time())
     expired, warn = plan(roster, now, cfg.get("never_auto_disable_groups") or [])
@@ -103,6 +111,7 @@ def main():
                 f"账号已于 {time.strftime('%Y-%m-%d', time.localtime(exp))} 到期")
             done.append(m.get("name"))
         except Exception as e:
+            if _state.enabled():raise
             print(f"停用 {m.get('name')} 失败:{type(e).__name__}: {e}")
 
     fresh = []
@@ -113,9 +122,9 @@ def main():
                           time.strftime("%Y-%m-%d", time.localtime(exp))))
             sent.add(tag)
 
-    Path(STATE).write_text(json.dumps(
-        {"at": now, "warned": sorted(sent)}, ensure_ascii=False, indent=2) + "\n",
-        encoding="utf-8")
+    value={"at":now,"warned":sorted(sent)}
+    if _state.enabled():_state.save(Path(STATE).name,value)
+    else:Path(STATE).write_text(json.dumps(value,ensure_ascii=False,indent=2)+'\n',encoding='utf-8')
 
     if done:
         print(f"已到期限速 {len(done)} 个:{'、'.join(done)}")

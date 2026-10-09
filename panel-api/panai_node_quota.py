@@ -43,6 +43,8 @@ import subprocess
 import time
 import urllib.request
 from pathlib import Path
+import panai_ha_state as _state
+import panai_ha_config as _shared_cfg
 
 from panai_ha_gate import acquire_writer_lease
 _HA_LEASE = acquire_writer_lease()
@@ -63,6 +65,8 @@ def log(msg):
 
 
 def load_json(p, default):
+    if Path(p).name=='config.json' and _state.enabled():return _shared_cfg.load(p)
+    if Path(p).name!='config.json' and _state.enabled():return _state.load(Path(p).name,default)
     try:
         with open(p, encoding="utf-8") as f:
             return json.load(f)
@@ -71,6 +75,7 @@ def load_json(p, default):
 
 
 def save_store(store):
+    if _state.enabled():return _state.save(STORE.name,store)
     tmp = str(STORE) + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(store, f, ensure_ascii=False)
@@ -107,7 +112,7 @@ def node_stats(cfg, node, index=None):
             r = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
         else:
             r = subprocess.run(
-                ["ssh", "-i", key, "-o", "StrictHostKeyChecking=no", "-o", "BatchMode=yes",
+                ["ssh", "-i", key, "-o", "StrictHostKeyChecking=yes", "-o", "BatchMode=yes",
                  "-o", "ConnectTimeout=8", f"root@{node['address']}", shlex.join(cmd)],
                 capture_output=True, text=True, timeout=45)
         if r.returncode != 0:
@@ -172,6 +177,7 @@ def no_record_uuids(cfg, roster):
             if any((m.get("name") or "").startswith(g) for g in groups) or _ident().future_no_record(m, cfg)}
 
 
+@_state.atomic
 def collect(cfg, skip=(), roster=None):
     """采集并累加当期用量;跨月自动归零。返回 store。
 
@@ -306,12 +312,8 @@ def thresholds(pol):
 
 def _ident():
     """延迟导入 panai_identity(与 _adm 同理,cron 里跑,导入失败不该崩整轮)。"""
-    import importlib.util as iu
-    sp = iu.spec_from_file_location("panai_identity",
-                                    "/opt/panai-panel/panai_identity.py")
-    m = iu.module_from_spec(sp)
-    sp.loader.exec_module(m)
-    return m
+    import panai_identity
+    return panai_identity
 
 
 def _adm(cfg=None):
@@ -322,10 +324,7 @@ def _adm(cfg=None):
     A1 本机,另外三台从来没收到过,而日志里一切正常。
     2026-09-09 node_policy 改成失败关闭后,这条终于以 ERROR 的形式露出来。
     """
-    import importlib.util as iu
-    s = iu.spec_from_file_location("panai_admin", "/opt/panai-panel/panai_admin.py")
-    m = iu.module_from_spec(s)
-    s.loader.exec_module(m)
+    import panai_admin as m
     if cfg is not None:
         m.init(cfg)
     return m
@@ -393,6 +392,7 @@ def plan(cfg, roster, store, cur_thr, reserve=None):
     return out
 
 
+@_state.atomic
 def apply(changes, key, cfg):
     """落地:超额节点上限速;历史 nodes_blocked 经面板 API 清空(会重下发订阅)。"""
     adm = _adm(cfg)
@@ -429,9 +429,16 @@ def apply(changes, key, cfg):
                 log(f"  解除限速 {ch['name']}: {ch['was'] or '无'} → 无  用量 {ch['usage']}")
             done += 1
         except Exception as exc:
+            if _state.enabled():raise
             log(f"  ✗ {ch['name']} 限速落地失败:{type(exc).__name__}: {exc}")
             continue
         if ch["unblock"]:
+            if _state.enabled():
+                import importlib.util
+                spec=importlib.util.spec_from_file_location('quota_panel_mutations',Path(__file__).with_name('panai-panel-api.py'))
+                api=importlib.util.module_from_spec(spec);spec.loader.exec_module(api);api.CFG=cfg
+                api.update_user(ch['uuid'],{'nodes_blocked':[]})
+                continue
             body = json.dumps({"nodes_blocked": []}).encode()
             req = urllib.request.Request(
                 f"{API_BASE}/admin/user/{ch['uuid']}/", data=body, method="PATCH",
@@ -444,12 +451,13 @@ def apply(changes, key, cfg):
     try:
         adm.sync_all()          # 立即把名单推到四台,不等下一轮采集
     except Exception as exc:
+        if _state.enabled():raise
         log(f"  ! 防火墙同步失败,下一轮采集会补上:{type(exc).__name__}")
     return done
 
 
-def main():
-    cfg = load_json(CFG_PATH, {})
+@_state.atomic
+def _cycle(cfg,reserve):
     roster = load_json("/etc/panai-panel/roster.json", {})
     store = collect(cfg, no_record_uuids(cfg, roster), roster)
     try:
@@ -457,9 +465,9 @@ def main():
                    "hard_nodes": d.get("hard_nodes") or []}
                for u, d in (_adm().load_account_throttle() or {}).items()}
     except Exception:
+        if _state.enabled():raise
         cur = {}
     key = cfg.get("admin_key", "")
-    reserve = node_reserve(cfg, key)
     for code, (rem, quota, line) in sorted(reserve.items()):
         log(f"保留线:{code} 剩余 {rem}GB / 配额 {quota}GB(线 {line}GB)—— 该节点整体限速")
     changes = plan(cfg, roster, store, cur, reserve)
@@ -469,6 +477,13 @@ def main():
     log(f"配额:{len(changes)} 个账号需要调整")
     apply(changes, key, cfg)
     return 0
+
+
+def main():
+    cfg=load_json(CFG_PATH,{})
+    # The local HTTP observation must finish before the grouped writer lock.
+    reserve=node_reserve(cfg,cfg.get('admin_key',''))
+    return _cycle(cfg,reserve)
 
 
 if __name__ == "__main__":

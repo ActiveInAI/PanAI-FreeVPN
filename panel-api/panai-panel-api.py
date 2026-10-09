@@ -23,6 +23,9 @@ import json
 import concurrent.futures
 import shlex
 import panai_identity
+import panai_ha_state as _state
+import panai_ha_config as _shared_cfg
+from functools import wraps
 import os
 import re
 import secrets
@@ -74,7 +77,7 @@ CFG_PATH = os.environ.get("PANAI_PANEL_CONFIG", "/etc/panai-panel/config.json")
 def load_cfg():
     cfg = json.loads(json.dumps(DEFAULTS))
     try:
-        ext = json.loads(Path(CFG_PATH).read_text(encoding="utf-8"))
+        ext = _shared_cfg.load(CFG_PATH)
         for k, v in ext.items():
             if isinstance(v, dict) and isinstance(cfg.get(k), dict):
                 cfg[k].update(v)
@@ -147,6 +150,7 @@ except Exception:
 
 # ---------------- 名册(uuid -> 元数据,xray 只存 uuid) ----------------
 def load_roster():
+    if _state.enabled():return _state.load('roster.json',{})
     try:
         return json.loads(Path(CFG["roster"]).read_text(encoding="utf-8"))
     except Exception:
@@ -154,6 +158,7 @@ def load_roster():
 
 
 def save_roster(r):
+    if _state.enabled():return _state.save('roster.json',r)
     p = Path(CFG["roster"])
     p.parent.mkdir(parents=True, exist_ok=True)
     tmp = p.with_suffix(".json.tmp")
@@ -271,6 +276,9 @@ def _sync_user_to_node(uid, code, op, meta=None):
     for n in all_nodes():
         if (n.get("code") or "") != code:
             continue
+        if _state.enabled():
+            _state.effect('user',code,{'uuid':uid,'alias':_alias(uid,meta),'present':op=='add'})
+            return True
         try:
             if n.get("local"):
                 subprocess.run([helper, op, uid, _alias(uid, meta)], capture_output=True, text=True, timeout=20)
@@ -292,6 +300,10 @@ def _sync_user_to_nodes(uid, op, meta=None):
     helper = CFG.get("node_user_helper", "/usr/local/bin/panai-node-user")
     ok = 0
     targets = all_nodes() if op == "del" else nodes_for_user(CFG, meta or {})
+    if _state.enabled():
+        for n in targets:
+            _state.effect('user',n['code'],{'uuid':uid,'alias':_alias(uid,meta),'present':op=='add'})
+        return len(targets),len(targets)
     for n in targets:
         try:
             if n.get("local"):
@@ -400,6 +412,14 @@ def _record_subid_history(uid, old_sid, new_sid, reason="rotate"):
     只记 subid(本就是要作废的标识),不记任何凭据内容。滚动保留最近 500 条。
     """
     path = Path(CFG.get("state_dir", "/etc/panai-panel")) / "subid-history.json"
+    meta=load_roster().get(uid,{})
+    if (panai_identity.future_no_record(meta,CFG) or
+            any(meta.get('name','').startswith(group) for group in CFG.get('no_traffic_record_groups',[]) or [])):
+        return
+    if _state.enabled():
+        hist=_state.load('subid-history.json',[])
+        hist.append({'uuid':uid,'old':old_sid,'new':new_sid,'reason':reason,'ts':int(time.time())})
+        return _state.save('subid-history.json',hist[-500:])
     try:
         hist = json.loads(path.read_text(encoding="utf-8")) if path.exists() else []
     except Exception:
@@ -425,6 +445,7 @@ def sub_urls(meta):
     return {"links": f"{base}/{sid}", "xray_config": f"{base}/{sid}.json"}
 
 
+@_state.atomic
 def rotate_sub(uid):
     """换发订阅:生成新 subid、写新文件并同步四台、删除旧文件。用于泄露处置。"""
     roster = load_roster()
@@ -442,10 +463,10 @@ def rotate_sub(uid):
         remove_sub(old)           # 旧文件四台一起删
         # 逐台核实旧订阅确实不可读 —— 删不掉却报成功等于假止损
         sub_dir = CFG.get("sub_dir", "/var/www/sub")
-        if (Path(sub_dir) / old).exists():
+        if not _state.enabled() and (Path(sub_dir) / old).exists():
             failed.append("local")
         key = CFG.get("sub_ssh_key")
-        for ip in CFG.get("sub_peers") or []:
+        for ip in ([] if _state.enabled() else CFG.get("sub_peers") or []):
             try:
                 r = subprocess.run(
                     ["ssh", "-i", key, "-o", "StrictHostKeyChecking=no",
@@ -579,6 +600,7 @@ def list_users():
     return out
 
 
+@_state.atomic
 def add_user(body):
     name = (body.get("name") or "").strip() or f"user-{secrets.token_hex(3)}"
     if not re.match(r"^[\w.\- 一-鿿]{1,40}$", name):
@@ -628,6 +650,7 @@ def add_user(body):
     return to_api_user(uid, roster[uid])
 
 
+@_state.atomic
 def update_user(uid, body):
     roster = load_roster()
     meta = roster.get(uid)
@@ -688,13 +711,13 @@ def update_user(uid, body):
                          or previous.get("nodes") != meta.get("nodes")
                          or previous.get("nodes_blocked") != meta.get("nodes_blocked"))
     if not meta.get("enable", True):
-        _sync_user_to_nodes(uid, "del")          # 停用:全节点摘除,本意如此
+        _sync_user_to_nodes(uid, "del",previous)          # 停用:全节点摘除,本意如此
     elif placement_changed:
         # 差量同步:只动真正变化的节点,避免"先全删再全加"造成的可感知断线
         before = {n.get("code") for n in nodes_for_user(CFG, previous)}
         after = {n.get("code") for n in nodes_for_user(CFG, meta)}
         for code in sorted(before - after):
-            _sync_user_to_node(uid, code, "del")
+            _sync_user_to_node(uid, code, "del",previous)
         # add 是幂等的,无条件执行:差量只能反映"配置算出来的落点变化",
         # 反映不了"节点上实际缺了这个用户"(例如作用域放开前只下发过两个节点)。
         _sync_user_to_nodes(uid, "add", meta)
@@ -706,9 +729,10 @@ def update_user(uid, body):
     return to_api_user(uid, meta)
 
 
+@_state.atomic
 def del_user(uid):
-    _sync_user_to_nodes(uid, "del")      # 全部节点一起删
     roster = load_roster()
+    _sync_user_to_nodes(uid, "del",roster.get(uid))      # 全部节点一起删
     meta = roster.pop(uid, None)
     save_roster(roster)
     if meta and meta.get("subid"):
@@ -736,10 +760,21 @@ def _sub_sync_to_peers(subid, content=None):
             pass
 
 
+def render_sub(uid,meta):
+    """Pure subscription generation shared by validation and fenced publishing."""
+    import panai_subscriptions
+    return panai_subscriptions.render(uid,meta,CFG)
+
+
 def write_sub(uid, meta):
     if not CFG.get("sub_dir") or not meta.get("subid"):
         return
     import base64
+    if _state.enabled():
+        links,full=render_sub(uid,meta)
+        for n in all_nodes():
+            _state.effect('subscription',n['code'],{'subid':meta['subid'],'links':links,'config':full,'present':True})
+        return
     try:
         d = Path(CFG["sub_dir"])
         d.mkdir(parents=True, exist_ok=True)
@@ -770,6 +805,10 @@ def write_sub(uid, meta):
 
 
 def remove_sub(subid):
+    if _state.enabled():
+        for n in all_nodes():
+            _state.effect('subscription',n['code'],{'subid':subid,'links':'','config':'','present':False})
+        return
     try:
         (Path(CFG["sub_dir"]) / subid).unlink(missing_ok=True)
         _sub_sync_to_peers(subid, None)           # 三台一起删
@@ -1056,6 +1095,7 @@ def admin_records():
 
 
 
+@_state.atomic
 def bulk_register(rows):
     """批量登记持有人与设备。
 
@@ -1086,6 +1126,22 @@ def bulk_register(rows):
         save_roster(roster)
     return {"updated": done, "not_found": missing,
             "total": len(rows or []), "changed": len(done)}
+
+
+def _ha_request(function):
+    @wraps(function)
+    def call(self,*args,**kwargs):
+        try:
+            _state.check_writer_role()
+            if _state.enabled():
+                global CFG
+                CFG=load_cfg()
+                for module in (panai_admin,panai_alert,panai_conn,panai_locfix):
+                    if module is not None:module.init(CFG)
+            return function(self,*args,**kwargs)
+        except _state.StateBlocked:
+            return self._send(503,{'detail':'HA state or node outcome requires reconciliation; no automatic replay'})
+    return call
 
 
 class H(BaseHTTPRequestHandler):
@@ -1145,6 +1201,7 @@ class H(BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
 
+    @_ha_request
     def do_GET(self):
         p = self._path()
         if p == "/panel/info/":
@@ -1236,6 +1293,7 @@ class H(BaseHTTPRequestHandler):
             return self._send(200, job) if job else self._send(404, {"detail": "未知 job_id"})
         return self._send(404, {"detail": "not found"})
 
+    @_ha_request
     def do_POST(self):
         p = self._path()
         # 坐标上报:**必须在 _auth() 之前**(用户手里没有 admin key)。
@@ -1368,7 +1426,8 @@ class H(BaseHTTPRequestHandler):
             if panai_alert is None:
                 return self._send(503, {"detail": "告警引擎未就绪"})
             try:
-                return self._send(200, panai_alert.test_alert())
+                result=panai_alert.test_alert()
+                return self._send(202 if result.get('queued') else 200,result)
             except Exception as e:
                 return self._send(400, {"detail": str(e)})
         if p == "/admin/bulk_register/":
@@ -1386,6 +1445,7 @@ class H(BaseHTTPRequestHandler):
             except Exception as e:
                 return self._send(400, {"detail": str(e)})
         if p == "/deploy/kiwivm/":
+            if _state.enabled():return self._send(503,{'detail':'节点部署暂不可用，请稍后再试'})
             if deploy_core is None:
                 return self._send(503, {"detail": "deploy 后端未就绪(缺 deploy_core/依赖)"})
             body = self._body()
@@ -1403,6 +1463,7 @@ class H(BaseHTTPRequestHandler):
         m = re.match(r"^/admin/user/([0-9a-fA-F-]{36})/$", self._path())
         return m.group(1) if m else None
 
+    @_ha_request
     def do_PATCH(self):
         if not self._auth():
             return self._send(401, {"detail": "unauthorized"})
@@ -1414,6 +1475,7 @@ class H(BaseHTTPRequestHandler):
                 return self._send(400, {"detail": str(e)})
         return self._send(404, {"detail": "not found"})
 
+    @_ha_request
     def do_DELETE(self):
         if not self._auth():
             return self._send(401, {"detail": "unauthorized"})
@@ -1449,8 +1511,6 @@ def main():
     if panai_conn is not None:
         try:
             panai_conn.init(CFG)
-            panai_conn.start_collector()
-            print("connection-intelligence collector started")
         except Exception as e:
             print("conn collector init failed:", e)
     if panai_locfix is not None:
@@ -1461,6 +1521,9 @@ def main():
         except Exception as e:
             print("locfix init failed:", e)
     srv = ThreadingHTTPServer((CFG["listen_host"], CFG["listen_port"]), H)
+    if panai_conn is not None:
+        panai_conn.start_collector()
+        print("connection-intelligence collector started")
     print(f"PanAI-FreeVPN panel API on {CFG['listen_host']}:{CFG['listen_port']}")
     srv.serve_forever()
 

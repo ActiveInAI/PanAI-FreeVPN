@@ -72,6 +72,7 @@ import re
 import secrets
 import time
 from pathlib import Path
+import panai_ha_state as _state
 
 CFG = {}
 
@@ -134,6 +135,7 @@ def _store_dir():
 
 
 def _load(name, default):
+    if _state.enabled():return _state.load(name,default)
     try:
         return json.loads((_store_dir() / name).read_text(encoding="utf-8"))
     except Exception:
@@ -141,6 +143,7 @@ def _load(name, default):
 
 
 def _save(name, obj):
+    if _state.enabled():return _state.save(name,obj)
     d = _store_dir()
     d.mkdir(parents=True, exist_ok=True)
     tmp = d / (name + ".tmp")
@@ -173,6 +176,7 @@ def assert_not_enforcement(purpose):
 
 
 # ── 签发 ────────────────────────────────────────────────────────────
+@_state.atomic
 def invite(uuid, ttl=INVITE_TTL):
     """给一个账号签一条一次性定位链接。
 
@@ -350,6 +354,7 @@ def _store_fix(uuid, payload, ua, src_ip):
     return {"ok": True, "source": source, "accuracy_m": acc, "ts": now}
 
 
+@_state.atomic(commit_on=(NotAccurateEnough,))
 def report(token, payload, ua="", src_ip=""):
     """收一次上报。
 
@@ -370,6 +375,7 @@ def report(token, payload, ua="", src_ip=""):
     return r
 
 
+@_state.atomic(commit_on=(NotAccurateEnough,))
 def report_auto(uuid, payload, ua="", src_ip=""):
     """客户端在**连接成功时**自动上报,无需一次性链接。
 
@@ -405,6 +411,7 @@ def _purge(fixes, now=None):
     return {u: f for u, f in fixes.items() if int(f.get("ts") or 0) > cut}
 
 
+@_state.atomic
 def purge_expired():
     """保留期清理。定时调用;返回清掉几条。
 
@@ -428,6 +435,7 @@ def purge_expired():
     return n
 
 
+@_state.atomic
 def forget(uuid):
     """删掉某个账号的位置数据(客户要求撤回时)。
 

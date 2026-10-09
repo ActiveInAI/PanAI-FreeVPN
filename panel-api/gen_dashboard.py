@@ -5,16 +5,21 @@
 # 数据:roster 职业分组/在线/用量 + 全部配置节点 xray 健康 + 自愈 cron 日志。cron 每小时刷新。
 import json,subprocess,time,html
 from node_policy import all_nodes, is_local, node_code
+import panai_ha_state as _state
+import panai_ha_config as _shared_cfg
 from panai_conn import hidden_from_panel
 from panai_ha_gate import acquire_writer_lease
 _HA_LEASE = acquire_writer_lease()
 
 D='/etc/panai-panel/'; KEY='/root/.ssh/id_ed25519'; OUT='/opt/panai-panel/dist/ops.html'
-cfg=json.load(open(D+'config.json')); configured_nodes=all_nodes(cfg); KEY=cfg.get('node_ssh_key',KEY)
+cfg=_shared_cfg.load(D+'config.json'); configured_nodes=all_nodes(cfg); KEY=cfg.get('node_ssh_key',KEY)
 
 # 每节点配额策略要在聚合名册之前算好 —— 下面的分组统计要用 _metered 判断
 _ORD=['USA-LAX-A1','NZL-AKL-A1','NLD-AMS-A1','USA-IAD-A1']
 def _loadj(p,d):
+    if _state.enabled():
+        from pathlib import Path
+        return _state.load(Path(p).name,d)
     try: return json.load(open(p,encoding='utf-8'))
     except Exception: return d
 _POL=cfg.get('node_quota_policies') or []
@@ -29,7 +34,7 @@ def visible_roster(roster, config):
     return {uid: meta for uid, meta in roster.items()
             if not hidden_from_panel(meta, config)}
 
-r=visible_roster(json.load(open(D+'roster.json')),cfg)
+r=visible_roster(_state.load('roster.json',{}) if _state.enabled() else json.load(open(D+'roster.json')),cfg)
 PORD=['董事长','总经理','CTO','首席','开发','全栈','方案','深化','财务','采购','交付','市场','生产','服务器']
 def prof(m):
     n=m.get('name') or ''
@@ -50,7 +55,7 @@ try:
     import json as _json, importlib.util as _il
     _sp = _il.spec_from_file_location('_pc', '/opt/panai-panel/panai_conn.py')
     _pc = _il.module_from_spec(_sp); _sp.loader.exec_module(_pc)
-    _pc.init(_json.load(open('/etc/panai-panel/config.json')))
+    _pc.init(cfg)
     _om = _pc.online_ip_map()
     LIVE = {u for u, v in _om.items() if v.get('ips') or v.get('nodes')}
 except Exception:

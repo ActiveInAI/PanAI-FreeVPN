@@ -9,7 +9,12 @@ FENCE = Path('/root/a1-standby/PRIMARY_FENCED')
 LOCK = Path('/run/lock/panai-panel-writers.lock')
 
 
-def acquire_writer_lease(policy=POLICY, fence=FENCE, lock=LOCK):
+def _authority_guard():
+    import panai_ha_state
+    panai_ha_state.check_writer_role()
+
+
+def acquire_writer_lease(policy=POLICY, fence=FENCE, lock=LOCK, authority_guard=None):
     if os.path.lexists(fence):
         raise SystemExit('panel is fenced; writer refused')
     if not os.path.lexists(policy):
@@ -26,6 +31,11 @@ def acquire_writer_lease(policy=POLICY, fence=FENCE, lock=LOCK):
         fcntl.flock(handle, fcntl.LOCK_SH | fcntl.LOCK_NB)
         if os.path.lexists(fence):
             raise SystemExit('panel became fenced; writer refused')
+        try:
+            (authority_guard or _authority_guard)()
+        except BaseException:
+            handle.close()
+            raise SystemExit('writer authority not verified; writer refused') from None
     except (BlockingIOError, SystemExit):
         handle.close()
         raise SystemExit('panel stop transaction in progress; writer refused')

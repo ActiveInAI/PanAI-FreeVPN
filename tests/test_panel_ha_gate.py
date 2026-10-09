@@ -2,10 +2,12 @@ import importlib.util
 import fcntl
 import os
 from pathlib import Path
+import sys
 import tempfile
 import unittest
 
 ROOT=Path(__file__).resolve().parents[1]
+sys.path.insert(0,str(ROOT/'panel-api'))
 spec=importlib.util.spec_from_file_location('ha_gate',ROOT/'panel-api/panai_ha_gate.py')
 gate=importlib.util.module_from_spec(spec);spec.loader.exec_module(gate)
 
@@ -41,3 +43,18 @@ class WriterGateTests(unittest.TestCase):
         self.policy.unlink();self.assertIsNone(self.acquire())
         self.fence.write_text('{}')
         with self.assertRaises(SystemExit):self.acquire()
+
+    def test_cold_boot_without_local_fence_still_checks_current_authority(self):
+        calls=[]
+        def stale():
+            calls.append('role-check');raise RuntimeError('fixture stale epoch')
+        with self.assertRaises(SystemExit):
+            gate.acquire_writer_lease(self.policy,self.fence,self.lock,authority_guard=stale)
+        self.assertEqual(calls,['role-check'])
+        with self.lock.open('a') as other:
+            fcntl.flock(other,fcntl.LOCK_EX|fcntl.LOCK_NB)
+
+    def test_unavailable_authority_cannot_open_writer(self):
+        def unavailable():raise TimeoutError('fixture authority unreachable')
+        with self.assertRaises(SystemExit):
+            gate.acquire_writer_lease(self.policy,self.fence,self.lock,authority_guard=unavailable)

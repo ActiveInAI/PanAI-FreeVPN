@@ -12,7 +12,8 @@ spec = importlib.util.spec_from_file_location('rpc_authority', Path(__file__).wi
 authority = importlib.util.module_from_spec(spec);spec.loader.exec_module(authority)
 MAX_HEADER = 4096
 MAX_PAYLOAD = 256 * 1024 * 1024
-CALLERS = {'LAX': '93.179.112.188', 'IAD': '45.11.230.84'}
+CALLERS = {'LAX': '93.179.112.188', 'IAD': '45.11.230.84',
+           'AMS':'185.239.69.219','AKL':'194.5.147.41'}
 COMMAND = 'panai-ha-rpc-v1'
 
 
@@ -56,7 +57,7 @@ def write_frame(stream, header, raw=b''):
 
 def authenticated_caller(caller, environment):
     """caller is pinned in root-owned authorized_keys forced command arguments."""
-    authority.host(caller)
+    if caller not in CALLERS:raise RuntimeError('unknown authenticated observer')
     if environment.get('SSH_ORIGINAL_COMMAND') != COMMAND:
         raise RuntimeError('forced RPC command identity missing')
     parts = environment.get('SSH_CONNECTION', '').split()
@@ -70,8 +71,8 @@ def authenticated_caller(caller, environment):
     return caller
 
 
-def dispatch(store, caller, header, raw):
-    authority.host(caller)
+def dispatch(store, caller, header, raw, read_only=False):
+    if caller not in CALLERS:raise RuntimeError('unknown authenticated caller')
     base = {'schema', 'request_id', 'payload_bytes', 'action'}
     action = header.get('action')
     if action in ('status', 'snapshot'):
@@ -79,6 +80,18 @@ def dispatch(store, caller, header, raw):
         if action == 'status':return store.status(), b''
         result = store.snapshot();payload = result.pop('raw')
         return result, payload
+    if action=='node_intents':
+        if set(header)!=base or raw:raise RuntimeError('unexpected node intent view fields')
+        result=store.node_intents();payload=result.pop('raw');return result,payload
+    if action=='checkpoint_receipt':
+        if set(header)!=base|{'checkpoint_operation_id'} or raw:raise RuntimeError('unexpected checkpoint receipt fields')
+        return store.checkpoint_receipt(header['checkpoint_operation_id']),b''
+    if action=='handover_checkpoint':
+        if set(header)!=base|{'handover_operation_id'} or raw:raise RuntimeError('unexpected frozen checkpoint request')
+        result=store.handover_snapshot(header['handover_operation_id']);payload=result.pop('raw')
+        result.update(phase='fencing_pending',sha256=result['snapshot_sha256'])
+        return result,payload
+    if read_only or caller not in ('LAX','IAD'):raise RuntimeError('observer cannot mutate authority')
     if action == 'commit':
         fields = {'epoch', 'revision', 'operation_id', 'snapshot_sha256'}
         if set(header) != base | fields:raise RuntimeError('unexpected commit fields')
@@ -91,13 +104,19 @@ def dispatch(store, caller, header, raw):
         if set(header) != base | {'commit_operation_id'} or raw:
             raise RuntimeError('unexpected receipt query fields')
         return store.commit_receipt(caller, header['commit_operation_id']), b''
+    if action == 'commit_patch':
+        fields={'epoch','revision','operation_id','patch_sha256','snapshot_sha256'}
+        if set(header)!=base|fields or header['operation_id']!=header['request_id']:
+            raise RuntimeError('invalid state patch request fields')
+        return store.commit_patch(caller,header['epoch'],header['revision'],header['operation_id'],raw,
+                                  header['patch_sha256'],header['snapshot_sha256']),b''
     # Initialization, fencing, role transfer and arbitrary commands are never client RPC actions.
     raise RuntimeError('RPC action not permitted')
 
 
-def serve(store, caller, incoming, outgoing):
+def serve(store, caller, incoming, outgoing, read_only=False):
     header, raw = read_frame(incoming)
-    result, payload = dispatch(store, caller, header, raw)
+    result, payload = dispatch(store, caller, header, raw,read_only=read_only)
     write_frame(outgoing, {'request_id': header['request_id'], 'ok': True, 'result': result}, payload)
 
 
@@ -105,12 +124,13 @@ def main():
     import argparse
     import signal
     parser = argparse.ArgumentParser();parser.add_argument('--caller', choices=tuple(CALLERS), required=True)
+    parser.add_argument('--read-only',action='store_true')
     args = parser.parse_args()
     if os.getuid() != 0:raise RuntimeError('root-owned forced command required')
     signal.alarm(45)
     caller = authenticated_caller(args.caller, os.environ)
     store = authority.Authority('/var/lib/panai-panel-authority')  # Open only; never initialize on request.
-    serve(store, caller, sys.stdin.buffer, sys.stdout.buffer)
+    serve(store, caller, sys.stdin.buffer, sys.stdout.buffer,read_only=args.read_only)
 
 
 if __name__ == '__main__':

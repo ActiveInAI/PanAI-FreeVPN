@@ -74,7 +74,8 @@ class Client:
             raise RuntimeError('authority client configuration structure invalid')
         if type(value['schema']) is not int or value['schema'] != 1 or value['host'] != '185.239.69.219':
             raise RuntimeError('independent authority target not verified')
-        rpc.authority.host(value['caller']);self.caller = value['caller']
+        if value['caller'] not in rpc.CALLERS:raise RuntimeError('unknown authority transport identity')
+        self.caller = value['caller']
         key = protected_file(value['ssh_key']);known = protected_file(value['known_hosts'], private=False)
         self.command = ['ssh', '-F', '/dev/null', '-i', str(key), '-o', 'IdentitiesOnly=yes',
                         '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes',
@@ -95,21 +96,37 @@ class Client:
             raise UnknownOutcome('historical receipt does not match original pending commit')
         return receipt
 
+    def resolve_patch(self, operation, epoch, revision, expected_patch, expected_state):
+        receipt=self.resolve_commit(operation,epoch,revision,expected_state)
+        if receipt.get('request_kind')!='commit_patch' or receipt.get('payload_sha256')!=expected_patch:
+            raise UnknownOutcome('historical patch receipt does not match original pending operation')
+        return receipt
+
     def request(self, action, operation=None, raw=b'', **fields):
-        if action not in ('status', 'snapshot', 'commit', 'receipt'):
+        if action not in ('status', 'snapshot', 'node_intents', 'checkpoint_receipt', 'handover_checkpoint', 'commit', 'commit_patch', 'receipt'):
             raise RuntimeError('client RPC action not permitted')
+        if self.caller not in ('LAX','IAD') and action not in ('status','snapshot','node_intents','checkpoint_receipt','handover_checkpoint'):
+            raise RuntimeError('observer transport cannot mutate authority')
         if action == 'receipt':
             if set(fields) != {'commit_operation_id'} or raw:raise RuntimeError('unexpected receipt query fields')
             rpc.authority.operation_id(fields['commit_operation_id'])
-        elif action != 'commit' and (fields or raw):raise RuntimeError('unexpected read fields')
+        elif action=='checkpoint_receipt':
+            if set(fields)!={'checkpoint_operation_id'} or raw:raise RuntimeError('invalid checkpoint receipt fields')
+            rpc.authority.operation_id(fields['checkpoint_operation_id'])
+        elif action=='handover_checkpoint':
+            if set(fields)!={'handover_operation_id'} or raw:raise RuntimeError('invalid frozen checkpoint fields')
+            rpc.authority.operation_id(fields['handover_operation_id'])
+        elif action not in ('commit','commit_patch') and (fields or raw):raise RuntimeError('unexpected read fields')
         request_id = operation if operation is not None else uuid.uuid4().hex
-        if action == 'commit':
-            if set(fields) != {'epoch', 'revision', 'snapshot_sha256'}:
+        if action in ('commit','commit_patch'):
+            required={'epoch','revision','snapshot_sha256'}|({'patch_sha256'} if action=='commit_patch' else set())
+            if set(fields) != required:
                 raise RuntimeError('invalid commit fields')
             rpc.authority.integer(fields['epoch'], 1);rpc.authority.integer(fields['revision'])
-            rpc.authority.ha.verify_snapshot(raw, request_id, fields['snapshot_sha256'])
+            if action=='commit':rpc.authority.ha.verify_snapshot(raw, request_id, fields['snapshot_sha256'])
+            else:rpc.authority.verify_patch(raw,request_id,fields['patch_sha256'])
         header = dict(fields, request_id=request_id, action=action)
-        if action == 'commit':header['operation_id'] = request_id
+        if action in ('commit','commit_patch'):header['operation_id'] = request_id
         outgoing = io.BytesIO();rpc.write_frame(outgoing, header, raw)
         try:
             result = self.runner(self.command, input=outgoing.getvalue(), capture_output=True, timeout=55)
@@ -119,7 +136,7 @@ class Client:
                     or response['request_id'] != request_id or response['ok'] is not True
                     or not isinstance(response['result'], dict)):
                 raise UnknownOutcome('authority response identity not verified; no retry')
-            if action != 'snapshot' and payload:
+            if action not in ('snapshot','node_intents','handover_checkpoint') and payload:
                 raise UnknownOutcome('unexpected authority response data; no retry')
             metadata = response['result']
             rpc.authority.host(metadata.get('holder'))
@@ -128,14 +145,34 @@ class Client:
                     or not isinstance(metadata.get('sha256'), str)
                     or not re.fullmatch('[0-9a-f]{64}', metadata['sha256'])):
                 raise UnknownOutcome('authority metadata not verified; no retry')
-            if action == 'commit' and (metadata['holder'] != self.caller or metadata['epoch'] != fields['epoch']
+            if action in ('commit','commit_patch') and (metadata['holder'] != self.caller or metadata['epoch'] != fields['epoch']
                     or metadata['revision'] != fields['revision'] + 1 or metadata['sha256'] != fields['snapshot_sha256']
                     or metadata['phase'] != 'active' or type(metadata.get('historical_receipt')) is not bool):
                 raise UnknownOutcome('commit receipt does not match request; no retry')
+            if action=='commit_patch' and (metadata.get('request_kind')!='commit_patch'
+                    or metadata.get('payload_sha256')!=fields['patch_sha256']):
+                raise UnknownOutcome('patch receipt does not match request; no retry')
+            if action=='handover_checkpoint':
+                rpc.authority.verify_transfer(payload,fields['handover_operation_id'],metadata)
+                rpc.authority.host(metadata.get('destination'))
+                if metadata['destination']==metadata['holder']:raise UnknownOutcome('frozen destination matches predecessor')
+            if action=='node_intents':
+                if rpc.authority.ha.digest(payload)!=metadata.get('payload_sha256'):
+                    raise UnknownOutcome('node intent payload digest mismatch')
+                view=json.loads(payload)
+                if (not isinstance(view,dict) or set(view)!={'schema','record_name','record_present','record'}
+                        or view['schema']!=1 or view['record_name']!='ha-effects.json' or type(view['record_present']) is not bool
+                        or not isinstance(view['record'],dict)):
+                    raise UnknownOutcome('node intent view structure invalid')
             if action == 'receipt' and (metadata['holder'] != self.caller
                     or metadata.get('historical_receipt') is not True
                     or metadata.get('commit_operation_id') != fields['commit_operation_id']):
                 raise UnknownOutcome('historical receipt identity not verified; no retry')
+            if action=='checkpoint_receipt' and (metadata.get('checkpoint_operation_id')!=fields['checkpoint_operation_id'] or metadata.get('historical_receipt') is not True):
+                raise UnknownOutcome('historical checkpoint identity mismatch')
+            if action in ('snapshot','checkpoint_receipt'):
+                rpc.authority.operation_id(metadata.get('checkpoint_operation_id'))
+                rpc.authority.integer(metadata.get('covered_sequence'))
             if action == 'snapshot' and rpc.authority.ha.digest(payload) != response['result'].get('sha256'):
                 raise UnknownOutcome('authority snapshot digest not verified; no retry')
             if action == 'snapshot':

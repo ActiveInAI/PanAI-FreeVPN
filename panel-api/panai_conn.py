@@ -29,6 +29,7 @@ from pathlib import Path
 
 from node_policy import all_nodes as _policy_all_nodes
 import panai_identity as _ident_mod
+import panai_ha_state as _state
 
 
 def _ident():
@@ -90,6 +91,7 @@ def _load(name, default):
     实测这一项占 list_users 的 4.7 秒。这里不用定时失效,因为面板里存在
     load→改→save 的写路径,定时缓存会把别人刚写进去的改动读丢。
     """
+    if _state.enabled():return _state.load(name,default)
     p = _p(name)
     try:
         st = p.stat()
@@ -108,6 +110,7 @@ def _load(name, default):
 
 
 def _save(name, obj):
+    if _state.enabled():return _state.save(name,obj)
     try:
         d = _store_dir()
         d.mkdir(parents=True, exist_ok=True)
@@ -252,6 +255,7 @@ def _server_users():
 
 
 def _load_roster():
+    if _state.enabled():return _state.load('roster.json',{})
     try:
         return json.loads(Path(CFG["roster"]).read_text(encoding="utf-8"))
     except Exception:
@@ -306,7 +310,7 @@ def _read_incremental(node, path, off_key, offsets):
            f'tail -c +$((st+1)) {path} 2>/dev/null')
     try:
         r = subprocess.run(
-            ["ssh", "-i", key, "-o", "StrictHostKeyChecking=no", "-o", "ConnectTimeout=8",
+            ["ssh", "-i", key, "-o", "StrictHostKeyChecking=yes", "-o", "ConnectTimeout=8",
              "-o", "BatchMode=yes", f"root@{node['address']}", cmd],
             capture_output=True, timeout=25)
         out = r.stdout.decode("utf-8", "ignore")
@@ -723,8 +727,12 @@ def _geo_enrich_remote_disabled(ips, geo):
             break  # 限流/网络问题:下轮再补
 
 
+@_state.atomic
 def _alert_sub_violations(binding, audit):
     """把本轮新出现的绑定违规推给告警引擎(冷却与路由沿用引擎既有策略)。"""
+    if _state.enabled():
+        binding=_load('sub-binding.json',{})
+        audit=_load('sub-audit.json',{'events':[]})
     try:
         import panai_alert as _AL
     except Exception:
@@ -770,7 +778,8 @@ def _alert_sub_violations(binding, audit):
 
 
 # ---- 采集一轮 ----
-def collect_once():
+@_state.atomic
+def _collect_log_state():
     with _LOCK:
         hist = _load("conn-history.json", {})
         offs = _load("conn-offsets.json", {})
@@ -807,6 +816,12 @@ def collect_once():
         _save("geo-cache.json", geo)
         _save("sub-audit.json", audit)
         _save("sub-binding.json", binding)
+    return hist,audit,binding,geo
+
+
+def collect_once():
+    # Release the state transaction before enforcement may PATCH this API itself.
+    hist,audit,binding,geo=_collect_log_state()
     _alert_sub_violations(binding, audit)
     # 管理层:每账号最大IP自动封 + 防火墙建表/同步黑名单/读每IP流量(三节点)+ 异常告警
     try:
@@ -952,7 +967,7 @@ def _xray_api(node, args):
                                capture_output=True, text=True, timeout=12)
         else:
             r = subprocess.run(
-                ["ssh", "-i", key, "-o", "StrictHostKeyChecking=no", "-o", "ConnectTimeout=8",
+                ["ssh", "-i", key, "-o", "StrictHostKeyChecking=yes", "-o", "ConnectTimeout=8",
                  "-o", "BatchMode=yes", f"root@{node['address']}",
                  f"{xbin} api {' '.join(args)} -s {api}"],
                 capture_output=True, text=True, timeout=18)
@@ -1002,7 +1017,7 @@ def _online_ips_one_node(n):
                                text=True, timeout=40)
         else:
             r = subprocess.run(
-                ["ssh", "-i", key, "-o", "StrictHostKeyChecking=no",
+                ["ssh", "-i", key, "-o", "StrictHostKeyChecking=yes",
                  "-o", "ConnectTimeout=8", "-o", "BatchMode=yes",
                  f"root@{n['address']}", script],
                 capture_output=True, text=True, timeout=60)
@@ -1328,7 +1343,7 @@ def _read_rotated_nginx(node):
     cmd = f"cat {path}.1 2>/dev/null; zcat {path}.*.gz 2>/dev/null"
     try:
         r = subprocess.run(
-            ["ssh", "-i", key, "-o", "StrictHostKeyChecking=no", "-o", "ConnectTimeout=8",
+            ["ssh", "-i", key, "-o", "StrictHostKeyChecking=yes", "-o", "ConnectTimeout=8",
              "-o", "BatchMode=yes", f"root@{node['address']}", cmd],
             capture_output=True, timeout=30)
         return r.stdout.decode("utf-8", "ignore")
@@ -1336,8 +1351,14 @@ def _read_rotated_nginx(node):
         return ""
 
 
+@_state.atomic
 def backfill_once():
     marker = _p("conn-backfill.done")
+    if _state.enabled():
+        offsets=_load('conn-offsets.json',{})
+        if offsets.get('_backfill_done'):return
+        if marker.exists():
+            offsets['_backfill_done']=int(time.time());_save('conn-offsets.json',offsets);return
     if marker.exists():
         return
     with _LOCK:
@@ -1353,21 +1374,36 @@ def backfill_once():
     with _LOCK:
         _purge_no_record(hist, {}, {})
         _save("conn-history.json", hist)
-    try:
-        marker.write_text(str(int(time.time())))
-    except Exception:
-        pass
+    if _state.enabled():
+        offsets=_load('conn-offsets.json',{});offsets['_backfill_done']=int(time.time())
+        _save('conn-offsets.json',offsets)
+    else:
+        try:marker.write_text(str(int(time.time())))
+        except Exception:pass
 
 
 # ---- 后台采集线程 ----
 def _loop():
+    next_rejoin_poll=0
     try:
         backfill_once()
+    except _state.StateBlocked:
+        pass
     except Exception:
         pass
     while True:
         try:
+            backend=_state.get_backend()
+            if backend is not None and backend.pending.exists():backend.reconcile()
+            if backend is not None and time.monotonic()>=next_rejoin_poll:
+                next_rejoin_poll=time.monotonic()+300
+                backend.poll_rejoins()
             collect_once()
+            if backend is not None:
+                import panai_alert,panai_ha_notifications
+                panai_ha_notifications.deliver_pending(panai_alert)
+        except _state.StateBlocked:
+            pass  # Preserve original pending identities; next round only reconciles receipts.
         except Exception:
             pass
         time.sleep(int(CFG.get("conn_collect_interval", 25)))

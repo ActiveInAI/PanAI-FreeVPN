@@ -35,6 +35,65 @@ class AuthorityTests(unittest.TestCase):
         raw = bundle(operation, value)
         return self.store.commit(holder, epoch, revision, operation, raw, a.ha.digest(raw))
 
+    def patch(self, operation='c'*32):
+        before=json.loads(self.store.snapshot()['raw'])
+        changes={name:{'base_sha256':before['manifest'][name],'present':True,'value':{'fixture':9}}
+                 for name in a.ha.STATE_FILES[:3]}
+        raw=a.encoded({'schema':1,'operation_id':operation,'changes':changes})
+        updated=a.apply_patch_value(before,changes,operation)
+        return raw,a.ha.digest(raw),a.ha.digest(updated)
+
+    def test_group_patch_commits_all_records_at_one_revision_and_survives_reopen(self):
+        raw,patch_sha,state_sha=self.patch()
+        result=self.store.commit_patch('LAX',1,0,'c'*32,raw,patch_sha,state_sha)
+        self.assertEqual(result['revision'],1)
+        value=json.loads(a.Authority(self.root).snapshot()['raw'])
+        for name in a.ha.STATE_FILES[:3]:self.assertEqual(value['records'][name],{'fixture':9})
+        self.assertEqual(value['records'][a.ha.STATE_FILES[3]],{'fixture':0})
+        again=self.store.commit_patch('LAX',1,0,'c'*32,raw,patch_sha,state_sha)
+        self.assertTrue(again['historical_receipt']);self.assertEqual(self.store.status()['revision'],1)
+
+    def test_group_patch_partial_validation_failure_changes_no_records(self):
+        raw,_,state_sha=self.patch();value=json.loads(raw)
+        value['changes'][a.ha.STATE_FILES[1]]['base_sha256']='f'*64
+        bad=a.encoded(value)
+        with self.assertRaises(RuntimeError):self.store.commit_patch('LAX',1,0,'c'*32,bad,a.ha.digest(bad),state_sha)
+        self.assertEqual(self.store.status()['revision'],0)
+        for name in a.ha.STATE_FILES[:4]:self.assertEqual(json.loads(self.store.snapshot()['raw'])['records'][name],{'fixture':0})
+
+    def test_patch_cannot_remove_mandatory_state_or_write_outside_inventory(self):
+        for changes in [{a.ha.STATE_FILES[0]:{'present':False,'base_sha256':'f'*64}},
+                        {'../config.json':{'present':True,'base_sha256':None,'value':{}}}]:
+            raw=a.encoded({'schema':1,'operation_id':'c'*32,'changes':changes})
+            with self.assertRaises(RuntimeError):a.verify_patch(raw,'c'*32,a.ha.digest(raw))
+
+    def test_patch_result_must_match_complete_expected_state(self):
+        raw,patch_sha,_=self.patch()
+        with self.assertRaises(RuntimeError):self.store.commit_patch('LAX',1,0,'c'*32,raw,patch_sha,'f'*64)
+        self.assertEqual(self.store.status()['revision'],0)
+
+    def test_patch_receipt_is_bound_to_original_payload(self):
+        raw,patch_sha,state_sha=self.patch();self.store.commit_patch('LAX',1,0,'c'*32,raw,patch_sha,state_sha)
+        receipt=self.store.commit_receipt('LAX','c'*32)
+        self.assertEqual(receipt['payload_sha256'],patch_sha);self.assertEqual(receipt['sha256'],state_sha)
+        self.assertTrue(receipt['historical_receipt'])
+
+    def test_nested_dictionary_patch_is_atomic_and_does_not_transfer_unchanged_entries(self):
+        before=json.loads(self.store.snapshot()['raw']);name=a.ha.STATE_FILES[0]
+        changes={name:{'base_sha256':before['manifest'][name],'present':True,
+                       'operations':[{'op':'set','path':['fixture'],'value':7},{'op':'set','path':['new'],'value':{'leaf':8}}]}}
+        raw=a.encoded({'schema':1,'operation_id':'d'*32,'changes':changes});expected=a.apply_patch_value(before,changes,'d'*32)
+        self.store.commit_patch('LAX',1,0,'d'*32,raw,a.ha.digest(raw),a.ha.digest(expected))
+        self.assertEqual(json.loads(self.store.snapshot()['raw'])['records'][name],{'fixture':7,'new':{'leaf':8}})
+
+    def test_bad_nested_path_aborts_the_complete_group(self):
+        before=json.loads(self.store.snapshot()['raw']);name=a.ha.STATE_FILES[0]
+        changes={name:{'base_sha256':before['manifest'][name],'present':True,
+                       'operations':[{'op':'set','path':['fixture'],'value':7},{'op':'remove','path':['missing']} ]}}
+        raw=a.encoded({'schema':1,'operation_id':'d'*32,'changes':changes})
+        with self.assertRaises(RuntimeError):self.store.commit_patch('LAX',1,0,'d'*32,raw,a.ha.digest(raw),'f'*64)
+        self.assertEqual(self.store.status()['revision'],0)
+
     def test_confirmed_commit_survives_new_connection_with_exact_payload(self):
         self.commit()
         snapshot = a.Authority(self.root).snapshot()

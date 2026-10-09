@@ -30,7 +30,9 @@ STATE_FILES = ('roster.json', 'monthly-usage.json', 'userstats-snapshot.json',
                'ip-traffic.json', 'ip-traffic-last.json', 'ip-traffic-daily.json',
                'ip-traffic-total.json', 'expiry-state.json', 'alert-settings.json',
                'alert-state.json', 'alert-log.json', 'feishu-p2p.json',
-               'loc-attempts.json', 'loc-fix.json', 'loc-invites.json', 'geo-cache.json')
+               'loc-attempts.json', 'loc-fix.json', 'loc-invites.json', 'geo-cache.json',
+               'ha-effects.json', 'panel-shared-config.json', 'ha-notifications.json',
+               'ha-node-status.json')
 STOPPED = {'MainPID': 0, 'API_listening': False, 'writer_processes': 0,
            'service_cgroup_processes': 0, 'unit_stopped': True}
 
@@ -182,7 +184,7 @@ def runtime_sources(base):
 def api_healthy():
     try:
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-        with opener.open('http://127.0.0.1:9009/panel/info/', timeout=3) as response:
+        with opener.open('http://127.0.0.1:9009/panel/info/', timeout=8) as response:
             return response.status == 200 and bool(json.loads(response.read(65536)).get('version'))
     except (OSError, ValueError):return False
 

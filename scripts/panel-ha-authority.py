@@ -38,6 +38,76 @@ def encoded(value):
     return json.dumps(value, sort_keys=True, ensure_ascii=False, allow_nan=False).encode()
 
 
+def verify_patch(raw, operation, expected):
+    operation_id(operation)
+    if not isinstance(raw, bytes) or len(raw)>256*1024*1024 or ha.digest(raw)!=expected:
+        raise RuntimeError('state patch digest mismatch')
+    value=json.loads(raw)
+    if not isinstance(value,dict) or set(value)!={'schema','operation_id','changes'} or type(value['schema']) is not int or value['schema']!=1 or value['operation_id']!=operation:
+        raise RuntimeError('state patch identity invalid')
+    changes=value['changes']
+    if not isinstance(changes,dict) or not changes or not set(changes).issubset(ha.STATE_FILES):
+        raise RuntimeError('state patch inventory invalid')
+    for name, change in changes.items():
+        if not isinstance(change,dict) or type(change.get('present')) is not bool:
+            raise RuntimeError('state patch record invalid')
+        allowed=[{'base_sha256','present','value'},{'base_sha256','present','operations'}] if change['present'] else [{'base_sha256','present'}]
+        if set(change) not in allowed:
+            raise RuntimeError('state patch fields invalid')
+        if 'operations' in change:
+            ops=change['operations']
+            if not isinstance(ops,list) or not ops or len(ops)>100000:raise RuntimeError('invalid record operations')
+            for op in ops:
+                if not isinstance(op,dict) or op.get('op') not in ('set','remove'):
+                    raise RuntimeError('invalid record operation')
+                if set(op)!=({'op','path','value'} if op['op']=='set' else {'op','path'}):
+                    raise RuntimeError('invalid record operation fields')
+                path=op['path']
+                if not isinstance(path,list) or len(path)>32 or any(not isinstance(x,str) for x in path):
+                    raise RuntimeError('invalid record operation path')
+                if op['op']=='remove' and not path:raise RuntimeError('record root cannot be removed')
+        base=change['base_sha256']
+        if base is not None and (not isinstance(base,str) or not re.fullmatch('[0-9a-f]{64}',base)):
+            raise RuntimeError('state patch base digest invalid')
+        if not change['present'] and name in ha.STATE_FILES[:4]:
+            raise RuntimeError('mandatory state cannot be removed')
+    encoded(value)  # Reject non-finite values before starting a database transaction.
+    return changes
+
+
+def apply_patch_value(value, changes, operation):
+    # Source snapshot has already been validated by the caller; never mutate it in place.
+    value=json.loads(encoded(value))
+    changes=json.loads(encoded(changes))
+    for name, change in changes.items():
+        if value['manifest'].get(name)!=change['base_sha256']:
+            raise RuntimeError('state patch base record changed')
+        if change['present']:
+            if 'operations' in change:
+                if name not in value['records']:raise RuntimeError('record operations require a base record')
+                record=value['records'][name]
+                for op in change['operations']:
+                    path=op['path']
+                    if not path:record=op['value'];continue
+                    parent=record
+                    for key in path[:-1]:
+                        if not isinstance(parent,dict) or key not in parent:raise RuntimeError('record path base mismatch')
+                        parent=parent[key]
+                    if not isinstance(parent,dict):raise RuntimeError('record path does not address an object')
+                    if op['op']=='set':parent[path[-1]]=op['value']
+                    elif path[-1] in parent:parent.pop(path[-1])
+                    else:raise RuntimeError('record removal base mismatch')
+                value['records'][name]=record
+            else:value['records'][name]=change['value']
+            value['manifest'][name]=ha.digest(encoded(value['records'][name]))
+        else:
+            value['records'].pop(name,None);value['manifest'].pop(name,None)
+    value['operation_id']=operation
+    value['absent_files']=sorted(set(ha.STATE_FILES)-set(value['records']))
+    raw=encoded(value);ha.verify_snapshot(raw,operation,ha.digest(raw))
+    return raw
+
+
 def verify_transfer(raw, operation, trusted_receipt):
     """Receipt must come from the authenticated authority, not from the bundle."""
     operation_id(operation)
@@ -144,6 +214,12 @@ class Authority:
                     actor_uid=os.getuid())
 
     @staticmethod
+    def checkpoint_metadata(row):
+        value=json.loads(row['raw']);sequence=value['records'].get('ha-effects.json',{}).get('next_sequence',1)
+        if type(sequence) is not int or sequence<1:raise RuntimeError('committed intent sequence invalid')
+        return dict(Authority._metadata(row),checkpoint_operation_id=value['operation_id'],covered_sequence=sequence-1)
+
+    @staticmethod
     def _receipt(db, operation, kind, request_sha):
         row = db.execute('SELECT * FROM operations WHERE operation=?', (operation,)).fetchone()
         if row is None:return None
@@ -169,19 +245,22 @@ class Authority:
                 raise RuntimeError('authority already initialized; never overwrite it')
             db.execute('INSERT INTO authority VALUES (1,?,1,0,\'active\',NULL,NULL,?,?)',
                        (holder, raw, ha.digest(raw)))
-            receipt = self._metadata(self._row(db))
+            receipt = self.checkpoint_metadata(self._row(db))
             self._remember(db, operation, 'bootstrap', ha.digest(raw), receipt)
         return receipt
 
     def status(self):
-        with self._connection() as db:return self._metadata(self._row(db))
+        with self._connection() as db:
+            row=db.execute('SELECT holder,epoch,revision,phase,sha256 FROM authority WHERE id=1').fetchone()
+            if row is None:raise RuntimeError('authority has not been explicitly initialized')
+            return self._metadata(row)
 
     def commit_receipt(self, holder, operation):
         """Read a past commit without attempting that write again."""
         host(holder);operation_id(operation)
         with self._connection() as db:
             row = db.execute('SELECT kind,receipt FROM operations WHERE operation=?', (operation,)).fetchone()
-            if row is None or row['kind'] != 'commit':raise RuntimeError('confirmed commit receipt not found')
+            if row is None or row['kind'] not in ('commit','commit_patch'):raise RuntimeError('confirmed commit receipt not found')
             receipt = json.loads(row['receipt'])
             if receipt['holder'] != holder:raise RuntimeError('commit receipt caller mismatch')
             return dict(receipt, historical_receipt=True, commit_operation_id=operation)
@@ -191,7 +270,26 @@ class Authority:
             row = self._row(db)
             raw = bytes(row['raw'])
             if ha.digest(raw) != row['sha256']:raise RuntimeError('stored state digest mismatch')
-            return dict(self._metadata(row), raw=raw)
+            return dict(self.checkpoint_metadata(row), raw=raw)
+
+    def checkpoint_receipt(self,operation):
+        operation_id(operation)
+        with self._connection() as db:
+            row=db.execute('SELECT kind,receipt FROM operations WHERE operation=?',(operation,)).fetchone()
+            if row is None or row['kind'] not in ('bootstrap','commit','commit_patch'):raise RuntimeError('committed checkpoint receipt missing')
+            value=json.loads(row['receipt'])
+            if value.get('checkpoint_operation_id')!=operation:raise RuntimeError('checkpoint receipt version not bound')
+            return dict(value,historical_receipt=True)
+
+    def node_intents(self):
+        """Read only the small intent record, never retransmit the full ledger."""
+        with self._connection() as db:
+            row=self._row(db);raw=bytes(row['raw'])
+            if ha.digest(raw)!=row['sha256']:raise RuntimeError('stored state digest mismatch')
+            value=json.loads(raw);name='ha-effects.json';present=name in value['records']
+            record=value['records'].get(name,{'next_sequence':1,'intents':{}})
+            payload=encoded({'schema':1,'record_name':name,'record_present':present,'record':record})
+            return dict(self._metadata(row),payload_sha256=ha.digest(payload),raw=payload)
 
     def commit(self, holder, epoch, revision, operation, raw, expected):
         host(holder);integer(epoch, 1);integer(revision);self._payload(operation, raw, expected)
@@ -207,8 +305,29 @@ class Authority:
                 raise RuntimeError('prior committed state digest mismatch')
             db.execute('UPDATE authority SET revision=revision+1,raw=?,sha256=? WHERE id=1',
                        (raw, expected))
-            receipt = dict(self._metadata(self._row(db)), historical_receipt=False)
+            receipt = dict(self.checkpoint_metadata(self._row(db)), historical_receipt=False)
             self._remember(db, operation, 'commit', request_sha, receipt)
+        return receipt
+
+    def commit_patch(self, holder, epoch, revision, operation, raw, expected_patch, expected_state):
+        host(holder);integer(epoch,1);integer(revision)
+        changes=verify_patch(raw,operation,expected_patch)
+        if not isinstance(expected_state,str) or not re.fullmatch('[0-9a-f]{64}',expected_state):
+            raise RuntimeError('expected complete state digest missing')
+        request_sha=ha.digest(encoded([holder,epoch,revision,expected_patch,expected_state]))
+        with self.transaction() as db:
+            prior=self._receipt(db,operation,'commit_patch',request_sha)
+            if prior is not None:return dict(prior,historical_receipt=True)
+            row=self._row(db)
+            if row['phase']!='active' or row['holder']!=holder or row['epoch']!=epoch or row['revision']!=revision:
+                raise RuntimeError('stale state patch writer or revision')
+            before=ha.verify_snapshot(bytes(row['raw']),json.loads(row['raw'])['operation_id'],row['sha256'])
+            updated=apply_patch_value(before,changes,operation)
+            if ha.digest(updated)!=expected_state:raise RuntimeError('state patch complete digest mismatch')
+            db.execute('UPDATE authority SET revision=revision+1,raw=?,sha256=? WHERE id=1',(updated,expected_state))
+            receipt=dict(self.checkpoint_metadata(self._row(db)),historical_receipt=False,
+                         request_kind='commit_patch',payload_sha256=expected_patch)
+            self._remember(db,operation,'commit_patch',request_sha,receipt)
         return receipt
 
     def begin_handover(self, operation, source, destination, epoch, revision):
@@ -253,7 +372,7 @@ class Authority:
             expected = ha.digest(transferred)
             ha.verify_snapshot(transferred, operation, expected)
             receipt = dict(value['authority_checkpoint'], operation_id=operation,
-                           snapshot_sha256=expected, raw=transferred)
+                           snapshot_sha256=expected,destination=row['destination'], raw=transferred)
             verify_transfer(transferred, operation, receipt)
             return receipt
 
