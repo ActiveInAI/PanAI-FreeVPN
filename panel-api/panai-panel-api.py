@@ -88,6 +88,7 @@ def load_cfg():
     return cfg
 
 
+_state.prepare_startup()
 CFG = load_cfg()
 
 
@@ -1498,7 +1499,10 @@ def main():
     if panai_admin is not None:
         try:
             panai_admin.init(CFG)
-            panai_admin.sync_all()           # 开机建表 + 重灌黑名单(自愈)
+            if not _state.enabled():
+                panai_admin.sync_all()       # Legacy startup applies local policy immediately.
+            # Synchronous mode's collector commits and verifies node effects;
+            # cross-node accounting must not prevent the API listener from starting.
             print("admin/firewall layer ready")
         except Exception as e:
             print("admin init failed:", e)
@@ -1516,7 +1520,7 @@ def main():
     if panai_locfix is not None:
         try:
             panai_locfix.init(CFG)
-            n = panai_locfix.purge_expired()      # 保留期到了的坐标开机即清
+            n = 0 if _state.enabled() else panai_locfix.purge_expired()
             print(f"location fix ready (purged {n} expired)")
         except Exception as e:
             print("locfix init failed:", e)

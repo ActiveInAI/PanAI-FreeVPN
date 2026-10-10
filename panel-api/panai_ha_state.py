@@ -424,6 +424,18 @@ def get_backend():
 def enabled():return get_backend() is not None
 
 
+def prepare_startup(fence=Path('/root/a1-standby/PRIMARY_FENCED')):
+    """Recover a confirmed prior commit before startup reads local projections."""
+    backend=get_backend()
+    if backend is None:return
+    if os.path.lexists(fence):raise StateBlocked('fenced writer cannot recover startup state')
+    try:
+        status,_=backend.client.request('status');backend.guard(status)
+        if backend.pending.exists():backend.reconcile()
+    except Exception:
+        raise StateBlocked('startup commit receipt remains unconfirmed; no replay') from None
+
+
 def isolated_node(value,target,holder,epoch):
     entry=(value or {}).get('nodes',{}).get(target)
     if entry is None:return False

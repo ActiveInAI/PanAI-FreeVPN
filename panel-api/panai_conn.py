@@ -1395,6 +1395,10 @@ def _loop():
         try:
             backend=_state.get_backend()
             if backend is not None and backend.pending.exists():backend.reconcile()
+            if backend is not None:
+                import panai_locfix
+                panai_locfix.init(CFG)
+                panai_locfix.purge_expired()
             if backend is not None and time.monotonic()>=next_rejoin_poll:
                 next_rejoin_poll=time.monotonic()+300
                 backend.poll_rejoins()
