@@ -1049,12 +1049,12 @@ def _online_ips_one_node(n):
 def online_ip_map():
     global _PUBLIC_ACCOUNT_IPS, _PRIVATE_ACTIVE_IPS
     now = time.time()
-    if now - _ONLINE["ts"] < _ONLINE_TTL and _ONLINE["data"]:
+    if _ONLINE["ts"] > 0 and now - _ONLINE["ts"] < _ONLINE_TTL:
         return _ONLINE["data"]
     # 并发未命中时只算一次:没有这把锁,N 个并发请求会各扫一遍舰队,
     # 越忙越慢,是个正反馈。拿到锁后再查一次缓存 —— 等锁期间别人可能已经算好了。
     with _ONLINE_LOCK:
-        if now - _ONLINE["ts"] < _ONLINE_TTL and _ONLINE["data"]:
+        if _ONLINE["ts"] > 0 and now - _ONLINE["ts"] < _ONLINE_TTL:
             return _ONLINE["data"]
         m = {}
         nodes = list(_nodes())

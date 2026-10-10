@@ -18,6 +18,7 @@ import threading
 import uuid
 
 _current=ContextVar('panai_state_transaction',default=None)
+_reading=ContextVar('panai_state_read_view',default=None)
 _override=ContextVar('panai_state_backend',default=None)
 _process_lock=threading.RLock()
 _configured=None
@@ -68,6 +69,9 @@ class Backend:
             raise StateBlocked('unsafe local state projection directory')
         self.meta=self.root/'.ha-state-meta.json';self.pending=self.root/'.ha-state-pending.json'
         self.effect_runner=effect_runner
+        self._read_verified={};self._read_verified_lock=threading.Lock()
+        self._pending_read_cache=None;self._pending_read_lock=threading.Lock()
+        self._prepared_read=None
 
     @contextmanager
     def lock(self,name,shared=False):
@@ -151,8 +155,58 @@ class Backend:
             elif os.path.lexists(p):raise StateBlocked('unexpected local state record detected')
         return dict(meta['envelope'],records=records,manifest=dict(meta['manifest']),absent_files=list(meta['absent_files']))
 
+    def _read_records(self,meta):
+        """Capture immutable bytes, verifying every file even when its mtime is unchanged."""
+        records={}
+        for name in self.ha.STATE_FILES:
+            p=self.root/name
+            if name not in meta['manifest']:
+                if os.path.lexists(p):raise StateBlocked('unexpected local state record detected')
+                continue
+            raw=self.ha.state_record(p)
+            fingerprint=(self.ha.digest(raw),meta['manifest'][name])
+            with self._read_verified_lock:
+                if self._read_verified.get(name)!=fingerprint:
+                    value=json.loads(raw)
+                    if self.ha.digest(self.authority.encoded(value))!=fingerprint[1]:
+                        raise StateBlocked('unmanaged local state change detected')
+                    self._read_verified[name]=fingerprint
+            records[name]=raw
+        return records
+
+    def _authority_read_records(self,status):
+        """Read committed authority data without altering an unknown local write."""
+        self.guard(status)
+        def identity(value):return tuple(value[k] for k in ('holder','epoch','revision','sha256'))
+        with self._pending_read_lock:
+            cached=self._pending_read_cache
+            if cached is not None and cached[0]==identity(status):return cached[1]
+            # A fresh authority digest can confirm bytes already prepared by this
+            # process. Never expose a proposed commit before that exact proof.
+            prepared=self._prepared_read
+            if prepared is not None and prepared[0]==identity(status):
+                value=json.loads(prepared[1])
+                self.ha.verify_snapshot(prepared[1],value['operation_id'],status['sha256'])
+                records={name:self.authority.encoded(item) for name,item in value['records'].items()}
+                self._pending_read_cache=(identity(status),records)
+                return records
+            with self.lock('.ha-state-projection.lock',shared=True):
+                meta=json.loads(self.ha.protected(self.meta))
+                if identity(meta['status'])==identity(status):return self._read_records(meta)
+            try:
+                confirmed,raw=self.client.request('snapshot');self.guard(confirmed)
+                value=json.loads(raw)
+                self.ha.verify_snapshot(raw,value['operation_id'],confirmed['sha256'])
+                records={name:self.authority.encoded(item) for name,item in value['records'].items()}
+            except StateBlocked:raise
+            except Exception:raise StateBlocked('committed authority read unavailable') from None
+            self._pending_read_cache=(identity(confirmed),records)
+            return records
+
     @contextmanager
     def transaction(self):
+        if _reading.get() is not None:
+            raise StateBlocked('mutation inside read-only state view refused')
         active=_current.get()
         if active is not None:
             if active.backend is not self:raise StateBlocked('nested state backend mismatch')
@@ -382,6 +436,7 @@ class Transaction:
         new_raw=b.authority.apply_patch_value(self.base,changes,operation)
         patch_sha=b.ha.digest(patch);state_sha=b.ha.digest(new_raw)
         status=self.meta['status']
+        b._prepared_read=((b.holder,b.epoch,status['revision']+1,state_sha),new_raw)
         b.ha.atomic(b.pending,{'operation_id':operation,'epoch':b.epoch,'revision':status['revision'],
                                'patch_sha256':patch_sha,'snapshot_sha256':state_sha,'patch':json.loads(patch)})
         try:
@@ -457,6 +512,7 @@ def check_writer_role():
     if backend is not None:
         try:
             status,_=backend.client.request('status');backend.guard(status)
+            return status
         except Exception:raise StateBlocked('writer authority unavailable') from None
 
 
@@ -475,11 +531,50 @@ def transaction():
         with backend.transaction() as current:yield current
 
 
+@contextmanager
+def read_view(status=None):
+    """One verified, request-local snapshot; never hold projection locks during I/O.
+
+    A confirmed projection arriving after capture is visible on the next request.
+    An unknown local write may only use a verified committed authority snapshot.
+    It never unlocks mutations or edits the pending journal.
+    """
+    backend=get_backend()
+    if backend is None:yield;return
+    active=_reading.get()
+    if active is not None:
+        if active[0] is not backend:raise StateBlocked('read view backend mismatch')
+        yield;return
+    if _current.get() is not None:raise StateBlocked('read view inside mutation refused')
+    records=None
+    with backend.lock('.ha-state-projection.lock',shared=True):
+        if os.path.lexists(backend.pending):backend.ha.protected(backend.pending)
+        else:
+            meta=json.loads(backend.ha.protected(backend.meta))
+            records=backend._read_records(meta)
+    if records is None:
+        if status is None:
+            try:status,_=backend.client.request('status')
+            except Exception:raise StateBlocked('writer authority unavailable') from None
+        records=backend._authority_read_records(status)
+    token=_reading.set((backend,records,{}))
+    try:yield
+    finally:_reading.reset(token)
+
+
 def load(name,default=None):
     current=_current.get()
     if current is not None:return current.read(name,default)
     backend=get_backend()
     if backend is None:raise StateBlocked('state projection is not enabled')
+    view=_reading.get()
+    if view is not None:
+        if view[0] is not backend or name not in backend.ha.STATE_FILES:
+            raise StateBlocked('read view identity or state path invalid')
+        # Parse each requested record once; no mutable value is shared across GETs.
+        if name not in view[1]:return copy.deepcopy(default)
+        if name not in view[2]:view[2][name]=json.loads(view[1][name])
+        return view[2][name]
     with backend.lock('.ha-state-projection.lock',shared=True):
         if os.path.lexists(backend.pending):raise StateBlocked('state projection is not confirmed')
         path=backend.root/name

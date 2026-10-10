@@ -871,6 +871,7 @@ def online_map():
 
 # ---------------- 节点剩余流量(KiwiVM)+ 低流量告警 ----------------
 _TRAFFIC_CACHE = {"ts": 0.0, "data": []}
+_TRAFFIC_CACHE_LOCK = threading.Lock()
 
 
 def _vnstat_quota_gb(conf):
@@ -987,8 +988,7 @@ def node_traffic():
     except Exception:
         providers = None
     threshold = float(CFG.get("traffic_alert_gb", 100))
-    out = []
-    for n in all_nodes():
+    def probe(n):
         item = {"code": n.get("code"), "label": n.get("label"), "address": n.get("address"),
                 "remaining_gb": None, "used_gb": None, "quota_gb": None,
                 "low": False, "threshold_gb": threshold,
@@ -1006,8 +1006,7 @@ def node_traffic():
             item.update(vn)
             item["low"] = item["remaining_gb"] is not None and item["remaining_gb"] <= threshold
             item["source"] = "vnstat"
-            out.append(item)
-            continue
+            return item
         veid, key = n.get("veid"), n.get("kiwivm_api_key")
         if providers and veid and key:
             item["source"] = "kiwivm"
@@ -1021,10 +1020,16 @@ def node_traffic():
                             remaining_gb=round(rem / 1e9, 1), low=(rem / 1e9) <= threshold)
             except Exception as e:
                 item["error"] = str(e)[:100]
-        out.append(item)
-    _TRAFFIC_CACHE["ts"] = now
-    _TRAFFIC_CACHE["data"] = out
-    return out
+        return item
+    with _TRAFFIC_CACHE_LOCK:
+        if time.time() - _TRAFFIC_CACHE["ts"] < 300 and _TRAFFIC_CACHE["data"]:
+            return _TRAFFIC_CACHE["data"]
+        nodes = all_nodes()
+        with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, min(len(nodes), 8))) as pool:
+            out = list(pool.map(probe, nodes))
+        _TRAFFIC_CACHE["ts"] = time.time()
+        _TRAFFIC_CACHE["data"] = out
+        return out
 
 
 # ---------------- server_status ----------------
@@ -1133,13 +1138,17 @@ def _ha_request(function):
     @wraps(function)
     def call(self,*args,**kwargs):
         try:
-            _state.check_writer_role()
-            if _state.enabled():
-                global CFG
-                CFG=load_cfg()
-                for module in (panai_admin,panai_alert,panai_conn,panai_locfix):
-                    if module is not None:module.init(CFG)
-            return function(self,*args,**kwargs)
+            role_status=_state.check_writer_role()
+            def dispatch():
+                if _state.enabled():
+                    global CFG
+                    CFG=load_cfg()
+                    for module in (panai_admin,panai_alert,panai_conn,panai_locfix):
+                        if module is not None:module.init(CFG)
+                return function(self,*args,**kwargs)
+            if function.__name__=='do_GET':
+                with _state.read_view(status=role_status):return dispatch()
+            return dispatch()
         except _state.StateBlocked:
             return self._send(503,{'detail':'HA state or node outcome requires reconciliation; no automatic replay'})
     return call

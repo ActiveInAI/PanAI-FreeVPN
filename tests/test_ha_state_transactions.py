@@ -5,6 +5,7 @@ import sys
 import tempfile
 import unittest
 import io
+import os
 from contextlib import redirect_stdout
 from unittest.mock import Mock, patch
 
@@ -52,6 +53,81 @@ class StateTransactionTests(unittest.TestCase):
         self.store.bootstrap('LAX',op,raw);self.gateway=Gateway(self.store)
         self.backend=state.Backend(self.data,self.gateway,'LAX',1,protocol);self.backend.bootstrap()
     def value(self,name):return json.loads((self.data/name).read_text())
+    def test_read_view_reuses_one_verified_snapshot_without_committing(self):
+        name=a.ha.STATE_FILES[0]
+        with state.using_backend(self.backend), patch.object(self.backend,'_read_records',wraps=self.backend._read_records) as capture:
+            with state.read_view():
+                for _ in range(100):self.assertEqual(state.load(name),{'fixture':0})
+            self.assertEqual(capture.call_count,1)
+        self.assertEqual(self.store.status()['revision'],0)
+
+    def test_verified_read_cache_detects_same_size_and_mtime_tampering(self):
+        name=a.ha.STATE_FILES[0];path=self.data/name
+        with state.using_backend(self.backend):
+            with state.read_view():self.assertEqual(state.load(name),{'fixture':0})
+            info=path.stat();raw=path.read_bytes()
+            path.write_bytes(raw.replace(b'0',b'9',1))
+            os.utime(path,ns=(info.st_atime_ns,info.st_mtime_ns))
+            self.assertEqual(path.stat().st_size,info.st_size)
+            with self.assertRaises(state.StateBlocked):
+                with state.read_view():pass
+
+    def test_read_view_stays_consistent_when_a_new_projection_arrives(self):
+        name=a.ha.STATE_FILES[0]
+        with state.using_backend(self.backend):
+            with state.read_view():
+                self.assertEqual(state.load(name),{'fixture':0})
+                # Model a different writer publishing a confirmed new projection.
+                raw=json.loads(self.backend.ha.protected(self.backend.meta))
+                value={'fixture':9}
+                self.backend.ha.atomic(self.data/name,value)
+                raw['manifest'][name]=self.backend.ha.digest(a.encoded(value))
+                self.backend.ha.atomic(self.backend.meta,raw)
+                self.assertEqual(state.load(name),{'fixture':0})
+            self.assertEqual(state.load(name),{'fixture':9})
+
+    def test_read_view_refuses_pending_or_tampered_state_and_mutation(self):
+        with state.using_backend(self.backend):
+            self.backend.ha.atomic(self.backend.pending,{'fixture':'unknown'})
+            with patch.object(self.gateway,'request',side_effect=protocol.UnknownOutcome('fixture unavailable')):
+                with self.assertRaises(state.StateBlocked):
+                    with state.read_view():pass
+            self.backend.pending.unlink()
+            with state.read_view():
+                with self.assertRaises(state.StateBlocked):
+                    with self.backend.transaction():pass
+            self.backend.ha.atomic(self.data/a.ha.STATE_FILES[0],{'fixture':77})
+            with self.assertRaises(state.StateBlocked):
+                with state.read_view():pass
+
+    def test_pending_read_uses_committed_authority_without_resubmitting_or_clearing(self):
+        name=a.ha.STATE_FILES[0];self.gateway.lose_reply=True
+        with self.assertRaises(state.StateBlocked):
+            with self.backend.transaction() as tx:tx.save(name,{'fixture':9})
+        original=self.backend.pending.read_bytes();before=self.gateway.calls.count('commit_patch')
+        with state.using_backend(self.backend):
+            with state.read_view():self.assertEqual(state.load(name),{'fixture':9})
+            with state.read_view():self.assertEqual(state.load(name),{'fixture':9})
+            with self.assertRaises(state.StateBlocked):
+                with self.backend.transaction():pass
+        self.assertEqual(self.backend.pending.read_bytes(),original)
+        self.assertEqual(self.value(name),{'fixture':0})
+        self.assertEqual(self.gateway.calls.count('commit_patch'),before)
+        self.assertEqual(self.gateway.calls.count('snapshot'),1) # exact fresh digest proves prepared bytes
+        stale=dict(self.store.status(),holder='IAD',epoch=2)
+        with state.using_backend(self.backend):
+            with self.assertRaises(state.StateBlocked):
+                with state.read_view(status=stale):pass
+
+    def test_pending_prepared_bytes_are_not_read_before_authority_commit(self):
+        name=a.ha.STATE_FILES[0]
+        base=self.backend._base(json.loads(self.backend.ha.protected(self.backend.meta)))
+        raw=self.backend.authority.apply_patch_value(base,
+            {name:{'base_sha256':base['manifest'][name],'present':True,'value':{'fixture':9}}},'f'*32)
+        self.backend._prepared_read=(('LAX',1,1,self.backend.ha.digest(raw)),raw)
+        self.backend.ha.atomic(self.backend.pending,{'fixture':'inflight'})
+        with state.using_backend(self.backend):
+            with state.read_view():self.assertEqual(state.load(name),{'fixture':0})
     def test_business_group_is_staged_and_acknowledged_once_before_projection_changes(self):
         with self.backend.transaction() as tx:
             for name in a.ha.STATE_FILES[:3]:tx.save(name,{'fixture':9})

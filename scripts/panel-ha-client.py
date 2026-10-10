@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Authenticated authority client. Unknown write outcomes are never retried."""
 import importlib.util
+import hashlib
 import io
 import json
 import os
@@ -77,11 +78,27 @@ class Client:
         if value['caller'] not in rpc.CALLERS:raise RuntimeError('unknown authority transport identity')
         self.caller = value['caller']
         key = protected_file(value['ssh_key']);known = protected_file(value['known_hosts'], private=False)
-        self.command = ['ssh', '-F', '/dev/null', '-i', str(key), '-o', 'IdentitiesOnly=yes',
+        parent=p.parent.lstat()
+        if (not stat.S_ISDIR(parent.st_mode) or parent.st_uid!=os.getuid()
+                or parent.st_mode&0o077):
+            raise RuntimeError('authority socket parent must be owner-only')
+        directory=p.parent/'.ha-authority-ssh'
+        try:directory.mkdir(mode=0o700)
+        except FileExistsError:pass
+        info=directory.lstat()
+        if (not stat.S_ISDIR(info.st_mode) or info.st_uid!=os.getuid()
+                or info.st_mode&0o077 or directory.resolve()!=directory):
+            raise RuntimeError('unsafe authority multiplex socket directory')
+        identity=hashlib.sha256(b'compressed-v1\0'+p.read_bytes()+key.read_bytes()+known.read_bytes()).hexdigest()[:24]
+        control=str(directory/('rpc-'+identity))
+        if len(os.fsencode(control))>100:raise RuntimeError('authority socket path too long')
+        self.command = ['ssh', '-C', '-F', '/dev/null', '-i', str(key), '-o', 'IdentitiesOnly=yes',
                         '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes',
                         '-o', 'GlobalKnownHostsFile=/dev/null', '-o', 'VerifyHostKeyDNS=no',
                         '-o', 'UserKnownHostsFile=' + str(known), '-o', 'ConnectTimeout=6',
                         '-o', 'ServerAliveInterval=5', '-o', 'ServerAliveCountMax=2',
+                        '-o', 'ControlMaster=auto', '-o', 'ControlPersist=60',
+                        '-o', 'ControlPath='+control,
                         'root@' + value['host'], rpc.COMMAND]
 
     def resolve_commit(self, operation, epoch, revision, expected):

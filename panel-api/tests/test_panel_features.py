@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import threading
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -68,6 +69,25 @@ def node(code, address):
 
 
 class PanelApiTests(unittest.TestCase):
+    def test_node_traffic_probes_run_in_parallel_and_preserve_order(self):
+        nodes=[{'code':str(i),'address':'192.0.2.'+str(i+1)} for i in range(4)]
+        barrier=threading.Barrier(4)
+        def probe(n):
+            barrier.wait(timeout=2)
+            return {'used_gb':1,'quota_gb':10,'remaining_gb':9}
+        with mock.patch.object(panel_api,'_TRAFFIC_CACHE',{'ts':0,'data':[]}), \
+                mock.patch.object(panel_api,'all_nodes',return_value=nodes), \
+                mock.patch.object(panel_api,'_vnstat_traffic',side_effect=probe):
+            rows=panel_api.node_traffic()
+        self.assertEqual([r['code'] for r in rows],['0','1','2','3'])
+        self.assertTrue(all(r['source']=='vnstat' for r in rows))
+
+    def test_empty_online_snapshot_is_cached_without_fleet_queries(self):
+        with mock.patch.object(panai_conn,'_ONLINE',{'ts':time.time(),'data':{}}), \
+                mock.patch.object(panai_conn,'_online_ips_one_node') as fleet:
+            for _ in range(20):self.assertEqual(panai_conn.online_ip_map(),{})
+        fleet.assert_not_called()
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)

@@ -144,6 +144,24 @@ class ClientTests(Fixture, unittest.TestCase):
         r.serve(self.store, 'LAX', io.BytesIO(kwargs['input']), output)
         return subprocess.CompletedProcess(argv, 0, output.getvalue(), b'')
 
+    def test_multiplexing_is_private_and_changes_with_transport_identity(self):
+        first=c.Client(self.config,runner=self.runner)
+        path=next(x.split('=',1)[1] for x in first.command if x.startswith('ControlPath='))
+        self.assertEqual(Path(path).parent.stat().st_mode&0o777,0o700)
+        self.assertIn('ControlMaster=auto',first.command)
+        self.assertIn('ControlPersist=60',first.command)
+        self.assertIn('-C',first.command)
+        self.assertIn('StrictHostKeyChecking=yes',first.command)
+        self.key.write_text('replacement fixture key')
+        second=c.Client(self.config,runner=self.runner)
+        self.assertNotEqual(first.command,second.command)
+
+    def test_multiplexing_refuses_shared_or_symlinked_socket_directory(self):
+        directory=self.root/'.ha-authority-ssh';directory.mkdir(mode=0o755);directory.chmod(0o755)
+        with self.assertRaises(RuntimeError):c.Client(self.config,runner=self.runner)
+        directory.rmdir();directory.symlink_to(self.root,target_is_directory=True)
+        with self.assertRaises(RuntimeError):c.Client(self.config,runner=self.runner)
+
     def test_client_status_and_commit_round_trip(self):
         client = c.Client(self.config, runner=self.runner)
         status, payload = client.request('status')

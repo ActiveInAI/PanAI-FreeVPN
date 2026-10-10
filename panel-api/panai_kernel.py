@@ -27,6 +27,7 @@ import time
 CFG = {}
 _CACHE = {"data": None, "at": 0.0}
 _LOCK = threading.Lock()
+_REFRESH_LOCK = threading.Lock()
 TTL = 60.0
 
 # 在节点上就地执行:只回一行 JSON,私钥与种子在源头就已换成指纹。
@@ -203,6 +204,12 @@ def _probe(node):
 
 
 def kernel_view(force=False):
+    # A cold cache must trigger one fleet probe, even across concurrent pages.
+    with _REFRESH_LOCK:
+        return _kernel_view(force=force)
+
+
+def _kernel_view(force=False):
     with _LOCK:
         if not force and _CACHE["data"] and time.time() - _CACHE["at"] < TTL:
             return _CACHE["data"]

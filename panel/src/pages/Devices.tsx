@@ -6,7 +6,7 @@
 import { Fragment, useMemo, useState } from 'react';
 import {
   Box, Card, CardContent, Typography, Table, TableBody, TableCell, TableContainer,
-  TableHead,
+  TableHead, TablePagination,
   TableRow, Chip, IconButton, Tooltip, Collapse, Stack, TextField, InputAdornment,
   Button, Alert, AlertTitle, LinearProgress, Snackbar, Dialog, DialogTitle,
   DialogContent, DialogContentText, DialogActions,
@@ -228,6 +228,8 @@ export default function Devices() {
 
   const [q, setQ] = useState('');
   const [open, setOpen] = useState<string | null>(null);
+  const [page, setPage] = useState(0);
+  const [rowsPerPage, setRowsPerPage] = useState(25);
   const [toast, setToast] = useState('');
   const [confirm, setConfirm] = useState<{ title: string; body: string; run: () => void } | null>(null);
   // 签发出来的一次性定位链接。放弹窗而不是 toast —— 它要被手动复制转发,
@@ -245,6 +247,8 @@ export default function Devices() {
          [ip.geo?.isp_short, ip.geo?.isp, ip.geo?.net_label]))
         .filter(Boolean).some((v) => String(v).toLowerCase().includes(k)));
   }, [users, q]);
+  const currentPage = Math.min(page, Math.max(0, Math.ceil(filtered.length / rowsPerPage) - 1));
+  const visibleUsers = filtered.slice(currentPage * rowsPerPage, (currentPage + 1) * rowsPerPage);
 
   const onlineUsers = users.filter((u) => u.online).length;
   const onlineIps = users.reduce((n, u) => n + u.online_count, 0);
@@ -281,7 +285,7 @@ export default function Devices() {
         <CardContent>
           <TextField
             fullWidth size="small" placeholder="搜索:名称 / 归属人 / 设备 / IP / 客户端"
-            value={q} onChange={(e) => setQ(e.target.value)}
+            value={q} onChange={(e) => { setQ(e.target.value); setPage(0); }}
             slotProps={{ input: { startAdornment: (
               <InputAdornment position="start"><SearchRoundedIcon fontSize="small" /></InputAdornment>
             ) } }}
@@ -301,7 +305,7 @@ export default function Devices() {
               </TableRow>
             </TableHead>
             <TableBody>
-              {filtered.map((u: ConnUser) => {
+              {visibleUsers.map((u: ConnUser) => {
                 const expanded = open === u.uuid;
                 const devices = deviceLabels(u);
                 return (
@@ -438,6 +442,13 @@ export default function Devices() {
               })}
             </TableBody>
           </Table>
+          <TablePagination component="div" count={filtered.length} page={currentPage}
+            rowsPerPage={rowsPerPage} rowsPerPageOptions={[25, 50, 100]}
+            onPageChange={(_, next) => setPage(next)}
+            onRowsPerPageChange={(e) => { setRowsPerPage(Number(e.target.value)); setPage(0); }}
+            labelRowsPerPage="每页账号"
+            labelDisplayedRows={({ from, to, count }) => `${from}–${to} / ${count}`}
+            getItemAriaLabel={(type) => ({ first: '首页', last: '末页', next: '下一页', previous: '上一页' })[type]} />
           {!isLoading && !filtered.length && (
             <Typography sx={{ p: 3, textAlign: 'center' }} color="text.secondary">没有匹配的记录</Typography>
           )}
