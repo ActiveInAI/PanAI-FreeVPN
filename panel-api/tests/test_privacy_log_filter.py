@@ -1,4 +1,5 @@
 import importlib.util
+import errno
 import json
 import os
 from pathlib import Path
@@ -7,6 +8,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 
 SCRIPT = Path(__file__).resolve().parents[1] / 'privacy_log_filter.py'
 spec = importlib.util.spec_from_file_location('privacy_log_filter', SCRIPT)
@@ -48,6 +50,53 @@ class PrivacyFilterTests(unittest.TestCase):
         private = b'"GET /private-sub.json HTTP/1.1" 200 1 "-" "ordinary-client"'
         self.assertFalse(policy.private(ordinary, 'nginx_access'))
         self.assertTrue(policy.private(private, 'nginx_access'))
+
+    def test_competing_reader_does_not_terminate_filter_or_leak_private_records(self):
+        consumer = os.open(self.pipe, os.O_RDONLY | os.O_NONBLOCK)
+        writer = os.open(self.pipe, os.O_WRONLY | os.O_NONBLOCK)
+        self.addCleanup(os.close, consumer)
+        self.addCleanup(os.close, writer)
+        original = module.selectors.DefaultSelector
+        case = self
+
+        class CompetingSelector:
+            def __init__(self):
+                self.selector = original()
+                self.calls = 0
+
+            def register(self, *args):
+                return self.selector.register(*args)
+
+            def select(self, timeout):
+                self.calls += 1
+                if self.calls == 3:
+                    raise StopIteration
+                data = (b'consumed by competitor\n' if self.calls == 1 else
+                        b'private email: private-user\npublic email: ordinary\n')
+                os.write(writer, data)
+                ready = self.selector.select(timeout=.5)
+                case.assertTrue(ready)
+                if self.calls == 1:
+                    case.assertEqual(os.read(consumer, 65536), data)
+                return ready
+
+            def close(self):
+                self.selector.close()
+
+        with patch.object(module.selectors, 'DefaultSelector', CompetingSelector):
+            with self.assertRaises(StopIteration):
+                module.run(self.policy)
+        self.assertEqual(self.output.read_bytes(), b'public email: ordinary\n')
+
+    def test_unexpected_io_errors_still_fail_closed(self):
+        writer = os.open(self.pipe, os.O_RDWR | os.O_NONBLOCK)
+        self.addCleanup(os.close, writer)
+        os.write(writer, b'synthetic record\n')
+        with patch.object(module.os, 'read', side_effect=OSError(errno.EIO, 'synthetic failure')):
+            with self.assertRaises(OSError) as raised:
+                module.run(self.policy)
+        self.assertEqual(raised.exception.errno, errno.EIO)
+        self.assertFalse(self.output.exists())
 
     def test_pipe_burst_rotation_and_reader_restart(self):
         def start():

@@ -10,6 +10,7 @@ import socket
 import stat
 import time
 import base64
+import errno
 from urllib.parse import unquote_to_bytes
 
 
@@ -113,7 +114,12 @@ def run(path):
         while True:
             for key, _ in selector.select(timeout=1):
                 state = key.data
-                chunk = os.read(key.fd, 65536)
+                try:
+                    chunk = os.read(key.fd, 65536)
+                except BlockingIOError as error:
+                    if error.errno not in (errno.EAGAIN, errno.EWOULDBLOCK):
+                        raise
+                    continue
                 if not chunk:
                     continue
                 state['buffer'].extend(chunk)
