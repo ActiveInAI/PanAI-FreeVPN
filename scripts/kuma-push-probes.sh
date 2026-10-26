@@ -79,6 +79,24 @@ publish_heartbeat() {
   fi
 }
 
+monitor_read() {
+  local target=$1 operation=$2 command
+  local -a args=(-F "$HOME/.ssh/config" -o BatchMode=yes -o ConnectTimeout=6 -o StrictHostKeyChecking=yes)
+  case "$operation" in
+    wg) command='wg show all latest-handshakes' ;;
+    relay)
+      command="python3 -c 'import os,stat; f=os.open(\"/var/log/nginx/archgpt-iad-relay.log\",os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK); s=os.fstat(f); assert stat.S_ISREG(s.st_mode) and s.st_size<=16777216; d=os.read(f,16777217); assert len(d)==s.st_size; os.close(f); print(d.count(bytes([10])))'" ;;
+    *) return 64 ;;
+  esac
+  case "$target" in
+    93.179.112.188) [ "$operation" = wg ] || return 64 ;;
+    45.11.230.84)
+      args+=(-o "ProxyCommand=ssh -F $HOME/.ssh/config -o BatchMode=yes -o ConnectTimeout=6 -o StrictHostKeyChecking=yes -W %h:%p root@93.179.112.188") ;;
+    *) return 64 ;;
+  esac
+  timeout 12 ssh "${args[@]}" "root@$target" "$command" </dev/null
+}
+
 check_wgssh() {
   local vps=$1 ts now
   if [ "$vps" = 93.179.112.188 ] || [ "$vps" = 45.11.230.84 ]; then
@@ -87,8 +105,7 @@ check_wgssh() {
     errors=$(mktemp "$ST/wg-error.XXXXXX") || { rm -f "$raw"; probe_msg=wg_observer_setup_failed; return 1; }
     for attempt in 1 2; do
       started=$(date +%s%3N)
-      timeout 12 ssh -F "$HOME/.ssh/config" -o BatchMode=yes -o ConnectTimeout=6 -o StrictHostKeyChecking=yes "root@$vps" \
-        'wg show all latest-handshakes' </dev/null >"$raw" 2>"$errors"; ssh_rc=$?
+      monitor_read "$vps" wg >"$raw" 2>"$errors"; ssh_rc=$?
       elapsed=$(( $(date +%s%3N) - started ))
       if [ "$ssh_rc" = 0 ]; then
         ts=$(awk '$1=="wg-s1" {print $3}' "$raw")
@@ -124,16 +141,61 @@ check_wgssh() {
 
 check_relaylog() {
   local vps=$1 path=$2 window=$3 maxnew=$4 tok=$5
-  local sf="$ST/relaylog-$tok" cnt now old_cnt new_lines
-  cnt=$(timeout 12 ssh -o BatchMode=yes -o ConnectTimeout=6 -o StrictHostKeyChecking=yes "root@$vps" \
-        "wc -l < '$path' 2>/dev/null || echo 0" </dev/null 2>/dev/null | tr -dc '0-9')
-  [ -n "${cnt:-}" ] || return 1
+  local sf="$ST/relaylog-$tok" cnt now old_cnt previous_cnt new_lines errors ssh_rc
+  if [ "$vps" != 45.11.230.84 ] || [ "$path" != /var/log/nginx/archgpt-iad-relay.log ] ||
+     ! [[ "$window" =~ ^[0-9]+$ && "$maxnew" =~ ^[0-9]+$ ]]; then
+    probe_msg=relay_observer_invalid_target; return 1
+  fi
+  errors=$(mktemp "$ST/relay-error.XXXXXX") || { probe_msg=relay_observer_setup_failed; return 1; }
+  cnt=$(monitor_read "$vps" relay 2>"$errors"); ssh_rc=$?
+  if [ "$ssh_rc" != 0 ]; then
+    probe_msg=relay_observer_command_failed
+    if grep -Eq 'Permission denied|Host key verification failed|REMOTE HOST IDENTIFICATION HAS CHANGED' "$errors"; then
+      probe_msg=relay_observer_auth_failed
+    elif [ "$ssh_rc" = 124 ] || grep -Eq 'Connection timed out|Connection refused|Connection reset|Network is unreachable' "$errors"; then
+      probe_msg=relay_observer_transport_failed
+    fi
+    rm -f "$errors"; return 1
+  fi
+  rm -f "$errors"
+  if ! [[ "$cnt" =~ ^[0-9]+$ ]]; then probe_msg=relay_observer_invalid_data; return 1; fi
   now=$(date +%s)
+  previous_cnt=$(tail -1 "$sf" 2>/dev/null | awk '{print $2}')
+  if [[ "$previous_cnt" =~ ^[0-9]+$ ]] && [ "$cnt" -lt "$previous_cnt" ]; then
+    printf '%s %s\n' "$now" "$cnt" > "$sf"
+    probe_msg=relay_observer_counter_reset; return 1
+  fi
   { [ -f "$sf" ] && awk -v t="$now" -v w="$window" '$1 >= t-w' "$sf"; printf '%s %s\n' "$now" "$cnt"; } > "$sf.tmp"
   mv "$sf.tmp" "$sf"
   old_cnt=$(head -1 "$sf" | awk '{print $2}')
+  if [ "$cnt" -lt "$old_cnt" ]; then
+    printf '%s %s\n' "$now" "$cnt" > "$sf"
+    probe_msg=relay_observer_counter_reset; return 1
+  fi
   new_lines=$(( cnt - old_cnt ))
-  [ "$new_lines" -le "$maxnew" ]
+  if [ "$new_lines" -gt "$maxnew" ]; then probe_msg=relay_threshold_exceeded; return 1; fi
+  probe_msg=OK; return 0
+}
+
+check_iad_website() {
+  local tmp metrics curl_rc http_code
+  case "$host|$url|${kw:-}" in
+    'arch-gpt.com|https://arch-gpt.com/|') ;;
+    'app.arch-gpt.com|https://app.arch-gpt.com/|筑智 Arch-GPT') ;;
+    'ai.arch-gpt.com|https://ai.arch-gpt.com/api/auth/status|"success":true') ;;
+    *) ok=1; probe_msg=site_probe_invalid_target; return ;;
+  esac
+  tmp=$(mktemp "$ST/iad-health.XXXXXX") || { ok=1; probe_msg=site_probe_setup_failed; return; }
+  metrics=$(curl --silent --noproxy '*' --resolve "$host:443:$ip" --connect-timeout 4 --max-time 10 \
+    -o "$tmp" -w '%{http_code} %{time_connect} %{time_starttransfer} %{time_total}' "$url"); curl_rc=$?
+  http_code=${metrics%% *}
+  printf '%s curl_rc=%s http=%s connect_ttfb_total=%s\n' "$name" "$curl_rc" "${http_code:-000}" "${metrics#* }"
+  ok=1; probe_msg="site_probe_failed_rc${curl_rc}_http${http_code:-000}"
+  if [ "$curl_rc" = 0 ] && [[ "$http_code" =~ ^[23][0-9][0-9]$ ]]; then
+    if [ -z "${kw:-}" ] || grep -Fq -- "$kw" "$tmp"; then ok=0; probe_msg=OK
+    else probe_msg=site_keyword_mismatch; fi
+  fi
+  rm -f "$tmp"
 }
 
 check_api_healthz() {
@@ -183,13 +245,19 @@ probe_target() {
       ping -c2 -W2 "${check#ping:}" >/dev/null 2>&1; ok=$? ;;
     resolve\|*)
       IFS='|' read -r _ host ip url <<<"$check"
-      code=$(curl -sk --noproxy '*' --resolve "$host:443:$ip" -m 10 -o /dev/null -w '%{http_code}' "$url")
-      [[ "$code" =~ ^[23] ]]; ok=$? ;;
+      if [ "$host" = arch-gpt.com ] && [ "$ip" = 45.11.230.84 ]; then
+        report_failure=1; kw=''; check_iad_website
+      else
+        code=$(curl -sk --noproxy '*' --resolve "$host:443:$ip" -m 10 -o /dev/null -w '%{http_code}' "$url")
+        [[ "$code" =~ ^[23] ]]; ok=$?
+      fi ;;
     resolvekw\|*)
       IFS='|' read -r _ host ip url kw <<<"$check"
       if [ "$host" = api.arch-gpt.com ] && [ "$url" = https://api.arch-gpt.com/healthz ]; then
         report_failure=1
         check_api_healthz
+      elif { [ "$host" = app.arch-gpt.com ] || [ "$host" = ai.arch-gpt.com ]; } && [ "$ip" = 45.11.230.84 ]; then
+        report_failure=1; check_iad_website
       else
         body=$(curl -sk --noproxy '*' --resolve "$host:443:$ip" -m 10 "$url")
         [[ "$body" == *"$kw"* ]]; ok=$?
@@ -204,11 +272,13 @@ probe_target() {
       check_wgssh "$vps"; ok=$? ;;
     relaylog\|*)
       IFS='|' read -r _ vps path window maxnew <<<"$check"
+      report_failure=1
       check_relaylog "$vps" "$path" "$window" "$maxnew" "$tok"; ok=$? ;;
     *)
       code=$(curl -sk --noproxy '*' -m 10 -o /dev/null -w '%{http_code}' "$check"); [[ "$code" =~ ^[23] ]]; ok=$? ;;
   esac
   ms=$(( $(date +%s%3N) - t0 ))
+  if [ "$report_failure" = 1 ] && [ "$ok" -ne 0 ]; then printf '%s observer_reason=%s\n' "$name" "$probe_msg"; fi
   if [ "$ok" -eq 0 ] || [[ "$check" == vpn\|* ]] || [ "$report_failure" = 1 ]; then
     status=up; msg=OK
     if [ "$ok" -ne 0 ]; then status=down; msg=egress_probe_failed; fi

@@ -5,15 +5,38 @@ import grp
 import importlib.util
 import json
 import os
+import re
 from pathlib import Path
 import stat
 import subprocess
 import tempfile
 import uuid
+from panai_transport import managed_inbounds, H3_TAG, h3_rules_match, h3_policy_commands
 
 NODES={'USA-LAX-A1':'93.179.112.188','USA-IAD-A1':'45.11.230.84',
        'NLD-AMS-A1':'185.239.69.219','NZL-AKL-A1':'194.5.147.41'}
 WEB_HOSTS={'USA-LAX-A1','USA-IAD-A1'}
+
+
+def nginx_group_name(text):
+    users = re.findall(r'^\s*user\s+([A-Za-z_][A-Za-z0-9_-]*)(?:\s+([A-Za-z_][A-Za-z0-9_-]*))?\s*;', text, re.MULTILINE)
+    if len(users) != 1:
+        raise RuntimeError('explicit unique nginx worker identity required')
+    user, group = users[0]
+    return group or user
+
+
+def subscription_gid():
+    if os.getuid() != 0:
+        return os.getgid()
+    config = Path('/etc/nginx/nginx.conf')
+    info = config.lstat()
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
+        raise RuntimeError('unsafe nginx worker identity configuration')
+    gid = grp.getgrnam(nginx_group_name(config.read_text())).gr_gid
+    if gid == 0:
+        raise RuntimeError('privileged nginx subscription group refused')
+    return gid
 
 
 def atomic_bytes(path,data,mode,uid,gid):
@@ -47,9 +70,9 @@ class Executor:
         if result.returncode:raise RuntimeError('node command not confirmed')
         return result.stdout
 
-    def runtime_users(self):
+    def runtime_users(self,tag='vless-in'):
         value=json.loads(self.run([self.xray,'api','inbounduser','--server=127.0.0.1:10085',
-                                  '-tag=vless-in']))  # Never put a credential-shaped legacy email in argv.
+                                  '-tag='+tag]))  # Never put a credential-shaped legacy email in argv.
         if not isinstance(value,dict) or not isinstance(value.get('users'),list):
             raise RuntimeError('runtime user observation not verified')
         users={}
@@ -67,7 +90,7 @@ class Executor:
             users[email]=user['account']['id'].lower()
         return users
 
-    def runtime_user(self,email):return self.runtime_users().get(email)
+    def runtime_user(self,email,tag='vless-in'):return self.runtime_users(tag).get(email)
 
     def config_value(self):
         info=self.config.lstat()
@@ -79,7 +102,16 @@ class Executor:
         return value,inbound,info
 
     def verify_runtime_configuration(self):
-        _,inbound,_=self.config_value();clients=inbound['settings'].get('clients',[])
+        config,_,_=self.config_value()
+        inventories=[]
+        for inbound in managed_inbounds(config):
+            inventories.append(self._verify_inbound(inbound))
+        if any(inventory!=inventories[0] for inventory in inventories[1:]):
+            raise RuntimeError('managed transports have different account inventories')
+        return True
+
+    def _verify_inbound(self,inbound):
+        clients=inbound['settings'].get('clients',[])
         expected={};identities=set()
         for client in clients:
             if not isinstance(client,dict) or not isinstance(client.get('id'),str):
@@ -90,24 +122,36 @@ class Executor:
             if not isinstance(alias,str) or alias in expected or identity in identities:
                 raise RuntimeError('ambiguous persisted runtime account')
             identities.add(identity);expected[alias]=identity
-        if self.runtime_users()!=expected:raise RuntimeError('persistent and running account inventory differ')
-        return True
+        if self.runtime_users(inbound['tag'])!=expected:raise RuntimeError('persistent and running account inventory differ')
+        return expected
 
     def inspect_user(self,payload):
-        cfg,ib,info=self.config_value();uid=payload['uuid'];alias=payload['alias']
+        cfg,_,_=self.config_value()
+        return all(self._inspect_inbound_user(payload,ib) for ib in managed_inbounds(cfg))
+
+    def _inspect_inbound_user(self,payload,ib):
+        uid=payload['uuid'];alias=payload['alias']
         clients=[c for c in ib['settings'].get('clients',[]) if c.get('id')==uid]
-        active={email:identity for email,identity in self.runtime_users().items() if identity==uid}
+        active={email:identity for email,identity in self.runtime_users(ib['tag']).items() if identity==uid}
         if payload['present']:
             return len(clients)==1 and clients[0].get('email',uid)==alias and active=={alias:uid}
         return not clients and not active
 
     def user(self,payload):
-        uid=payload['uuid'];alias=payload['alias'];cfg,ib,info=self.config_value()
+        cfg,_,info=self.config_value()
         if self.inspect_user(payload):return True
+        for inbound in managed_inbounds(cfg):
+            if not self._inspect_inbound_user(payload,inbound):self._mutate_inbound_user(payload,inbound)
+        atomic_bytes(self.config,json.dumps(cfg,ensure_ascii=False,indent=2).encode(),
+                     stat.S_IMODE(info.st_mode),info.st_uid,info.st_gid)
+        return self.inspect_user(payload)
+
+    def _mutate_inbound_user(self,payload,ib):
+        uid=payload['uuid'];alias=payload['alias'];tag=ib['tag']
         clients=ib['settings'].get('clients',[]);previous=[c for c in clients if c.get('id')==uid]
         if len(previous)>1:raise RuntimeError('duplicate persisted account')
         if any(c.get('email')==alias and c.get('id')!=uid for c in clients):raise RuntimeError('account alias collision')
-        runtime=self.runtime_users()
+        runtime=self.runtime_users(tag)
         runtime_aliases={email for email,identity in runtime.items() if identity==uid}
         aliases={alias,uid}|{c.get('email',uid) for c in previous}|runtime_aliases
         rebind=payload['present'] and bool(runtime_aliases-{alias})
@@ -120,28 +164,27 @@ class Executor:
             else:raise RuntimeError('legacy credential email requires a guarded alias migration')
         for email in sorted(aliases):
             if email in remove:
-                self.run([self.xray,'api','rmu','--server=127.0.0.1:10085','-tag=vless-in',email])
+                self.run([self.xray,'api','rmu','--server=127.0.0.1:10085','-tag='+tag,email])
         ib['settings']['clients']=[c for c in clients if c.get('id')!=uid]
         if payload['present']:
             wanted=dict(previous[0]) if previous else {'id':uid}
             wanted['email']=alias;ib['settings']['clients'].append(wanted)
-            if self.runtime_user(alias)!=uid:
+            if self.runtime_user(alias,tag)!=uid:
                 one=copy.deepcopy(ib);one['settings']['clients']=[wanted]
                 fd,name=tempfile.mkstemp(prefix='.ha-adu-',dir=self.config.parent)
                 try:
                     with os.fdopen(fd,'wb') as out:out.write(json.dumps({'inbounds':[one]}).encode())
                     self.run([self.xray,'api','adu','--server=127.0.0.1:10085',name])
                 finally:os.unlink(name)
-        atomic_bytes(self.config,json.dumps(cfg,ensure_ascii=False,indent=2).encode(),
-                     stat.S_IMODE(info.st_mode),info.st_uid,info.st_gid)
-        return self.inspect_user(payload)
 
     def kick(self,payload):
         if not self.inspect_user(payload):raise RuntimeError('disconnect target is not a verified active account')
         try:uuid.UUID(payload['alias'])
         except ValueError:pass
         else:raise RuntimeError('credential-shaped runtime alias not permitted in process arguments')
-        self.run([self.xray,'api','rmu','--server=127.0.0.1:10085','-tag=vless-in',payload['alias']])
+        config,_,_=self.config_value()
+        for inbound in managed_inbounds(config):
+            self.run([self.xray,'api','rmu','--server=127.0.0.1:10085','-tag='+inbound['tag'],payload['alias']])
         return self.user(payload)
 
     def inspect_subscription(self,payload):
@@ -151,6 +194,9 @@ class Executor:
             expected=payload['present'] and bool(payload[key])
             if expected:
                 if not path.is_file() or path.read_bytes()!=payload[key].encode():return False
+                info=path.stat()
+                if (info.st_uid!=os.getuid() or info.st_gid!=subscription_gid()
+                        or stat.S_IMODE(info.st_mode)!=0o640):return False
             elif os.path.lexists(path):return False
         return True
 
@@ -160,7 +206,7 @@ class Executor:
             path=self.sub_dir/(payload['subid']+suffix)
             if path.is_symlink():raise RuntimeError('unsafe subscription projection')
             if payload['present'] and payload[key]:
-                gid=grp.getgrnam('www-data').gr_gid if os.getuid()==0 else os.getgid()
+                gid=subscription_gid()
                 atomic_bytes(path,payload[key].encode(),0o640,os.getuid(),gid)
             elif os.path.lexists(path):path.unlink()
         directory=os.open(self.sub_dir,os.O_DIRECTORY)
@@ -206,15 +252,28 @@ class Executor:
                         'size':65535,'name':prefix+'_'+direction+str(version)}}
                     expected[chain].append([match('tcp',port,int(panai_admin.PORT)),match(protocol,field,'@'+set_name+str(version)),meter,{'drop':None}])
         def normalize(value):return json.dumps(value,sort_keys=True,separators=(',',':'))
-        return all(sorted(map(normalize,rules.get(chain,[])))==sorted(map(normalize,expressions))
-                   for chain,expressions in expected.items())
+        valid=all(sorted(map(normalize,rules.get(chain,[])))==sorted(map(normalize,expressions))
+                  for chain,expressions in expected.items())
+        config,_,_=self.config_value()
+        if any(ib['tag']==H3_TAG for ib in managed_inbounds(config)):
+            valid=valid and h3_rules_match(value,panai_admin.RATE_SOFT,panai_admin.RATE_HARD)
+        return valid
 
     def firewall(self,payload):
         import panai_admin
+        config,_,_=self.config_value()
+        h3=any(ib['tag']==H3_TAG for ib in managed_inbounds(config))
         script=panai_admin.firewall_script({'web_host':self.web_host},
             payload['block4'],payload['block6'],payload['throttle4'],payload['throttle6'],
             payload['node4'],payload['node6'],payload['slow4'],payload['slow6'])
-        self.run(['bash','-c',script]);return self.inspect_firewall(payload)
+        self.run(['bash','-c',script])
+        if h3:
+            value=json.loads(self.run(['nft','-j','list','table',*panai_admin.NFT.split()]))
+            if not h3_rules_match(value,panai_admin.RATE_SOFT,panai_admin.RATE_HARD):
+                batch=h3_policy_commands(value,panai_admin.RATE_SOFT,panai_admin.RATE_HARD).encode()
+                self.run(['nft','-c','-f','-'],input=batch)
+                self.run(['nft','-f','-'],input=batch)
+        return self.inspect_firewall(payload)
 
     def __call__(self,kind,payload):
         return {'user':self.user,'kick':self.kick,'subscription':self.subscription,'firewall':self.firewall}[kind](payload)

@@ -23,6 +23,7 @@ outbound 根本没有 encryption 字段,mihomo 虽支持但不在本项目路线
 """
 import ipaddress
 import json
+from panai_transport import client_stream
 
 PROBE_URL = "https://www.gstatic.com/generate_204"
 PROBE_INTERVAL = "5m"
@@ -48,7 +49,7 @@ LOCAL_DNS = {"address": "localhost", "domains": list(DIRECT_DOMAINS)}
 
 def outbound_for(uid: str, node: dict) -> dict:
     """单个 VLESS + REALITY + 后量子加密出口。tag 即规范节点码。"""
-    return {
+    outbound = {
         "tag": node["code"],
         "protocol": "vless",
         "settings": {
@@ -72,6 +73,10 @@ def outbound_for(uid: str, node: dict) -> dict:
             },
         },
     }
+    stream = client_stream(node)
+    if stream is not None:
+        outbound['streamSettings'] = stream
+    return outbound
 
 
 def _node_ips(nodes: list) -> list[str]:

@@ -20,6 +20,7 @@ import panai_ha_effects as effects
 import panai_admin as admin
 import panai_identity
 import panai_subscriptions
+from panai_transport import managed_inbounds
 from node_policy import nodes_for_user,node_code
 
 
@@ -80,7 +81,8 @@ class Boot:
         pending=[item for item in records.get('ha-effects.json',{}).get('intents',{}).values()
                  if item['target']==node and item['kind']=='firewall']
         if pending:firewall=copy.deepcopy(max(pending,key=lambda item:item['sequence'])['payload'])
-        current['inbounds']=[dict(item,settings=dict(item['settings'],clients=clients)) if item.get('tag')=='vless-in' else item for item in current['inbounds']]
+        managed_tags={item['tag'] for item in managed_inbounds(current)}
+        current['inbounds']=[dict(item,settings=dict(item['settings'],clients=copy.deepcopy(clients))) if item.get('tag') in managed_tags else item for item in current['inbounds']]
         projection={'schema':1,'node':node,'checkpoint':metadata,'clients':clients,'subscriptions':subscriptions,
                     'firewall':firewall,'covered_sequence':records.get('ha-effects.json',{}).get('next_sequence',1)-1}
         return current,info,sorted(managed),projection
@@ -137,10 +139,13 @@ class Boot:
                     or receipt.get('covered_sequence')!=projection['covered_sequence']):
                 raise RuntimeError('boot restoration coverage not bound to committed checkpoint')
             expected={client.get('email',client['id']):client['id'] for client in projection['clients']}
-            _,inbound,_=self.executor.config_value()
+            config,inbound,_=self.executor.config_value()
             canonical=lambda clients:sorted(json.dumps(client,sort_keys=True,allow_nan=False) for client in clients)
             if canonical(inbound['settings'].get('clients',[]))!=canonical(projection['clients']):
                 raise RuntimeError('boot persistent account configuration not verified')
+            for item in managed_inbounds(config):
+                if canonical(item['settings'].get('clients',[]))!=canonical(projection['clients']):
+                    raise RuntimeError('boot transport account configuration not verified')
             if len(expected)!=len(projection['clients']) or self.executor.runtime_users()!=expected:
                 raise RuntimeError('boot runtime account inventory not verified')
             for payload in projection['subscriptions'].values():

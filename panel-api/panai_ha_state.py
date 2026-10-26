@@ -399,21 +399,27 @@ class Transaction:
         if target not in ('USA-LAX-A1','USA-IAD-A1','NLD-AMS-A1','NZL-AKL-A1'):
             raise StateBlocked('node intent target not permitted')
         load_node_protocol().validate_effect(kind,payload)
-        effects=self.read('ha-effects.json',{'next_sequence':1,'intents':{}})
+        # Own the queue once per transaction. Reading or encoding the complete
+        # accumulated queue for every append makes a full publication quadratic.
+        effects=self.values.get('ha-effects.json')
+        if effects is None:effects=self.read('ha-effects.json',{'next_sequence':1,'intents':{}})
+        sequence=effects['next_sequence']
+        if type(sequence) is not int or sequence<1:raise StateBlocked('invalid node intent sequence')
+        operation=uuid.uuid4().hex
+        intent={'operation_id':operation,'sequence':sequence,
+            'source':self.backend.holder,'source_epoch':self.backend.epoch,
+            'kind':kind,'target':target,'payload':copy.deepcopy(payload)}
+        obsolete=[]
         if isolated_node(self.read('ha-node-status.json',{}),target,self.backend.holder,self.backend.epoch):
             resource=payload.get('uuid') if kind in ('user','kick') else payload.get('subid') if kind=='subscription' else 'firewall'
             for operation,old in list(effects['intents'].items()):
                 old_resource=old['payload'].get('uuid') if kind in ('user','kick') else old['payload'].get('subid') if kind=='subscription' else 'firewall'
                 if old['target']==target and old['kind']==kind and old_resource==resource:
-                    del effects['intents'][operation]  # Declarative desired state supersedes a fenced offline intent.
-        sequence=effects['next_sequence']
-        if type(sequence) is not int or sequence<1:raise StateBlocked('invalid node intent sequence')
-        operation=uuid.uuid4().hex
-        effects['intents'][operation]={'operation_id':operation,'sequence':sequence,
-            'source':self.backend.holder,'source_epoch':self.backend.epoch,
-            'kind':kind,'target':target,'payload':copy.deepcopy(payload)}
-        effects['next_sequence']=sequence+1;self.save('ha-effects.json',effects)
-        return operation
+                    obsolete.append(operation)
+        for old_operation in obsolete:del effects['intents'][old_operation]
+        effects['intents'][intent['operation_id']]=intent
+        effects['next_sequence']=sequence+1;self.values['ha-effects.json']=effects
+        return intent['operation_id']
 
     def commit(self):
         b=self.backend;changes={}

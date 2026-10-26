@@ -232,13 +232,8 @@ def all_nodes():
 
 
 def vless_link_for(uid, name, n, marker=""):
-    from urllib.parse import quote
-    base = n.get("code") or n.get("label") or "node"
-    tag = f"{base}·{marker}" if marker else base   # marker=默认/备用
-    q = (f"encryption={quote(n['encryption'], safe='')}"
-         f"&security=reality&sni={n['sni']}&fp={n.get('fp', 'chrome')}"
-         f"&pbk={n['pbk']}&sid={n['sid']}&type=tcp")
-    return f"vless://{uid}@{n['address']}:{n['port']}?{q}#{quote(tag)}-{quote(name)}"
+    from panai_subscriptions import vless_link_for as canonical_link
+    return canonical_link(uid,name,n,marker)
 
 
 def ordered_nodes_for_role(role, meta=None):

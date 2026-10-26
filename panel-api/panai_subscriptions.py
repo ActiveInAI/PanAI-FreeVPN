@@ -4,6 +4,7 @@ import base64
 from urllib.parse import quote
 from node_policy import nodes_for_subscription
 from panai_xray_sub import xray_config_for
+from panai_transport import descriptor, H3_HOST, H3_PATH
 
 
 def vless_link_for(uid,name,node,marker=''):
@@ -11,6 +12,9 @@ def vless_link_for(uid,name,node,marker=''):
     tag=f'{base}·{marker}' if marker else base
     query=(f"encryption={quote(node['encryption'],safe='')}&security=reality&sni={node['sni']}"
            f"&fp={node.get('fp','chrome')}&pbk={node['pbk']}&sid={node['sid']}&type=tcp")
+    if descriptor(node) is not None:
+        query=(f"encryption={quote(node['encryption'],safe='')}&security=tls&sni={H3_HOST}"
+               f"&alpn=h3&type=xhttp&host={H3_HOST}&path={quote(H3_PATH,safe='')}&mode=packet-up")
     return f"vless://{uid}@{node['address']}:{node['port']}?{query}#{quote(tag)}-{quote(name)}"
 
 

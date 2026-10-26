@@ -4,6 +4,7 @@
 
 import gi, os, signal, subprocess, threading, time, urllib.request, socket, json, warnings, html, re, tempfile, sys
 import http.server
+import concurrent.futures
 from datetime import datetime
 from pathlib import Path
 warnings.filterwarnings("ignore", category=DeprecationWarning)
@@ -39,7 +40,6 @@ REGISTRY_PATH = APP_DIR / "nodes.json"
 # 手动钉住的持久化记录。故障转移守护(root,每分钟)读同一个文件 ——
 # 改这里要同步改 /usr/local/lib/panai-freevpn/quota-failover.py 的 PIN_PATH。
 PIN_PATH = APP_DIR / "pinned-node.json"
-IDENTITY_CACHE = APP_DIR / "identity-cache.json"
 REGISTER_SCRIPT = str(APP_DIR / "register-node.py")
 DEFAULT_TEMPLATE_PATHS = [
     DOWNLOAD_DIR / "PanAI-FreeVPN-运维管理文档.html",
@@ -99,6 +99,7 @@ def normalized_node(code, node):
 # 各自抄一份的后果已经见过:同一台机器上三份写死的清单,过期到三个不同年代。
 import panai_nodes
 from panai_nodes import CLIENT_CONFIG, label_for_code, nodes_from_client_config
+from tray_observation import probe_node_exit, runtime_identity_fp, identity_name as verified_identity_name
 
 # 面板宿主机。它恰好也是 USA-LAX-A1,但这是**两个概念**:节点清单是推导出来的,
 # 面板地址是固定的运维入口。混在一起写死,就分不清哪个 IP 该随节点增减而变。
@@ -159,9 +160,11 @@ class ArchITokenVPNTray:
         self.node_source = "unknown"
         self.identity_name = None
         self.identity_list = {}
-        self.last_uuid = None
+        self.last_identity_fp = None
+        self.identity_verified = False
+        self.status_lock = threading.Lock()
         self.identity_alert = False
-        self.node_reachable = {}        # code -> bool(节点 443 是否可达),由 update_status 本地探测填充
+        self.node_reachable = {}        # code -> bool/None，节点专用代理的真实出口核验
         self.webrtc_server = None
         self.dot_pixbufs = {}
         self.install_theme()
@@ -407,6 +410,14 @@ class ArchITokenVPNTray:
         return None
     
     def update_status(self):
+        if not self.status_lock.acquire(blocking=False):
+            return False
+        try:
+            return self._update_status_unlocked()
+        finally:
+            self.status_lock.release()
+
+    def _update_status_unlocked(self):
         self.service_active = self.check_service()
         self.mode_status = self.get_mode_status()
         self.tun_active = bool(self.mode_status.get("tun_active"))
@@ -424,25 +435,17 @@ class ArchITokenVPNTray:
         self.active_node, self.node_source = self.get_active_node_code()
 
         # 身份解析放在这里(后台线程),菜单渲染时只读结果,不会卡住界面
-        uid_now = self.local_uuid()
-        if uid_now and self.last_uuid and uid_now != self.last_uuid:
-            # 托盘自己从不改身份,所以变化一定来自外部。只告警不阻止:
-            # 锁定会让正常切换也失败,把一次能一眼看见的意外变成一个故障。
-            old_name = self.identity_name or self.last_uuid[:8]
-            self.identity_name = None
+        fp_now = runtime_identity_fp(NODES)
+        identity_changed = bool(fp_now and self.last_identity_fp and fp_now != self.last_identity_fp)
+        if identity_changed:
             self.identity_alert = True
-            new_name = self.resolve_identity() or uid_now[:8]
-            self.notify(f"⚠ 本机出网账号被外部改动：{old_name} → {new_name}")
-        self.last_uuid = uid_now
-        if not self.identity_name:
-            self.identity_name = self.resolve_identity()
+            self.notify("本机出网身份已变化，请核对当前身份")
+        if fp_now:
+            self.last_identity_fp = fp_now
+        self.identity_verified = fp_now is not None
+        self.identity_name = (verified_identity_name(fp_now) or f"身份指纹 {fp_now[:12]}") if fp_now else "身份暂无法核验"
         if not self.identity_list:
             self.identity_list = self.list_identities() or {}
-        # 读不到 uuid(config.json 是 root-only)时退到 identity.json;
-        # 两者都拿不到就如实显示"读不到",不拿旧缓存冒充当前值。
-        if not uid_now:
-            fname, _fp = self.local_identity_file()
-            self.identity_name = fname or "读不到(权限)"
 
         # 更新图标状态
         # 托盘上直接写出节点码,不必展开菜单就能看见走的是哪个节点;
@@ -462,13 +465,11 @@ class ArchITokenVPNTray:
         self.indicator.set_title(
             f"Arch-GPT-VPN · {self.active_node or '节点未知'} · {self.current_ip}")
         
-        # 本地探测各节点 443 可达性(TCP connect,短超时;供菜单显示在线/不可达)
-        reach = {}
-        for code, node in NODES.items():
-            ip = node.get("ip")
-            if ip:
-                reach[code] = self.check_remote_port(ip, 443, timeout=2)
-        self.node_reachable = reach
+        # TCP端口不可达不等于UDP/H3代理故障；沿现有专用SOCKS核验真实出口。
+        items = tuple(NODES.items())
+        with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+            results = pool.map(lambda item: probe_node_exit(item[1]), items)
+            self.node_reachable = {code: value for (code, _), value in zip(items, results)}
 
         GLib.idle_add(self.rebuild_menu)
         return False
@@ -748,7 +749,7 @@ class ArchITokenVPNTray:
         # 得去翻配置文件。名册在面板那边,本机只有 uuid,所以显示前 8 位;
         # 拿这 8 位到面板「用户管理」一搜即可对上。
         self.append_status_item(
-            "bad" if self.identity_alert else ("ok" if self.identity else "warn"),
+            "bad" if self.identity_alert else ("ok" if self.identity_verified else "warn"),
             f"本机身份：{self.identity or '读取失败'}"
             + ("  ⚠ 本轮运行期间被外部改动过" if self.identity_alert else ""))
 
@@ -820,13 +821,13 @@ class ArchITokenVPNTray:
             # 钉了别的节点时菜单里仍有一个自称"主节点"的条目在误导人。
             role = "当前" if code == self.active_node else ""
             reach = self.node_reachable.get(code)  # True/False/None(未探测)
-            dot = "● 在线" if reach else ("○ 不可达" if reach is False else "")
+            dot = "● 出口已验证" if reach else ("○ 出口探测失败" if reach is False else "○ 待核验")
             if not node.get("enabled", True):
                 level = "bad"
                 health = "暂停"
             elif reach is False:
                 level = "bad"
-                health = "不可达"
+                health = "出口探测失败"
             elif selected and self.current_ip == node["ip"]:
                 level = "ok"
                 health = "当前出口" + ("（已钉住）" if self.node_source == "pinned"
@@ -1367,88 +1368,13 @@ class ArchITokenVPNTray:
             self.notify("Xray 服务已重启")
         threading.Thread(target=self.update_status, daemon=True).start()
     
-    def local_identity_file(self):
-        """从 /etc/xray-client/identity.json 读当前身份(账号名 + uuid 指纹)。
 
-        为什么需要这个文件:托盘以普通用户身份运行,而 config.json 是 600 root:root ——
-        local_uuid() 打开它会 PermissionError,被 except 吞掉后返回 None,
-        于是托盘一直显示**上次缓存的名字**,连"身份被外部改动"告警都永远不会触发。
-        一个读不到真相却照常显示旧值的界面,比显示"读不到"危险得多。
 
-        文件由 scripts/switch-local-identity.py 写,644 可读,
-        只含账号名与 uuid 的 sha256 前 12 位 —— 不含任何凭据。
-        """
-        try:
-            d = json.loads(Path("/etc/xray-client/identity.json")
-                           .read_text(encoding="utf-8"))
-            return d.get("name") or None, d.get("uuid_fp") or None
-        except Exception:
-            return None, None
-
-    def local_uuid(self):
-        """本机当前用哪个 uuid 出网。读不到返回 None(权限或文件缺失)。"""
-        try:
-            with open("/etc/xray-client/config.json", "r", encoding="utf-8") as f:
-                cfg = json.load(f)
-            for o in cfg.get("outbounds", []):
-                if o.get("protocol") == "vless":
-                    for v in (o.get("settings") or {}).get("vnext") or []:
-                        for u in v.get("users") or []:
-                            if u.get("id"):
-                                return u["id"]
-        except Exception:
-            pass
-        return None
-
-    def resolve_identity(self):
-        """uuid -> 账号名。只在后台线程里调用。
-
-        缓存以 uuid 为键:身份一变缓存自然失效,不必手动清理;
-        命中缓存就完全不走网络,菜单每次弹出都不会因此变慢。
-        """
-        uid = self.local_uuid()
-        if not uid:
-            return None
-        cache = {}
-        try:
-            cache = json.loads(IDENTITY_CACHE.read_text(encoding="utf-8"))
-        except Exception:
-            pass
-        if uid in cache:
-            return cache[uid]
-        name = None
-        try:
-            r = subprocess.run(
-                ["ssh", "-i", str(Path.home() / ".ssh/id_ed25519"),
-                 "-o", "IdentitiesOnly=yes", "-o", "BatchMode=yes",
-                 "-o", "ConnectTimeout=6",
-                 "-o", f"UserKnownHostsFile={Path.home()}/.ssh/known_hosts",
-                 f"root@{PANEL_HOST}",
-                 "python3 -c \"import json,sys;r=json.load("
-                 "open('/etc/panai-panel/roster.json'));"
-                 "print((r.get(sys.argv[1]) or {}).get('name') or '')\" " + uid],
-                capture_output=True, text=True, timeout=20)
-            name = (r.stdout or "").strip() or None
-        except Exception:
-            name = None
-        if name:
-            cache[uid] = name
-            try:
-                IDENTITY_CACHE.parent.mkdir(parents=True, exist_ok=True)
-                IDENTITY_CACHE.write_text(json.dumps(cache, ensure_ascii=False),
-                                          encoding="utf-8")
-            except Exception:
-                pass
-        return name
 
     @property
     def identity(self):
-        """菜单里显示的身份。解析不到就回落到 uuid 前 8 位 ——
-        那仍然能拿去面板搜到,比显示"未知"有用。"""
-        if self.identity_name:
-            return self.identity_name
-        uid = self.local_uuid()
-        return uid[:8] if uid else None
+        """Only a verified label or a non-secret runtime fingerprint is displayed."""
+        return self.identity_name or (f"身份指纹 {self.last_identity_fp[:12]}" if self.last_identity_fp else None)
 
     def copy_both(self, widget):
         text = (f"SOCKS5  127.0.0.1:{AUTO_SOCKS_PORT}\n"
@@ -1500,12 +1426,6 @@ class ArchITokenVPNTray:
     def open_log(self, widget):
         subprocess.Popen(["gnome-terminal", "--", "bash", "-c", "sudo journalctl -u xray-client -u panai-freevpn-xray-tun.service -f"])
 
-    def check_remote_port(self, host, port, timeout=3):
-        try:
-            with socket.create_connection((host, port), timeout=timeout):
-                return True
-        except OSError:
-            return False
     
 
     def open_webrtc_check(self, widget):

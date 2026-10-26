@@ -13,7 +13,7 @@ import sys
 import time
 from collections import Counter
 from pathlib import Path
-from urllib.parse import urlparse
+from panai_subscription_validation import validate_links, validate_config, validate_inventory
 
 
 import panai_ha_state as _state
@@ -57,8 +57,9 @@ def _cycle():
     json_files = [p for p in all_generated if p.name.endswith(".json")]
     if len(files) != len(roster):
         raise SystemExit("generated subscription count mismatch")
-    if json_files and len(json_files) != len(roster):
-        raise SystemExit("generated xray-config count mismatch")
+    expected_json = {meta["subid"] + ".json" for meta in roster.values()
+                     if any(node.get("encryption") for node in api.nodes_for_subscription(api.CFG, meta))}
+    validate_inventory(files, json_files, expected_json)
 
     distribution = Counter()
     by_subid = {meta["subid"]: (uid, meta) for uid, meta in roster.items() if meta.get("subid")}
@@ -72,15 +73,7 @@ def _cycle():
         except Exception as exc:
             raise SystemExit("invalid generated subscription: " + type(exc).__name__)
         expected = api.nodes_for_subscription(api.CFG, meta)
-        expected_addresses = {node["address"] for node in expected}
-        addresses = set()
-        for link in links:
-            parsed = urlparse(link)
-            if parsed.scheme != "vless" or parsed.username != uid:
-                raise SystemExit("generated identity mismatch")
-            addresses.add(parsed.hostname)
-        if len(links) != len(expected) or addresses != expected_addresses:
-            raise SystemExit("generated node placement mismatch")
+        validate_links(links, uid, expected)
         distribution[len(links)] += 1
 
     if not _state.enabled():
@@ -98,22 +91,8 @@ def _cycle():
             conf = json.loads(item.read_text(encoding="utf-8"))
         except Exception as exc:
             raise SystemExit("invalid generated xray-config: " + type(exc).__name__)
-        vless_out = [o for o in conf.get("outbounds", []) if o.get("protocol") == "vless"]
-        ids = {u.get("id") for o in vless_out for u in o["settings"]["vnext"][0]["users"]}
-        if ids != {uid}:
-            raise SystemExit("xray-config identity mismatch")
         expected = api.nodes_for_subscription(api.CFG, meta)
-        if {o["settings"]["vnext"][0]["address"] for o in vless_out} != {n["address"] for n in expected}:
-            raise SystemExit("xray-config node placement mismatch")
-        sel = (conf.get("routing", {}).get("balancers") or [{}])[0].get("selector") or []
-        if len(sel) != len(expected):
-            raise SystemExit("xray-config balancer selector mismatch")
-        # 密钥隔离自检:各出口的 reality 参数必须彼此不同,严禁被统一
-        keys = [(o["streamSettings"]["realitySettings"]["publicKey"],
-                 o["streamSettings"]["realitySettings"]["shortId"])
-                for o in vless_out]
-        if len(set(keys)) != len(keys):
-            raise SystemExit("xray-config reality keys are not isolated per node")
+        validate_config(conf, uid, expected)
 
     if _state.enabled():
         for uid,meta in roster.items():
@@ -122,7 +101,7 @@ def _cycle():
                     'links':(stage/meta['subid']).read_text(),
                     'config':(stage/(meta['subid']+'.json')).read_text() if (stage/(meta['subid']+'.json')).exists() else '',
                     'present':True})
-        manifest=hashlib.sha256("\n".join(sorted(item.name+":"+hashlib.sha256(item.read_bytes()).hexdigest() for item in files)).encode()).hexdigest()[:16]
+        manifest=hashlib.sha256("\n".join(sorted(item.name+":"+hashlib.sha256(item.read_bytes()).hexdigest() for item in files + json_files)).encode()).hexdigest()[:16]
         shutil.rmtree(stage)
         return {'files':len(files),'distribution':dict(sorted(distribution.items())),'manifest':manifest,'fenced_publish':True}
 
@@ -158,7 +137,7 @@ def _cycle():
 
     manifest = hashlib.sha256("\n".join(sorted(
         item.name + ":" + hashlib.sha256(item.read_bytes()).hexdigest()
-        for item in files)).encode()).hexdigest()[:16]
+        for item in files + json_files)).encode()).hexdigest()[:16]
     print("subscriptions_published files=%d distribution=%s manifest=%s stage=%s backup=%s" %
           (len(files), dict(sorted(distribution.items())), manifest, stage.name, backup.name))
     print("peers_pushed=%s peers_failed=%s" % (pushed or "-", failed or "-"))

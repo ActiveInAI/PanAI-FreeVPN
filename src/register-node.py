@@ -46,11 +46,16 @@ def parse_vless(link):
     if not user_id:
         raise ValueError("VLESS 链接缺少 UUID")
     host = parsed.hostname or ""
-    port = parsed.port or 443
-    query = {key: values[-1] for key, values in parse_qs(parsed.query, keep_blank_values=True).items()}
+    port = parsed.port if parsed.port is not None else 443
+    if not 1 <= port <= 65535:
+        raise ValueError("VLESS 端口无效")
+    values = parse_qs(parsed.query, keep_blank_values=True)
+    if any(len(items) != 1 for items in values.values()):
+        raise ValueError("VLESS 链接包含重复参数")
+    query = {key: items[0] for key, items in values.items()}
     if not host:
         raise ValueError("VLESS 链接缺少服务端地址")
-    return {
+    result = {
         "id": user_id,
         "address": host,
         "port": int(port),
@@ -65,6 +70,17 @@ def parse_vless(link):
         "spiderX": query.get("spx", "/") or "/",
     }
 
+    if (result["network"], result["security"]) == ("xhttp", "tls"):
+        allowed = {"encryption", "security", "sni", "alpn", "type", "host", "path", "mode"}
+        if set(query) - allowed:
+            raise ValueError("H3 链接包含不支持的参数")
+        if (query.get("alpn") != "h3" or query.get("mode") != "packet-up"
+                or not query.get("sni") or query.get("host") != query["sni"]
+                or not query.get("path", "").startswith("/")):
+            raise ValueError("H3 传输参数无效")
+        result.update(alpn=["h3"], host=query["host"], path=query["path"], mode="packet-up")
+    return result
+
 
 def make_outbound(tag, parsed):
     reality = {
@@ -75,7 +91,7 @@ def make_outbound(tag, parsed):
         "shortId": parsed["shortId"],
         "spiderX": parsed["spiderX"],
     }
-    return {
+    outbound = {
         "tag": tag,
         "protocol": "vless",
         "settings": {
@@ -99,6 +115,14 @@ def make_outbound(tag, parsed):
             "realitySettings": reality,
         },
     }
+
+    if (parsed["network"], parsed["security"]) == ("xhttp", "tls"):
+        outbound["streamSettings"] = {
+            "network": "xhttp", "security": "tls",
+            "tlsSettings": {"serverName": parsed["serverName"], "alpn": parsed["alpn"]},
+            "xhttpSettings": {"host": parsed["host"], "path": parsed["path"], "mode": parsed["mode"]},
+        }
+    return outbound
 
 
 def make_inbound(tag, port, protocol):

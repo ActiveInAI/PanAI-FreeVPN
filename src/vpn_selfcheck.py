@@ -263,8 +263,10 @@ def collect(cfg_path=CLIENT_CONFIG, mode_state=None, binary=XRAY_BIN):
     add = res.append
 
     cfg, err = read_config(cfg_path)
-    add(Result("cfg.parse", "客户端配置可解析", cfg is not None,
-               err or "OK", SEV_FATAL, repair=None))
+    protected = cfg is None and err == "无权读取(配置为 root-only?)"
+    add(Result("cfg.parse", "客户端配置可解析", None if protected else cfg is not None,
+               "配置受保护，当前用户无法核验" if protected else err or "OK",
+               SEV_NOTE if protected else SEV_FATAL, repair=None))
 
     # ---- 服务与端口 ----
     xray_ok = service_active(XRAY_SERVICE)

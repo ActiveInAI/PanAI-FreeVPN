@@ -53,6 +53,38 @@ class StateTransactionTests(unittest.TestCase):
         self.store.bootstrap('LAX',op,raw);self.gateway=Gateway(self.store)
         self.backend=state.Backend(self.data,self.gateway,'LAX',1,protocol);self.backend.bootstrap()
     def value(self,name):return json.loads((self.data/name).read_text())
+
+    def test_effect_queue_is_owned_once_and_payloads_and_reads_remain_isolated(self):
+        tx=state.Transaction(self.backend,{}, {'records':{}})
+        payload={'subid':'u12345678','links':'fixture','config':'{}','present':True}
+        with patch.object(self.backend.authority,'encoded',wraps=self.backend.authority.encoded) as encoded:
+            first=tx.effect('subscription','USA-IAD-A1',payload)
+            payload['links']='caller mutation'
+            for _ in range(100):tx.effect('subscription','USA-IAD-A1',dict(payload,subid='u87654321'))
+            self.assertEqual(encoded.call_count,0)
+        view=tx.read('ha-effects.json');view['intents'][first]['payload']['links']='read mutation'
+        actual=tx.read('ha-effects.json')
+        self.assertEqual(actual['intents'][first]['payload']['links'],'fixture')
+        self.assertEqual(actual['next_sequence'],102)
+        self.assertEqual(tx.base,{'records':{}})
+
+    def test_invalid_effect_does_not_mutate_already_staged_queue(self):
+        tx=state.Transaction(self.backend,{}, {'records':{}})
+        payload={'subid':'u12345678','links':'fixture','config':'{}','present':True}
+        tx.effect('subscription','USA-IAD-A1',payload)
+        queue=tx.read('ha-effects.json');queue['next_sequence']=0;tx.save('ha-effects.json',queue)
+        with patch.object(state,'isolated_node',return_value=True),self.assertRaises(state.StateBlocked):
+            tx.effect('subscription','USA-IAD-A1',payload)
+        self.assertEqual(tx.read('ha-effects.json'),queue)
+
+    def test_failed_transaction_does_not_publish_an_accumulated_queue(self):
+        with state.using_backend(self.backend),self.assertRaises(ValueError):
+            with state.transaction():
+                for _ in range(20):
+                    state.effect('subscription','USA-IAD-A1',{'subid':'u12345678','links':'fixture','config':'{}','present':True})
+                raise ValueError('abort before commit')
+        self.assertEqual(self.store.status()['revision'],0)
+        self.assertFalse((self.data/'ha-effects.json').exists())
     def test_read_view_reuses_one_verified_snapshot_without_committing(self):
         name=a.ha.STATE_FILES[0]
         with state.using_backend(self.backend), patch.object(self.backend,'_read_records',wraps=self.backend._read_records) as capture:
