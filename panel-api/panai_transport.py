@@ -1,10 +1,16 @@
 """Canonical HTTP/3 transport with one shared, fenced account inventory."""
 import copy
 import json
+import os
+import stat
+from pathlib import Path
 
 MAIN_TAG = 'vless-in'
 H3_TAG = 'vless-h3'
 H3_PORT = 25443
+H3_RUNTIME = Path('/etc/panai-panel/h3-runtime.json')
+H3_NATIVE = 'native-bbr-v1'
+H3_CREDENTIALS = Path('/run/credentials/xray.service')
 H3_HOST = 'sub.ko.tw.cn'
 H3_PATH = '/panai-xhttp/'
 H3_DESCRIPTOR = {'type': 'xhttp-h3', 'server_name': H3_HOST, 'path': H3_PATH}
@@ -29,17 +35,46 @@ def client_stream(node):
             'tlsSettings': {'serverName': H3_HOST, 'alpn': ['h3']},
             'xhttpSettings': {'host': H3_HOST, 'path': H3_PATH, 'mode': 'packet-up'}}
 
+def frontend_mode():
+    """Only a root-owned, non-writable deployment record may select native TLS."""
+    try:
+        fd = os.open(H3_RUNTIME, os.O_RDONLY | os.O_NOFOLLOW)
+    except FileNotFoundError:
+        return 'nginx'
+    with os.fdopen(fd, 'rb') as source:
+        info = os.fstat(source.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022 or info.st_size > 4096:
+            raise ValueError('untrusted H3 runtime deployment record')
+        value = json.load(source)
+    if value != {'mode': H3_NATIVE}:
+        raise ValueError('unrecognized H3 runtime deployment record')
+    return H3_NATIVE
 
-def server_inbound(main):
+
+def server_inbound(main, mode=None):
     if main.get('tag') != MAIN_TAG or main.get('protocol') != 'vless':
         raise ValueError('canonical VLESS inbound required')
     if any(c.get('flow') for c in main['settings'].get('clients', [])):
         raise ValueError('transport-specific account flow needs explicit migration')
     value = copy.deepcopy(main)
     value.update(tag=H3_TAG, listen='127.0.0.1', port=H3_PORT)
-    value['streamSettings'] = {'network': 'xhttp', 'security': 'none',
-        'xhttpSettings': {'host': H3_HOST, 'path': H3_PATH, 'mode': 'packet-up'},
-        'sockopt': {'trustedXForwardedFor': ['127.0.0.1']}}
+    selected = frontend_mode() if mode is None else mode
+    if selected == 'nginx':
+        value['streamSettings'] = {'network': 'xhttp', 'security': 'none',
+            'xhttpSettings': {'host': H3_HOST, 'path': H3_PATH, 'mode': 'packet-up'},
+            'sockopt': {'trustedXForwardedFor': ['127.0.0.1']}}
+    elif selected == H3_NATIVE:
+        value.update(listen='0.0.0.0', port=443)
+        value['streamSettings'] = {
+            'network': 'xhttp', 'security': 'tls',
+            'tlsSettings': {'alpn': ['h3'], 'minVersion': '1.3', 'maxVersion': '1.3',
+                'rejectUnknownSni': True,
+                'certificates': [{'certificateFile': str(H3_CREDENTIALS / 'panai-h3-cert'),
+                                  'keyFile': str(H3_CREDENTIALS / 'panai-h3-key')}]},
+            'xhttpSettings': {'host': H3_HOST, 'path': H3_PATH, 'mode': 'packet-up'},
+            'finalmask': {'quicParams': {'congestion': 'bbr', 'bbrProfile': 'standard'}}}
+    else:
+        raise ValueError('unrecognized H3 frontend selection')
     return value
 
 
@@ -54,13 +89,15 @@ def managed_inbounds(config):
             expected = server_inbound(main)
             for key in ('listen', 'port', 'protocol', 'streamSettings'):
                 if ib.get(key) != expected[key]:
-                    raise ValueError('H3 backend must be loopback-only with a trusted frontend')
+                    raise ValueError('H3 endpoint differs from the root-owned authenticated deployment')
             if ib['settings'].get('decryption') != main['settings'].get('decryption'):
                 raise ValueError('H3 authentication key differs from primary')
     return items
 
 
 def nginx_frontend():
+    if frontend_mode() == H3_NATIVE:
+        return '# PanAI authenticated Xray native H3 owns UDP 443.\n'
     return f'''# PanAI canonical HTTP/3 frontend. Existing TCP/REALITY remains separate.
 server {{
     listen 443 quic reuseport;

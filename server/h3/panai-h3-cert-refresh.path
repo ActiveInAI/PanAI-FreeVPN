@@ -1,0 +1,8 @@
+[Unit]
+Description=Watch the canonical PanAI certificate for native H3
+[Path]
+PathChanged=/etc/panai-cert/fullchain.pem
+PathChanged=/etc/panai-cert/privkey.pem
+Unit=panai-h3-cert-refresh.service
+[Install]
+WantedBy=multi-user.target

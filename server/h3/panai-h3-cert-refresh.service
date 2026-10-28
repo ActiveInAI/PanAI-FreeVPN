@@ -1,0 +1,16 @@
+[Unit]
+Description=Refresh native PanAI H3 TLS credentials after certificate renewal
+After=xray.service
+[Service]
+Type=oneshot
+User=root
+ExecStart=/usr/bin/python3 -B /opt/panai-panel/panai_h3_runtime.py refresh-cert
+TimeoutStartSec=120
+StateDirectory=panai-h3-runtime
+StateDirectoryMode=0700
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/panai-h3-runtime
