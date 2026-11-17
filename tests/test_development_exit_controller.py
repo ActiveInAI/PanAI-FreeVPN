@@ -1,0 +1,348 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""Server-side exit rotation: pure builders plus a real-Xray two-node integration run."""
+import copy
+import importlib.util
+import json
+import os
+import re
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+import http.client
+import uuid
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'panel-api'))
+spec = importlib.util.spec_from_file_location('development_exit_controller', ROOT / 'panel-api' / 'development_exit_controller.py')
+ctl = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(ctl)
+rotation = ctl.rotation
+
+XRAY = os.environ.get('XRAY_BIN', '/usr/local/bin/xray')
+# Xray 26.7 blackholes loopback targets from freedom unless a final rule allows them.
+LOOPBACK_OK = {'finalRules': [{'action': 'allow', 'ip': ['127.0.0.0/8']}]}
+ADDR = {'USA-LAX-A1': '127.0.0.3', 'NZL-AKL-A1': '127.0.0.2', 'USA-IAD-A1': '127.0.0.1'}
+
+
+def settings(node='USA-IAD-A1', enabled=(3,), **over):
+    value = {'schema': 1, 'node': node, 'anchor_unix': 1_700_000_000, 'enabled': list(enabled),
+             'api': '127.0.0.1:10085', 'xray': XRAY, 'xray_config': '/nonexistent', 'marks': True, 'local_exit': {},
+             'addresses': {'USA-LAX-A1': '93.179.112.188', 'NZL-AKL-A1': '194.5.147.41', 'USA-IAD-A1': '45.11.230.84'},
+             'relay': {'port': 28443, 'tls': True, 'server_name': 'relay.example', 'certificate': '/c', 'key': '/k',
+                       'ids': {str(n): str(uuid.UUID(int=n)) for n in range(1, 17)}}}
+    value.update(over)
+    return value
+
+
+class Builders(unittest.TestCase):
+    def test_settings_reject_unknown_key_account_and_duplicate_relay_identity(self):
+        ctl.validate_settings(settings())
+        bad = settings(); bad['extra'] = 1
+        self.assertRaises(ValueError, ctl.validate_settings, bad)
+        self.assertRaises(ValueError, ctl.validate_settings, settings(enabled=(17,)))
+        self.assertRaises(ValueError, ctl.validate_settings, settings(enabled=(3, 3)))
+        dup = settings(); dup['relay']['ids']['2'] = dup['relay']['ids']['1']
+        self.assertRaises(ValueError, ctl.validate_settings, dup)
+        missing = settings(); del missing['addresses']['USA-LAX-A1']
+        self.assertRaises(ValueError, ctl.validate_settings, missing)
+
+    def test_nft_has_one_exact_ten_megabit_bucket_per_account_and_direction(self):
+        text = ctl.nft_text(settings())
+        body = text.split('chain account_out')[1]
+        out, inbound = body.split('chain account_in')
+        rate = 'limit rate over 1250000 bytes/second burst 128 kbytes drop'
+        for number in range(1, 17):
+            mark = 0x504E1000 + number
+            self.assertEqual(out.count('meta mark %d ct mark set meta mark\n' % mark), 1)
+            self.assertEqual(out.count('ct mark %d %s\n' % (mark, rate)), 1)
+            self.assertEqual(inbound.count('ct mark %d %s\n' % (mark, rate)), 1)
+        self.assertEqual(text.count(rate), 32)
+        self.assertNotIn('counter', text)
+        self.assertNotIn('log', text)
+        self.assertNotIn(str(0x504E0003), text)          # legacy 003 bucket is not reused
+
+    def test_relay_port_is_fenced_to_sibling_addresses_only(self):
+        iad = ctl.nft_text(settings('USA-IAD-A1'))
+        self.assertIn('elements = { 194.5.147.41, 93.179.112.188 }', iad)
+        self.assertNotIn('45.11.230.84', iad)
+        self.assertIn('tcp dport 28443 ip saddr != @relay_peers drop', iad)
+        self.assertIn('meta nfproto ipv6 tcp dport 28443 drop', iad)
+        akl = ctl.nft_text(settings('NZL-AKL-A1'))
+        self.assertIn('elements = { 45.11.230.84, 93.179.112.188 }', akl)
+        self.assertNotIn('194.5.147.41', akl)
+
+    def test_local_exit_is_marked_freedom_and_remote_exit_is_marked_relay(self):
+        conf = settings('USA-IAD-A1')
+        local = ctl.exit_outbound(conf, 7, 'USA-IAD-A1')
+        self.assertEqual(local, {'tag': 'panai-dev-007-USA-IAD-A1', 'protocol': 'freedom',
+                                 'streamSettings': {'sockopt': {'mark': 0x504E1007}}})
+        remote = ctl.exit_outbound(conf, 7, 'NZL-AKL-A1')
+        hop = remote['settings']['vnext'][0]
+        self.assertEqual((hop['address'], hop['port']), ('194.5.147.41', 28443))
+        self.assertEqual(hop['users'], [{'id': conf['relay']['ids']['7'], 'encryption': 'none'}])
+        self.assertEqual(remote['streamSettings']['sockopt'], {'mark': 0x504E1007})
+        self.assertEqual(remote['streamSettings']['security'], 'tls')
+        self.assertEqual(remote['streamSettings']['tlsSettings']['serverName'], 'relay.example')
+
+    def test_relayed_traffic_can_only_leave_locally(self):
+        for node in ctl.NODES:
+            rule = ctl.relay_rule(settings(node), 5)
+            self.assertEqual(rule['outboundTag'], 'panai-dev-005-' + node)
+            self.assertEqual(rule['inboundTag'], ['panai-dev-relay'])
+            self.assertEqual(rule['user'], ['panai-dev-relay-005'])
+            self.assertNotIn('balancerTag', rule)
+
+    def test_account_rule_defaults_to_first_node_without_health_selection(self):
+        routing = ctl.account_routing(12)
+        self.assertEqual(routing['balancers'], [{'tag': 'panai-dev-012', 'selector': ['panai-dev-012-USA-LAX-A1'],
+                                                 'fallbackTag': 'panai-dev-012-USA-LAX-A1'}])
+        self.assertEqual(routing['rules'][0]['user'], ['开发专用-012'])
+        self.assertNotIn('strategy', routing['balancers'][0])
+
+    def test_account_inventory_must_be_exactly_sixteen_and_consistent(self):
+        clients = [{'email': '开发专用-%03d' % n, 'id': str(uuid.UUID(int=1000 + n))} for n in range(1, 17)]
+        config = {'inbounds': [{'settings': {'clients': clients + [{'email': '开发专用-017', 'id': str(uuid.uuid4())}]}},
+                               {'settings': {'clients': copy.deepcopy(clients)}}]}
+        self.assertEqual(sorted(ctl.accounts(config)), list(range(1, 17)))
+        short = {'inbounds': [{'settings': {'clients': clients[:15]}}]}
+        self.assertRaises(ValueError, ctl.accounts, short)
+        config['inbounds'][1]['settings']['clients'][4]['id'] = str(uuid.uuid4())
+        self.assertRaises(ValueError, ctl.accounts, config)
+
+    def test_schedule_never_skips_and_is_identical_on_every_node(self):
+        pol = ctl.policy(str(uuid.UUID(int=77)), 1_700_000_000)
+        now, seen = 1_700_000_000.0, []
+        for _ in range(60):
+            seen.append(ctl.target(pol, now + 0.001))
+            end = rotation.next_boundary(pol, now + 0.001)
+            self.assertTrue(13 * 60 <= end - now <= 37 * 60 + 0.001)
+            self.assertNotEqual(round((end - now) * 1000) % 1000, None)
+            now = end
+        self.assertEqual(seen, [ctl.NODES[i % 3] for i in range(60)])
+        self.assertEqual(ctl.target(pol, 1_699_999_999), 'USA-LAX-A1')      # before the anchor
+        other = ctl.policy(str(uuid.UUID(int=78)), 1_700_000_000)
+        self.assertNotEqual([rotation.interval_ms(pol, s) for s in range(8)], [rotation.interval_ms(other, s) for s in range(8)])
+        self.assertTrue(any(rotation.interval_ms(pol, s) % 1000 for s in range(8)))   # millisecond, not whole seconds
+
+
+class Echo(BaseHTTPRequestHandler):
+    def do_GET(self):
+        body = b'echo-ok'
+        self.send_response(200)
+        self.send_header('Content-Length', str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *args):
+        pass
+
+
+def wait_port(port, host='127.0.0.1'):
+    for _ in range(100):
+        with socket.socket() as probe:
+            probe.settimeout(0.2)
+            if probe.connect_ex((host, port)) == 0:
+                return
+        time.sleep(0.05)
+    raise RuntimeError('port %d never opened' % port)
+
+
+@unittest.skipUnless(os.path.exists(XRAY), 'xray binary not installed')
+class TwoNodeIntegration(unittest.TestCase):
+    """IAD-sim (entry) and AKL-sim (sibling exit) on loopback; LAX relay port is closed."""
+    PORTS = {'iad_in': 39201, 'iad_api': 39202, 'akl_in': 39211, 'akl_api': 39212, 'echo': 39240,
+             'dev3': 39231, 'other': 39232, 'dev5': 39233}
+    RELAY = {'USA-IAD-A1': 39203, 'NZL-AKL-A1': 39213, 'USA-LAX-A1': 39223}
+
+    @classmethod
+    def setUpClass(cls):
+        cls.dir = Path(tempfile.mkdtemp(prefix='exit-rotation-'))
+        cls.procs, cls.logs, cls.handles = [], {}, {}
+        cls.ids = {n: str(uuid.uuid4()) for n in range(1, 17)}
+        cls.other_id = str(uuid.uuid4())
+        relay_ids = {str(n): str(uuid.uuid4()) for n in range(1, 17)}
+        cls.echo = ThreadingHTTPServer(('127.0.0.1', cls.PORTS['echo']), Echo)
+        threading.Thread(target=cls.echo.serve_forever, daemon=True).start()
+        clients = [{'id': cls.ids[n], 'email': '开发专用-%03d' % n} for n in range(1, 17)] + [{'id': cls.other_id, 'email': '其他专用-001'}]
+        cls.settings = {}
+        for name, node in (('iad', 'USA-IAD-A1'), ('akl', 'NZL-AKL-A1')):
+            config = {'log': {'loglevel': 'warning'}, 'api': {'tag': 'api', 'services': ['HandlerService', 'RoutingService']},
+                      'inbounds': [{'tag': 'vless-in', 'listen': '127.0.0.1', 'port': cls.PORTS[name + '_in'], 'protocol': 'vless',
+                                    'settings': {'decryption': 'none', 'clients': clients}},
+                                   {'tag': 'api', 'listen': '127.0.0.1', 'port': cls.PORTS[name + '_api'], 'protocol': 'dokodemo-door',
+                                    'settings': {'address': '127.0.0.1'}}],
+                      'outbounds': [{'tag': 'direct', 'protocol': 'freedom', 'settings': LOOPBACK_OK}, {'tag': 'block', 'protocol': 'blackhole'},
+                                    {'tag': ctl.LEGACY_TAG, 'protocol': 'freedom', 'settings': LOOPBACK_OK}],
+                      'routing': {'rules': [{'type': 'field', 'inboundTag': ['api'], 'outboundTag': 'api'},
+                                            {'type': 'field', 'protocol': ['bittorrent'], 'outboundTag': 'block'},
+                                            ctl.legacy_rule()]}}
+            path = cls.dir / (name + '.json')
+            path.write_text(json.dumps(config))
+            cls.start(name, path)
+            cls.settings[name] = ctl.validate_settings({
+                'schema': 1, 'node': node, 'anchor_unix': 1_700_000_000, 'enabled': [], 'api': '127.0.0.1:%d' % cls.PORTS[name + '_api'],
+                'xray': XRAY, 'xray_config': str(path), 'marks': False, 'local_exit': LOOPBACK_OK, 'addresses': dict(ADDR),
+                'relay': {'port': dict(cls.RELAY), 'tls': False, 'server_name': '', 'certificate': '', 'key': '', 'ids': relay_ids}})
+
+        def hop(tag, uid):
+            return {'tag': tag, 'protocol': 'vless', 'settings': {'vnext': [{'address': '127.0.0.1', 'port': cls.PORTS['iad_in'],
+                                                                           'users': [{'id': uid, 'encryption': 'none'}]}]}}
+        client = {'log': {'loglevel': 'warning'},
+                  'inbounds': [{'tag': t, 'listen': '127.0.0.1', 'port': cls.PORTS[t], 'protocol': 'http'} for t in ('dev3', 'other', 'dev5')],
+                  'outbounds': [hop('dev3', cls.ids[3]), hop('other', cls.other_id), hop('dev5', cls.ids[5])],
+                  'routing': {'rules': [{'type': 'field', 'inboundTag': [t], 'outboundTag': t} for t in ('dev3', 'other', 'dev5')]}}
+        path = cls.dir / 'client.json'
+        path.write_text(json.dumps(client))
+        cls.start('client', path)
+        for key in ('iad_in', 'iad_api', 'akl_in', 'akl_api', 'dev3', 'other', 'dev5', 'echo'):
+            wait_port(cls.PORTS[key])
+        time.sleep(0.3)
+        if any(proc.poll() is not None for proc in cls.procs):      # e.g. a port still held by an earlier run
+            raise RuntimeError('a simulated node exited during start-up')
+        cls.api = {name: ctl.Api(cls.settings[name], str(cls.dir)) for name in ('iad', 'akl')}
+
+    @classmethod
+    def start(cls, name, path):
+        cls.logs[name] = cls.dir / (name + '.log')
+        cls.procs.append(subprocess.Popen([XRAY, 'run', '-c', str(path)], stdout=cls.handles.setdefault(name, open(cls.logs[name], 'w')), stderr=subprocess.STDOUT))
+
+    @classmethod
+    def tearDownClass(cls):
+        for proc in cls.procs:
+            proc.terminate()
+        for proc in cls.procs:
+            proc.wait(timeout=10)
+        for handle in cls.handles.values():
+            handle.close()
+        cls.echo.shutdown()
+        cls.echo.server_close()
+        shutil.rmtree(cls.dir)
+
+    def fetch(self, who):
+        # Speak to the proxy socket directly: urllib honours NO_PROXY for loopback and
+        # would silently bypass the nodes under test.
+        connection = http.client.HTTPConnection('127.0.0.1', self.PORTS[who], timeout=8)
+        try:
+            connection.request('GET', 'http://127.0.0.1:%d/' % self.PORTS['echo'])
+            reply = connection.getresponse()
+            body = reply.read().decode()
+            return body if reply.status == 200 else 'FAILED:%d' % reply.status
+        except Exception as error:
+            return 'FAILED:' + type(error).__name__
+        finally:
+            connection.close()
+
+    def route(self, node, user):
+        """Outbound chosen by `node` for the most recent connection of `user` (from Xray's own access line)."""
+        time.sleep(0.25)
+        found = None
+        for line in self.logs[node].read_text(errors='replace').splitlines():
+            if line.rstrip().endswith('email: ' + user) and ' accepted ' in line:
+                found = re.search(r'\[(.+?)\]', line).group(1)
+        if found is None and os.environ.get('EXIT_ROTATION_DEBUG'):
+            print('LOG TAIL', node, self.logs[node].read_text(errors='replace')[-600:], file=sys.stderr)
+        return found
+
+    def count(self, node, user):
+        time.sleep(0.25)
+        return sum(1 for line in self.logs[node].read_text(errors='replace').splitlines() if line.endswith('email: ' + user))
+
+    def at(self, wanted):
+        """A wall-clock instant at which account 003 is scheduled on `wanted`."""
+        pol = ctl.policy(self.ids[3], 1_700_000_000)
+        now = 1_700_000_000.5
+        for _ in range(9):
+            if ctl.target(pol, now) == wanted:
+                return now
+            now = rotation.next_boundary(pol, now) + 0.5
+        raise AssertionError('schedule never reached ' + wanted)
+
+    def drive(self, enabled, instant):
+        conf = dict(self.settings['iad'], enabled=list(enabled))
+        ctl.run(conf, str(self.dir), pid_source=lambda: 'sim', clock=lambda: instant, sleep=lambda _: None, rounds=1)
+
+    def test_rotation_end_to_end(self):
+        iad, akl = self.api['iad'], self.api['akl']
+        base_rules = len(json.loads(iad.call('lsrules'))['rules'])
+
+        # Before anything is applied the legacy 003 rule is in force and others go direct.
+        self.assertEqual(self.fetch('dev3'), 'echo-ok')
+        self.assertEqual(self.route('iad', '开发专用-003'), 'vless-in -> ' + ctl.LEGACY_TAG)
+        self.assertEqual(self.fetch('other'), 'echo-ok')
+        self.assertEqual(self.route('iad', '其他专用-001'), 'vless-in >> direct')
+
+        # Sibling exit gets its relay objects with no account enabled.
+        self.assertEqual(ctl.ensure(akl, self.settings['akl']), set())
+        self.assertIn(ctl.RELAY_TAG, akl.inbounds())
+        self.assertEqual(len([t for t in akl.rules() if t.startswith('panai-dev-relay-')]), 16)
+        self.assertIn(ctl.LEGACY_TAG, akl.rules())                      # untouched while 003 is not enabled there
+
+        # AKL slot: entry relays to the sibling, which exits locally.
+        self.drive([3], self.at('NZL-AKL-A1'))
+        rules = iad.rules()
+        self.assertIn('panai-dev-rot-003', rules)
+        self.assertNotIn(ctl.LEGACY_TAG, rules)
+        listed = json.loads(iad.call('lsrules'))['rules']
+        self.assertEqual(len(listed), base_rules - 1 + 16 + 1)          # legacy removed; 16 relay rules + 1 account rule appended
+        self.assertEqual([r.get('tag') for r in listed[:2]], ['api', 'block'])   # pre-existing rules keep precedence
+        self.assertEqual(iad.override('panai-dev-003'), 'panai-dev-003-NZL-AKL-A1')
+        before = self.count('akl', 'panai-dev-relay-003')
+        self.assertEqual(self.fetch('dev3'), 'echo-ok')
+        self.assertEqual(self.route('iad', '开发专用-003'), 'vless-in -> panai-dev-003-NZL-AKL-A1')
+        self.assertEqual(self.route('akl', 'panai-dev-relay-003'), 'panai-dev-relay -> panai-dev-003-NZL-AKL-A1')
+        self.assertEqual(self.count('akl', 'panai-dev-relay-003'), before + 1)
+
+        # IAD slot: local exit, the sibling sees nothing new.
+        self.drive([3], self.at('USA-IAD-A1'))
+        before = self.count('akl', 'panai-dev-relay-003')
+        self.assertEqual(self.fetch('dev3'), 'echo-ok')
+        self.assertEqual(self.route('iad', '开发专用-003'), 'vless-in -> panai-dev-003-USA-IAD-A1')
+        self.assertEqual(self.count('akl', 'panai-dev-relay-003'), before)
+
+        # LAX slot with LAX unreachable: the node is NOT skipped, the request fails.
+        self.drive([3], self.at('USA-LAX-A1'))
+        self.assertTrue(self.fetch('dev3').startswith('FAILED:'))
+        self.assertEqual(self.route('iad', '开发专用-003'), 'vless-in -> panai-dev-003-USA-LAX-A1')
+
+        # Accounts that are not enabled, and non-development accounts, are untouched throughout.
+        self.assertEqual(self.fetch('dev5'), 'echo-ok')
+        self.assertEqual(self.route('iad', '开发专用-005'), 'vless-in >> direct')
+        self.assertEqual(self.fetch('other'), 'echo-ok')
+        self.assertEqual(self.route('iad', '其他专用-001'), 'vless-in >> direct')
+
+        # Converging again changes nothing.
+        conf = dict(self.settings['iad'], enabled=[3])
+        self.assertEqual(ctl.ensure(iad, conf), set())
+        self.assertEqual(len(json.loads(iad.call('lsrules'))['rules']), len(listed))
+
+        # A second account joins without disturbing the first.
+        self.drive([3, 5], self.at('USA-IAD-A1'))
+        self.assertEqual(self.fetch('dev5'), 'echo-ok')
+        self.assertRegex(self.route('iad', '开发专用-005'), r'^vless-in -> panai-dev-005-')
+        self.assertEqual(self.route('iad', '开发专用-003'), 'vless-in -> panai-dev-003-USA-LAX-A1')   # last 003 request, unchanged
+
+        # Negative: an override naming a balancer that does not exist must not pass silently.
+        with self.assertRaises(RuntimeError):
+            iad.select(9, 'USA-IAD-A1')
+
+        # Disabling restores the legacy 003 policy; full removal leaves no runtime object behind.
+        self.assertEqual(ctl.ensure(iad, dict(self.settings['iad'], enabled=[])), set())
+        self.assertNotIn('panai-dev-rot-003', iad.rules())
+        self.assertIn(ctl.LEGACY_TAG, iad.rules())
+        self.assertEqual(self.fetch('dev3'), 'echo-ok')
+        self.assertEqual(self.route('iad', '开发专用-003'), 'vless-in -> ' + ctl.LEGACY_TAG)
+        ctl.remove(iad, self.settings['iad'])
+        self.assertEqual([t for t in iad.rules() | iad.outbounds() | iad.inbounds() if t.startswith('panai-dev-')], [])
+        self.assertEqual(len(json.loads(iad.call('lsrules'))['rules']), base_rules)
+        self.assertEqual(self.fetch('other'), 'echo-ok')
+
+
+if __name__ == '__main__':
+    unittest.main()
