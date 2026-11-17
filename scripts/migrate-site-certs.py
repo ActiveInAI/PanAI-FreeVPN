@@ -1,0 +1,254 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""Move issuance of the arch-gpt.com site certificates onto this web entry node.
+
+The site certificates were issued on the primary entry (LAX) and copied here;
+this node proxied every ACME challenge to LAX. With LAX offline nothing can be
+renewed. DNS now points only at this node, so it can validate and issue itself.
+
+  status     Certificates in use, their expiry and where challenges go. Read-only.
+  prepare    Point each site's port-80 challenge location at the local webroot.
+             Originals are backed up; nginx -t must pass or everything is restored.
+             Does NOT reload nginx.
+  selftest   After a reload: prove every name serves a challenge file from here.
+  dry-run    Let's Encrypt staging validation for every lineage. Issues nothing.
+  issue      Issue for real and install into the paths nginx already reads.
+  install-hook  Install the renewal deploy hook (so renewals install themselves).
+
+Prints names, dates and booleans only; never key material.
+"""
+import argparse
+import datetime
+import json
+import os
+import re
+import secrets
+import shutil
+import socket
+import subprocess
+import sys
+import urllib.request
+from pathlib import Path
+
+sys.dont_write_bytecode = True
+CONF = Path('/etc/nginx/conf.d')
+WEBROOT = Path('/var/www/archgpt-acme')
+CHALLENGE = WEBROOT / '.well-known' / 'acme-challenge'
+HERE_IP = '45.11.230.84'
+OLD_PRIMARY = '93.179.112.188'
+HOOK = Path('/etc/letsencrypt/renewal-hooks/deploy/archgpt-site-cert-install')
+# certbot lineage name -> directory nginx reads (flat fullchain.pem / privkey.pem)
+LINEAGES = {
+    'arch-gpt.com': '/etc/nginx/archgpt-cert',
+    'app.arch-gpt.com': '/etc/nginx/archgpt-app-cert',
+    'account.arch-gpt.com': '/etc/nginx/archgpt-account-cert',
+    'bim.arch-gpt.com': '/etc/nginx/archgpt-bim',
+    'simulator.arch-gpt.com': '/etc/nginx/archgpt-simulator-cert',
+    'erp.arch-gpt.com': '/etc/nginx/archgpt-erp-cert',
+    'cad.arch-gpt.com': '/etc/nginx/archgpt-cad-cert',
+}
+LOCAL_BLOCK = ('location ^~ /.well-known/acme-challenge/ { root %s; default_type text/plain; '
+               'limit_except GET { deny all; } }' % WEBROOT)
+PROXY_BLOCK = re.compile(r'location\s+(?:\^~\s+)?/\.well-known/acme-challenge/\s*\{[^{}]*proxy_pass\s+http://'
+                         + re.escape(OLD_PRIMARY) + r'\s*;[^{}]*\}', re.S)
+HOOK_TEXT = '''#!/usr/bin/env python3
+"""Install a renewed arch-gpt.com site certificate where nginx reads it, then reload nginx."""
+import os, subprocess, sys
+MAP = %s
+lineage = os.environ.get('RENEWED_LINEAGE', '')
+target = MAP.get(os.path.basename(lineage))
+if not target:
+    sys.exit(0)
+for name in ('fullchain.pem', 'privkey.pem'):
+    data = open(os.path.join(lineage, name), 'rb').read()
+    temp = os.path.join(target, '.' + name + '.new')
+    fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, 'wb') as stream:
+        stream.write(data); stream.flush(); os.fsync(stream.fileno())
+    os.replace(temp, os.path.join(target, name))
+subprocess.run(['nginx', '-t'], check=True, capture_output=True)
+subprocess.run(['systemctl', 'reload', 'nginx'], check=True)
+'''
+
+
+def die(message):
+    raise SystemExit('REFUSED: ' + message)
+
+
+def run(command, check=True, timeout=180):
+    done = subprocess.run(command, capture_output=True, timeout=timeout)
+    if check and done.returncode:
+        die('command failed: %s :: %s' % (' '.join(command[:3]), done.stderr.decode(errors='replace').strip()[-300:]))
+    return done
+
+
+def names_of(directory):
+    out = run(['openssl', 'x509', '-in', str(Path(directory) / 'fullchain.pem'), '-noout', '-ext', 'subjectAltName']).stdout.decode()
+    return sorted(re.findall(r'DNS:([A-Za-z0-9.-]+)', out))
+
+
+def expiry_of(path):
+    out = run(['openssl', 'x509', '-in', str(path), '-noout', '-enddate'], check=False).stdout.decode()
+    return out.strip().split('=', 1)[-1] if out else 'unreadable'
+
+
+def resolves_here(name):
+    try:
+        found = sorted({item[4][0] for item in socket.getaddrinfo(name, 80, socket.AF_INET, socket.SOCK_STREAM)})
+    except OSError:
+        return False, []
+    return found == [HERE_IP], found
+
+
+def plan():
+    lineages = {}
+    for lineage, directory in LINEAGES.items():
+        if not (Path(directory) / 'fullchain.pem').is_file():
+            die('certificate directory missing: ' + directory)
+        lineages[lineage] = names_of(directory)
+        if lineage not in lineages[lineage]:
+            die('lineage name not among certificate names: ' + lineage)
+    return lineages
+
+
+def status(args):
+    for lineage, names in plan().items():
+        ok = all(resolves_here(n)[0] for n in names)
+        live = Path('/etc/letsencrypt/live') / lineage / 'fullchain.pem'
+        print('%-24s in use until %s | issued here: %-5s | all names resolve only here: %s | names %d' % (
+            lineage, expiry_of(Path(LINEAGES[lineage]) / 'fullchain.pem'), live.exists(), ok, len(names)))
+    proxied = [p.name for p in sorted(CONF.glob('*.conf')) if PROXY_BLOCK.search(p.read_text())]
+    print('port-80 configs still proxying challenges to the offline primary:', proxied)
+    print('renewal hook installed:', HOOK.exists(), '| certbot timer:', run(['systemctl', 'is-enabled', 'certbot.timer'], check=False).stdout.decode().strip())
+
+
+def prepare(args):
+    wanted = {n for names in plan().values() for n in names}
+    stamp = datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dT%H%M%SZ')
+    backup = Path('/root/archgpt-cert-migration-' + stamp)
+    changed = []
+    for path in sorted(CONF.glob('*.conf')):
+        text = path.read_text()
+        if not PROXY_BLOCK.search(text):
+            continue
+        served = set(' '.join(re.findall(r'server_name\s+([^;]+);', text)).split())
+        if not served & wanted:
+            continue                      # e.g. the node certificate's own challenge config: handled separately
+        new, count = PROXY_BLOCK.subn(LOCAL_BLOCK, text)
+        if count != 1:
+            die('unexpected number of challenge blocks in ' + path.name)
+        backup.mkdir(mode=0o700, exist_ok=True)
+        shutil.copy2(path, backup / path.name)
+        path.write_text(new)
+        changed.append(path.name)
+    if not changed:
+        print('nothing to change')
+        return
+    test = run(['nginx', '-t'], check=False)
+    if test.returncode:
+        for name in changed:
+            shutil.copy2(backup / name, CONF / name)
+        die('nginx -t failed; originals restored :: ' + test.stderr.decode(errors='replace').strip()[-300:])
+    CHALLENGE.mkdir(mode=0o755, parents=True, exist_ok=True)
+    print('backup dir:', backup)
+    print('changed (%d): %s' % (len(changed), ', '.join(changed)))
+    print('nginx -t passed; reload nginx to apply')
+
+
+def selftest(args):
+    token = 'selftest-' + secrets.token_hex(12)
+    body = secrets.token_hex(16)
+    probe = CHALLENGE / token
+    probe.write_text(body)
+    os.chmod(probe, 0o644)
+    failures = []
+    try:
+        for lineage, names in plan().items():
+            for name in names:
+                request = urllib.request.Request('http://127.0.0.1/.well-known/acme-challenge/' + token, headers={'Host': name})
+                try:
+                    with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(request, timeout=8) as reply:
+                        good = reply.status == 200 and reply.read().decode() == body
+                except Exception as error:
+                    good = False
+                here, found = resolves_here(name)
+                if not (good and here):
+                    failures.append('%s (served=%s, resolves=%s)' % (name, good, found))
+    finally:
+        probe.unlink()
+    total = sum(len(n) for n in plan().values())
+    print('names tested: %d | serving challenges from this node and resolving only here: %d' % (total, total - len(failures)))
+    if failures:
+        die('not ready: ' + '; '.join(failures))
+
+
+def certbot(lineage, names, dry):
+    command = ['certbot', 'certonly', '--non-interactive', '--webroot', '-w', str(WEBROOT), '--cert-name', lineage,
+               '--key-type', 'ecdsa', '--keep-until-expiring']
+    if dry:
+        command.append('--dry-run')
+    for name in [lineage] + [n for n in names if n != lineage]:
+        command += ['-d', name]
+    return run(command, check=False, timeout=300)
+
+
+def dry_run(args):
+    bad = []
+    for lineage, names in plan().items():
+        done = certbot(lineage, names, True)
+        text = (done.stdout + done.stderr).decode(errors='replace')
+        ok = done.returncode == 0 and 'The dry run was successful' in text
+        print('%-24s staging validation of %d name(s): %s' % (lineage, len(names), 'PASSED' if ok else 'FAILED'))
+        if not ok:
+            bad.append(lineage)
+            print('   ' + ' | '.join(line.strip() for line in text.splitlines() if 'rror' in line or 'nvalid' in line or 'ailed' in line)[:400])
+    if bad:
+        die('staging validation failed for: ' + ', '.join(bad))
+
+
+def issue(args):
+    if not HOOK.exists():
+        die('install the renewal hook first')
+    for lineage, names in plan().items():
+        target = Path(LINEAGES[lineage])
+        before = expiry_of(target / 'fullchain.pem')
+        done = certbot(lineage, names, False)
+        if done.returncode:
+            print('%-24s ISSUE FAILED: %s' % (lineage, (done.stdout + done.stderr).decode(errors='replace').strip()[-300:]))
+            continue
+        live = Path('/etc/letsencrypt/live') / lineage
+        if sorted(re.findall(r'DNS:([A-Za-z0-9.-]+)', run(['openssl', 'x509', '-in', str(live / 'fullchain.pem'), '-noout', '-ext', 'subjectAltName']).stdout.decode())) != names:
+            print('%-24s issued certificate names differ; NOT installed' % lineage)
+            continue
+        key = run(['openssl', 'pkey', '-in', str(live / 'privkey.pem'), '-pubout']).stdout
+        cert = run(['openssl', 'x509', '-in', str(live / 'fullchain.pem'), '-noout', '-pubkey']).stdout
+        if key != cert:
+            print('%-24s key does not match certificate; NOT installed' % lineage)
+            continue
+        hook = subprocess.run([str(HOOK)], env=dict(os.environ, RENEWED_LINEAGE=str(live)), capture_output=True, timeout=60)
+        print('%-24s was until %s | now until %s | installed and nginx reloaded: %s' % (
+            lineage, before, expiry_of(target / 'fullchain.pem'), hook.returncode == 0))
+
+
+def install_hook(args):
+    HOOK.parent.mkdir(parents=True, exist_ok=True)
+    HOOK.write_text(HOOK_TEXT % json.dumps(LINEAGES, indent=4))
+    os.chmod(HOOK, 0o755)
+    compile(HOOK.read_text(), str(HOOK), 'exec')
+    print('renewal hook installed:', HOOK)
+
+
+def main():
+    if os.geteuid() != 0:
+        die('root required')
+    if run(['hostname']).stdout.decode().strip() != 'usa-iad-a1.ko.tw.cn':
+        die('this tool is for the IAD web entry')
+    parser = argparse.ArgumentParser()
+    parser.add_argument('action', choices=('status', 'prepare', 'selftest', 'dry-run', 'issue', 'install-hook'))
+    args = parser.parse_args()
+    {'status': status, 'prepare': prepare, 'selftest': selftest, 'dry-run': dry_run, 'issue': issue,
+     'install-hook': install_hook}[args.action](args)
+
+
+if __name__ == '__main__':
+    main()
