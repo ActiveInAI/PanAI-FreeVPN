@@ -15,8 +15,11 @@ def _t(y, m, d):
     return time.struct_time((y, m, d, 12, 0, 0, 0, 1, -1))
 
 
+GIB = 1024 ** 3      # 厂商控制台标"GB"实为二进制,守护与其一致
+
+
 def _day(y, m, d, gb):
-    return {"date": {"year": y, "month": m, "day": d}, "rx": int(gb * 1e9 / 2), "tx": int(gb * 1e9 / 2)}
+    return {"date": {"year": y, "month": m, "day": d}, "rx": int(gb * GIB / 2), "tx": int(gb * GIB / 2)}
 
 
 class CycleStartTests(unittest.TestCase):
@@ -50,6 +53,18 @@ class VnstatCycleTests(unittest.TestCase):
              patch.object(F, "_today", return_value=today), patch.object(F, "log"):
             return F.vnstat_usage(node), calls[0]
 
+    def test_matches_vendor_console_binary_units(self):
+        """Kuroit 控制台 2026-11-17 实读:入 711.85 GB、出 745.51 GB、合计 1.42 TB / 3072 GB = 47.4%。
+        同一时刻 vnstat 为 711.61 / 745.30 GiB —— 控制台的 GB 是二进制。"""
+        node = {"vnstat": {"host": "194.5.147.41", "iface": "ens3", "quota_gb": 3072, "cycle_day": 3}}
+        payload = {"interfaces": [{"traffic": {"day": [
+            {"date": {"year": 2026, "month": 11, "day": 2}, "rx": 50 * GIB, "tx": 50 * GIB},   # 上一期,不算
+            {"date": {"year": 2026, "month": 11, "day": 3}, "rx": int(711.85 * GIB), "tx": int(745.51 * GIB)}]}}]}
+        got, _ = self._run(node, payload, today=_t(2026, 11, 17))
+        self.assertAlmostEqual(got["used_gib"], 1457.36, places=2)
+        self.assertAlmostEqual(got["pct"], 47.44, places=2)
+        self.assertEqual(F.describe("NZL-AKL-A1", got, True), "NZL-AKL-A1:1457/3072 GB · 47.4% · 出口通")
+
     def test_sums_only_days_in_current_cycle(self):
         payload = {"interfaces": [{"traffic": {"day": [
             _day(2026, 9, 10, 100), _day(2026, 9, 15, 100),   # 上一计费期,不算
@@ -81,8 +96,8 @@ class VnstatCycleTests(unittest.TestCase):
     def test_without_cycle_day_keeps_calendar_month_reading(self):
         node = {"vnstat": {"host": "h", "iface": "ens3", "quota_gb": 3072, "ssh_key": "/k"}}
         payload = {"interfaces": [{"traffic": {"month": [
-            {"date": {"year": 2026, "month": 8}, "rx": int(1e9), "tx": int(1e9)},
-            {"date": {"year": 2026, "month": 9}, "rx": int(2e9), "tx": int(1e9)}]}}]}
+            {"date": {"year": 2026, "month": 8}, "rx": GIB, "tx": GIB},
+            {"date": {"year": 2026, "month": 9}, "rx": 2 * GIB, "tx": GIB}]}}]}
         got, cmd = self._run(node, payload)
         self.assertIn("--json m", cmd[-1])
         self.assertAlmostEqual(got["used_gib"], 3.0, places=6)

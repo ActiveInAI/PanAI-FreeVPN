@@ -134,7 +134,10 @@ def vnstat_usage(node: dict):
         实际用量 = baseline_gb + vnstat 本期计数
     baseline_period 标明该基线属于哪个计费期(cycle_day 模式下形如 2026-09-16,
     否则 2026-09),跨期后自动作废。
-    口径:rx+tx 合计,与 Kuroit 控制台 TOTAL 一致;单位按十进制 GB(1e9)对齐控制台。
+    口径:rx+tx 合计,与 Kuroit 控制台 TOTAL 一致;单位按二进制(1024³)对齐控制台 ——
+    控制台标"GB"实为 GiB(2026-11-17 用控制台读数与同一时刻的 vnstat 逐项核对:
+    711.85/745.51 对 711.61/745.30 GiB)。此前按 1e9 换算会把占比抬高约 7%。
+    quota_gb 与 baseline_gb 都按控制台上的数字原样填写。
     """
     conf = node.get("vnstat") or {}
     host, iface = conf.get("host"), conf.get("iface", "ens3")
@@ -162,7 +165,7 @@ def vnstat_usage(node: dict):
             days = sorted(traffic["day"], key=_ymd)
             period = "%d-%02d-%02d" % start
             counted = sum(d.get("rx", 0) + d.get("tx", 0)
-                          for d in days if _ymd(d) >= start) / 1e9
+                          for d in days if _ymd(d) >= start) / GIB
             if days and _ymd(days[0]) > start:
                 # vnstat 日数据比计费期起点晚(装得晚或保留天数不够):
                 # 这段缺口只能靠 baseline_gb 补,读的人得知道数字偏低。
@@ -171,7 +174,7 @@ def vnstat_usage(node: dict):
         else:
             cur = traffic["month"][-1]
             period = f"{cur['date']['year']}-{cur['date']['month']:02d}"
-            counted = (cur.get("rx", 0) + cur.get("tx", 0)) / 1e9
+            counted = (cur.get("rx", 0) + cur.get("tx", 0)) / GIB
     except Exception:
         log("  vnstat 返回结构异常,本轮按未知处理")
         return None
@@ -179,7 +182,7 @@ def vnstat_usage(node: dict):
         counted += conf.get("baseline_gb", 0)
     return {
         "pct": counted / plan_gb * 100,
-        "used_gib": counted,                        # 此路径下单位为十进制 GB
+        "used_gib": counted,                        # 二进制,显示为控制台的"GB"
         "plan_gib": plan_gb,
         "unit": "GB",
         "suspended": False,                         # Kuroit 超额是限速而非停机,无此状态
@@ -422,8 +425,8 @@ def describe(code: str, quota, reachable: bool) -> str:
     if quota is None:
         used = "额度未知(无厂商凭据)"
     else:
-        # 两条取数路径各自对齐厂商口径:KiwiVM 是 1024 进制,vnstat/Kuroit 是十进制;
-        # 两家控制台都标"GB",这里跟控制台一致(用户 2026-09-23 定),百分比都可比。
+        # 两条取数路径都按厂商口径:KiwiVM 与 Kuroit 的控制台都标"GB"而实为 1024 进制,
+        # 这里跟控制台一致(用户 2026-09-23 定显示单位;2026-11-17 定 Kuroit 改二进制)。
         used = (f"{quota['used_gib']:.0f}/{quota['plan_gib']:.0f} {quota.get('unit', 'GB')}"
                 f" · {quota['pct']:.1f}%")
         if quota["suspended"]:
