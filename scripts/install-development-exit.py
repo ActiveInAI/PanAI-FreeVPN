@@ -43,6 +43,7 @@ NODES = {'USA-LAX-A1': ('93.179.112.188', 'usa-lax-a1.ko.tw.cn', 'panai-lax'),
          'NZL-AKL-A1': ('194.5.147.41', 'nzl-akl-a1.ko.tw.cn', 'panai-akl'),
          'USA-IAD-A1': ('45.11.230.84', 'usa-iad-a1.ko.tw.cn', 'panai-iad')}
 TABLE = 'panai_development_rate'
+PIN_TOOL = Path('/usr/local/lib/panai-firewall-pin/pin-firewall.py')
 
 RATE_UNIT_TEXT = '''[Unit]
 Description=PanAI development accounts: 10 Mbps buckets and relay fence (nft)
@@ -126,6 +127,22 @@ def guard(guard_name):
 
 def guard_offline_check(guard_name):
     return run(['python3', '-I', '-B', '/usr/local/lib/%s/startup_guard.py' % guard_name, 'offline-check'], check=False, timeout=60).returncode
+
+
+def refresh_boot_snapshot():
+    """Re-take the boot-time firewall snapshot after the guard baseline moved.
+
+    The boot unit restores that snapshot and then requires the result to equal
+    the baseline; a snapshot taken before the baseline moved fails that check,
+    and Xray stays refused after a whole-machine reboot. Returns False on a
+    node where the pin tool is not installed (nothing restores a snapshot there).
+    """
+    if not PIN_TOOL.is_file():
+        return False
+    done = run(['python3', '-I', '-B', str(PIN_TOOL), 'snapshot'], check=False, timeout=240)
+    if done.returncode:
+        die('boot snapshot was not refreshed: ' + (done.stderr or done.stdout).decode(errors='replace').strip()[-200:])
+    return True
 
 
 def ruleset():
@@ -238,6 +255,7 @@ def prepare(args):
         atomic(base_path, json.dumps(baseline_new, sort_keys=True, indent=1).encode() + b'\n', 0o600)
         if guard_offline_check(guard_name):
             die('start-up guard rejects the new baseline')
+        pinned = refresh_boot_snapshot()
     except BaseException:
         run(['nft', 'delete', 'table', 'inet', TABLE], check=False)
         shutil.copy2(backup / 'baseline.json', base_path)
@@ -252,7 +270,8 @@ def prepare(args):
     run(['systemctl', 'daemon-reload'])
     run(['systemctl', 'enable', RATE_UNIT])
     print('nft table     : loaded, 32 buckets, relay fence on %d | guard offline-check rc 0' % args.port)
-    print('units         : installed (%s enabled, %s not started)' % (RATE_UNIT, EXIT_UNIT))
+    print('boot snapshot :', 'retaken from the new baseline' if pinned else 'pin tool not installed on this node; none taken')
+    print('units        : installed (%s enabled, %s not started)' % (RATE_UNIT, EXIT_UNIT))
     print('xray after    :', xray_state())
 
 
@@ -292,6 +311,8 @@ def rollback(args):
             path.unlink()
     print('rolled back   : guard offline-check rc', guard_offline_check(guard_name))
     print('xray after    :', xray_state())
+    # Last, once the table and its boot file are gone: the old snapshot still holds the removed table.
+    print('boot snapshot :', 'retaken from the restored baseline' if refresh_boot_snapshot() else 'pin tool not installed on this node; none taken')
 
 
 def main():
