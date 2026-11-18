@@ -48,9 +48,9 @@ LINEAGES = {
     'cad.arch-gpt.com': '/etc/nginx/archgpt-cad-cert',
 }
 # certbot lineage name -> directory whose `current` symlink points at releases/<name>/{fullchain,privkey}.pem
+# test.arch-gpt.com is deliberately absent: the owner ruled on 2026-11-18 that it must not be touched.
 RELEASES = {
     'agile.arch-gpt.com': '/etc/nginx/archgpt-agile-cert',
-    'test.arch-gpt.com': '/etc/nginx/archgpt-test-cert',
 }
 SELECTED = None                # --only: restrict every action to these lineages
 LOCAL_BLOCK = ('location ^~ /.well-known/acme-challenge/ { root %s; default_type text/plain; '
