@@ -54,7 +54,7 @@ class Builders(unittest.TestCase):
         missing = settings(); del missing['addresses']['USA-LAX-A1']
         self.assertRaises(ValueError, ctl.validate_settings, missing)
 
-    def test_rotation_switch_is_optional_boolean_and_off_means_home_exit(self):
+    def test_rotation_switch_is_optional_boolean_off_by_default_and_off_means_home_exit(self):
         ctl.validate_settings(settings(rotation=False))
         ctl.validate_settings(settings(rotation=True))
         for bad in (0, 1, 'off', None):
@@ -63,7 +63,7 @@ class Builders(unittest.TestCase):
         seen = set()
         for step in range(0, 86_400, 60):                    # a whole rotating day
             now = 1_700_000_000 + step
-            seen.add(ctl.target(pol, now, 'NZL-AKL-A1'))
+            seen.add(ctl.target(pol, now, 'NZL-AKL-A1', True))
             self.assertEqual(ctl.target(pol, now, 'NZL-AKL-A1', False), 'NZL-AKL-A1')
         self.assertEqual(seen, set(rotation.ORDER))          # the same instants do rotate when it is on
 
@@ -136,18 +136,18 @@ class Builders(unittest.TestCase):
         anchor = 1_700_000_000
         pol = ctl.policy(str(uuid.UUID(int=77)), anchor)
         for home in ('USA-IAD-A1', 'NZL-AKL-A1'):
-            self.assertEqual(ctl.target(pol, anchor - 1, home), home)                # before the anchor
+            self.assertEqual(ctl.target(pol, anchor - 1, home, True), home)                # before the anchor
             self.assertEqual(rotation.next_boundary(pol, anchor - 1), anchor)
             for cycle in (0, 1, 500):
                 start = anchor + cycle * 259_200
                 day_end = start + 86_400
                 if cycle:
-                    self.assertEqual(ctl.target(pol, start - 0.001, home), home)     # still home just before the day
+                    self.assertEqual(ctl.target(pol, start - 0.001, home, True), home)     # still home just before the day
                     self.assertEqual(rotation.next_boundary(pol, start - 0.001), start)
                 now, index = start, 0
                 while now < day_end:                                                 # never skipped, fixed order, all day
                     node = ctl.NODES[index % 3]
-                    self.assertEqual(ctl.target(pol, now, home), node)
+                    self.assertEqual(ctl.target(pol, now, home, True), node)
                     end = rotation.next_boundary(pol, now)
                     if end < day_end:
                         self.assertEqual(round((end - now) * 1000), rotation.interval_ms(pol, cycle, index))
@@ -155,11 +155,11 @@ class Builders(unittest.TestCase):
                     else:
                         self.assertEqual(end, day_end)                               # the last stop is cut off at midnight
                         self.assertTrue(0 < end - now <= 537 + 0.0005)
-                    self.assertEqual(ctl.target(pol, end - 0.001, home), node)
+                    self.assertEqual(ctl.target(pol, end - 0.001, home, True), node)
                     now, index = end, index + 1
                 self.assertTrue(240 < index < 420, index)                            # 86400 s / 270 s mean is about 320 stops
                 for later in (day_end, day_end + 60, start + 172_800, start + 259_199.999):   # home for the next two days
-                    self.assertEqual(ctl.target(pol, later, home), home)
+                    self.assertEqual(ctl.target(pol, later, home, True), home)
                     self.assertEqual(rotation.next_boundary(pol, later), start + 259_200)
         self.assertIsNone(rotation.target_at(pol, anchor + 86_400))
         other = ctl.policy(str(uuid.UUID(int=78)), anchor)
@@ -330,8 +330,11 @@ class TwoNodeIntegration(unittest.TestCase):
             now = rotation.next_boundary(pol, now) + 0.5
         raise AssertionError('schedule never reached ' + str(wanted))
 
-    def drive(self, enabled, instant, node='iad', **over):
-        conf = dict(self.settings[node], enabled=list(enabled), **over)
+    def drive(self, enabled, instant, node='iad', rotation=True):
+        conf = dict(self.settings[node], enabled=list(enabled))
+        self.assertNotIn('rotation', conf)
+        if rotation is not None:                             # None: the key is absent, as in a fresh install
+            conf['rotation'] = rotation
         ctl.run(conf, str(self.dir), pid_source=lambda: 'sim', clock=lambda: instant, sleep=lambda _: None, rounds=1)
 
     def test_rotation_end_to_end(self):
@@ -409,7 +412,12 @@ class TwoNodeIntegration(unittest.TestCase):
         self.assertEqual(self.route('iad', '开发专用-005'), 'vless-in -> panai-dev-005-USA-IAD-A1')
         self.assertEqual(self.route('iad', '开发专用-003'), 'vless-in -> panai-dev-003-USA-LAX-A1')   # last 003 request, unchanged
 
-        # Rotation switched off: at the very instant of 003's unreachable LAX stop it leaves locally and works.
+        # Rotation is off unless the settings switch it on: without the key, and with it set to false,
+        # the very instant of 003's unreachable LAX stop leaves locally and works.
+        self.drive([3, 5], self.at('USA-LAX-A1'), rotation=None)
+        self.assertEqual(iad.override('panai-dev-003'), 'panai-dev-003-USA-IAD-A1')
+        self.drive([3, 5], self.at('USA-LAX-A1'))                           # switched on: back on the LAX stop
+        self.assertEqual(iad.override('panai-dev-003'), 'panai-dev-003-USA-LAX-A1')
         self.drive([3, 5], self.at('USA-LAX-A1'), rotation=False)
         self.assertEqual(iad.override('panai-dev-003'), 'panai-dev-003-USA-IAD-A1')
         self.assertEqual(self.fetch('dev3'), 'echo-ok')
