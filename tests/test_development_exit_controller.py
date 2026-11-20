@@ -54,6 +54,19 @@ class Builders(unittest.TestCase):
         missing = settings(); del missing['addresses']['USA-LAX-A1']
         self.assertRaises(ValueError, ctl.validate_settings, missing)
 
+    def test_rotation_switch_is_optional_boolean_and_off_means_home_exit(self):
+        ctl.validate_settings(settings(rotation=False))
+        ctl.validate_settings(settings(rotation=True))
+        for bad in (0, 1, 'off', None):
+            self.assertRaises(ValueError, ctl.validate_settings, settings(rotation=bad))
+        pol = ctl.policy(str(uuid.UUID(int=3)), 1_700_000_000)
+        seen = set()
+        for step in range(0, 86_400, 60):                    # a whole rotating day
+            now = 1_700_000_000 + step
+            seen.add(ctl.target(pol, now, 'NZL-AKL-A1'))
+            self.assertEqual(ctl.target(pol, now, 'NZL-AKL-A1', False), 'NZL-AKL-A1')
+        self.assertEqual(seen, set(rotation.ORDER))          # the same instants do rotate when it is on
+
     def test_nft_has_one_exact_ten_megabit_bucket_per_account_and_direction(self):
         text = ctl.nft_text(settings())
         body = text.split('chain account_out')[1]
@@ -317,8 +330,8 @@ class TwoNodeIntegration(unittest.TestCase):
             now = rotation.next_boundary(pol, now) + 0.5
         raise AssertionError('schedule never reached ' + str(wanted))
 
-    def drive(self, enabled, instant, node='iad'):
-        conf = dict(self.settings[node], enabled=list(enabled))
+    def drive(self, enabled, instant, node='iad', **over):
+        conf = dict(self.settings[node], enabled=list(enabled), **over)
         ctl.run(conf, str(self.dir), pid_source=lambda: 'sim', clock=lambda: instant, sleep=lambda _: None, rounds=1)
 
     def test_rotation_end_to_end(self):
@@ -395,6 +408,12 @@ class TwoNodeIntegration(unittest.TestCase):
         self.assertEqual(self.fetch('dev5'), 'echo-ok')
         self.assertEqual(self.route('iad', '开发专用-005'), 'vless-in -> panai-dev-005-USA-IAD-A1')
         self.assertEqual(self.route('iad', '开发专用-003'), 'vless-in -> panai-dev-003-USA-LAX-A1')   # last 003 request, unchanged
+
+        # Rotation switched off: at the very instant of 003's unreachable LAX stop it leaves locally and works.
+        self.drive([3, 5], self.at('USA-LAX-A1'), rotation=False)
+        self.assertEqual(iad.override('panai-dev-003'), 'panai-dev-003-USA-IAD-A1')
+        self.assertEqual(self.fetch('dev3'), 'echo-ok')
+        self.assertEqual(self.route('iad', '开发专用-003'), 'vless-in -> panai-dev-003-USA-IAD-A1')
 
         # Negative: an override naming a balancer that does not exist must not pass silently.
         with self.assertRaises(RuntimeError):

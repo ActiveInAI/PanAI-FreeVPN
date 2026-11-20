@@ -11,7 +11,9 @@ to a private balancer; the balancer is overridden to the exit that the shared
 deterministic schedule names. Every third day is a rotating day: for 24 hours
 each account keeps moving LAX -> AKL -> IAD (3 to 537 seconds per node,
 millisecond resolution, no skipping); on the two days in between the schedule
-names no node and the account exits from the node it connected to. The local exit is a marked freedom
+names no node and the account exits from the node it connected to. With the
+optional setting "rotation": false (owner decision 2026-11-20) every day is such
+a day: nothing rotates, the 10 Mbps buckets stay. The local exit is a marked freedom
 outbound; a remote exit is a marked relay to the sibling node, which always
 exits locally and never forwards again. Marks feed per-account nft buckets.
 
@@ -40,6 +42,7 @@ NODES = list(rotation.ORDER)
 NUMBERS = range(1, 17)
 RELAY_TAG = 'panai-dev-relay'
 LEGACY_TAG = 'panai-private-rate-003'
+OPTIONAL_KEYS = {'rotation'}           # absent means rotation is on
 SETTINGS_KEYS = {'schema', 'node', 'anchor_unix', 'enabled', 'api', 'xray', 'xray_config', 'addresses', 'relay', 'marks', 'local_exit'}
 RELAY_KEYS = {'port', 'tls', 'server_name', 'certificate', 'key', 'ids'}
 UUID = re.compile(r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}')
@@ -75,8 +78,10 @@ def relay_user(number):
 
 
 def validate_settings(settings):
-    if not isinstance(settings, dict) or set(settings) != SETTINGS_KEYS or settings['schema'] != 1:
+    if not isinstance(settings, dict) or set(settings) - OPTIONAL_KEYS != SETTINGS_KEYS or settings['schema'] != 1:
         raise ValueError('Unrecognized development exit settings')
+    if type(settings.get('rotation', True)) is not bool:
+        raise ValueError('Invalid rotation switch')
     if settings['node'] not in NODES or set(settings['addresses']) != set(NODES):
         raise ValueError('Node inventory differs from the approved rotation order')
     if any(not isinstance(a, str) or not IPV4.fullmatch(a) for a in settings['addresses'].values()):
@@ -145,9 +150,10 @@ def policy(uid, anchor):
                               'bandwidth_bps': rotation.LIMIT_BPS})
 
 
-def target(pol, now, home):
-    # Outside a rotating day (and before the anchor) the account exits from this node itself.
-    return rotation.target_at(pol, now) or home
+def target(pol, now, home, rotating=True):
+    # Outside a rotating day (and before the anchor), or with rotation switched off,
+    # the account exits from this node itself.
+    return (rotation.target_at(pol, now) if rotating else None) or home
 
 
 def nft_text(settings):
@@ -346,7 +352,9 @@ def run(settings, workdir, pid_source=xray_pid, clock=time.time, sleep=time.slee
     known = accounts(json.loads(Path(settings['xray_config']).read_text()))
     policies = {n: policy(known[n], settings['anchor_unix']) for n in settings['enabled']}
     applied, pid, checked = {}, None, 0.0
-    print('development exit controller: node %s, %d account(s) enabled' % (settings['node'], len(policies)), file=sys.stderr, flush=True)
+    rotating = settings.get('rotation', True)
+    print('development exit controller: node %s, %d account(s) enabled, rotation %s' % (
+        settings['node'], len(policies), 'on' if rotating else 'off'), file=sys.stderr, flush=True)
     while rounds is None or rounds > 0:
         if rounds is not None:
             rounds -= 1
@@ -362,11 +370,11 @@ def run(settings, workdir, pid_source=xray_pid, clock=time.time, sleep=time.slee
             now = clock()
             wake = now + 5
             for number, pol in policies.items():
-                goal = target(pol, now, settings['node'])
+                goal = target(pol, now, settings['node'], rotating)
                 if applied.get(number) != goal:
                     api.select(number, goal)
                     applied[number] = goal
-                if now >= pol['anchor_unix']:
+                if rotating and now >= pol['anchor_unix']:
                     wake = min(wake, rotation.next_boundary(pol, now))
             sleep(max(0.001, wake - clock()))
         except Exception as error:  # keep serving; never exit on a transient API failure
