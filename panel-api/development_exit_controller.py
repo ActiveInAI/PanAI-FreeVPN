@@ -8,10 +8,10 @@ and Xray is never restarted. Client devices and subscriptions are untouched.
 
 For an enabled account the node keeps one routing rule that sends the account
 to a private balancer; the balancer is overridden to the exit that the shared
-deterministic schedule names. Every third day each account makes one lap
-LAX -> AKL -> IAD (3 to 537 seconds per node, millisecond resolution, no
-skipping); between laps the schedule names no node and the account exits from
-the node it connected to. The local exit is a marked freedom
+deterministic schedule names. Every third day is a rotating day: for 24 hours
+each account keeps moving LAX -> AKL -> IAD (3 to 537 seconds per node,
+millisecond resolution, no skipping); on the two days in between the schedule
+names no node and the account exits from the node it connected to. The local exit is a marked freedom
 outbound; a remote exit is a marked relay to the sibling node, which always
 exits locally and never forwards again. Marks feed per-account nft buckets.
 
@@ -138,15 +138,15 @@ def accounts(xray_config):
 
 
 def policy(uid, anchor):
-    return rotation.validate({'schema': 3, 'subject_sha256': hashlib.sha256(uid.lower().encode()).hexdigest(),
-                              'anchor_unix': anchor, 'period_ms': rotation.PERIOD_MS,
+    return rotation.validate({'schema': 4, 'subject_sha256': hashlib.sha256(uid.lower().encode()).hexdigest(),
+                              'anchor_unix': anchor, 'period_ms': rotation.PERIOD_MS, 'active_ms': rotation.ACTIVE_MS,
                               'interval_min_ms': rotation.MIN_INTERVAL_MS, 'interval_max_ms': rotation.MAX_INTERVAL_MS,
                               'order': list(rotation.ORDER), 'skip_unavailable': False,
                               'bandwidth_bps': rotation.LIMIT_BPS})
 
 
 def target(pol, now, home):
-    # Outside a lap (and before the anchor) the account exits from this node itself.
+    # Outside a rotating day (and before the anchor) the account exits from this node itself.
     return rotation.target_at(pol, now) or home
 
 
