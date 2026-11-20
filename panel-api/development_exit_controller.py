@@ -8,8 +8,10 @@ and Xray is never restarted. Client devices and subscriptions are untouched.
 
 For an enabled account the node keeps one routing rule that sends the account
 to a private balancer; the balancer is overridden to the exit that the shared
-deterministic schedule names (LAX -> AKL -> IAD, 13 to 37 minutes per slot,
-millisecond resolution, no skipping). The local exit is a marked freedom
+deterministic schedule names. Every third day each account makes one lap
+LAX -> AKL -> IAD (3 to 537 seconds per node, millisecond resolution, no
+skipping); between laps the schedule names no node and the account exits from
+the node it connected to. The local exit is a marked freedom
 outbound; a remote exit is a marked relay to the sibling node, which always
 exits locally and never forwards again. Marks feed per-account nft buckets.
 
@@ -136,16 +138,16 @@ def accounts(xray_config):
 
 
 def policy(uid, anchor):
-    return rotation.validate({'schema': 2, 'subject_sha256': hashlib.sha256(uid.lower().encode()).hexdigest(),
-                              'anchor_unix': anchor,
+    return rotation.validate({'schema': 3, 'subject_sha256': hashlib.sha256(uid.lower().encode()).hexdigest(),
+                              'anchor_unix': anchor, 'period_ms': rotation.PERIOD_MS,
                               'interval_min_ms': rotation.MIN_INTERVAL_MS, 'interval_max_ms': rotation.MAX_INTERVAL_MS,
                               'order': list(rotation.ORDER), 'skip_unavailable': False,
                               'bandwidth_bps': rotation.LIMIT_BPS})
 
 
-def target(pol, now):
-    # Before the anchor every account waits on the first node of the order.
-    return rotation.target_at(pol, now) or NODES[0]
+def target(pol, now, home):
+    # Outside a lap (and before the anchor) the account exits from this node itself.
+    return rotation.target_at(pol, now) or home
 
 
 def nft_text(settings):
@@ -360,7 +362,7 @@ def run(settings, workdir, pid_source=xray_pid, clock=time.time, sleep=time.slee
             now = clock()
             wake = now + 5
             for number, pol in policies.items():
-                goal = target(pol, now)
+                goal = target(pol, now, settings['node'])
                 if applied.get(number) != goal:
                     api.select(number, goal)
                     applied[number] = goal

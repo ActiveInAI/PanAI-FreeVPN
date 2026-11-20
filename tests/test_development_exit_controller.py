@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Server-side exit rotation: pure builders plus a real-Xray two-node integration run."""
 import copy
+import datetime
 import importlib.util
 import json
 import os
@@ -116,20 +117,50 @@ class Builders(unittest.TestCase):
         config['inbounds'][1]['settings']['clients'][4]['id'] = str(uuid.uuid4())
         self.assertRaises(ValueError, ctl.accounts, config)
 
-    def test_schedule_never_skips_and_is_identical_on_every_node(self):
-        pol = ctl.policy(str(uuid.UUID(int=77)), 1_700_000_000)
-        now, seen = 1_700_000_000.0, []
-        for _ in range(60):
-            seen.append(ctl.target(pol, now + 0.001))
-            end = rotation.next_boundary(pol, now + 0.001)
-            self.assertTrue(13 * 60 <= end - now <= 37 * 60 + 0.001)
-            self.assertNotEqual(round((end - now) * 1000) % 1000, None)
-            now = end
-        self.assertEqual(seen, [ctl.NODES[i % 3] for i in range(60)])
-        self.assertEqual(ctl.target(pol, 1_699_999_999), 'USA-LAX-A1')      # before the anchor
-        other = ctl.policy(str(uuid.UUID(int=78)), 1_700_000_000)
+    def test_one_lap_every_third_day_then_home_until_the_next_one(self):
+        self.assertEqual((rotation.MIN_INTERVAL_MS, rotation.MAX_INTERVAL_MS, rotation.PERIOD_MS), (3_000, 537_000, 259_200_000))
+        anchor = 1_700_000_000
+        pol = ctl.policy(str(uuid.UUID(int=77)), anchor)
+        for home in ('USA-IAD-A1', 'NZL-AKL-A1'):
+            self.assertEqual(ctl.target(pol, anchor - 1, home), home)                # before the anchor
+            self.assertEqual(rotation.next_boundary(pol, anchor - 1), anchor)
+            for lap in (0, 1, 2, 500):
+                start = anchor + lap * 259_200
+                if lap:
+                    self.assertEqual(ctl.target(pol, start - 0.001, home), home)     # still home just before the lap
+                    self.assertEqual(rotation.next_boundary(pol, start - 0.001), start)
+                now = start
+                for index, node in enumerate(ctl.NODES):                             # never skipped, fixed order
+                    self.assertEqual(ctl.target(pol, now, home), node)
+                    end = rotation.next_boundary(pol, now)
+                    self.assertEqual(round((end - now) * 1000), rotation.interval_ms(pol, lap * 3 + index))
+                    self.assertTrue(3 <= end - now <= 537 + 0.0005)
+                    self.assertEqual(ctl.target(pol, end - 0.001, home), node)
+                    now = end
+                self.assertTrue(9 <= now - start <= 1611.001)
+                for later in (now, now + 60, start + 1612, start + 129_600, start + 259_199.999):  # home for the rest of the three days
+                    self.assertEqual(ctl.target(pol, later, home), home)
+                    self.assertEqual(rotation.next_boundary(pol, later), start + 259_200)
+        self.assertIsNone(rotation.target_at(pol, anchor + 3600))
+        other = ctl.policy(str(uuid.UUID(int=78)), anchor)
         self.assertNotEqual([rotation.interval_ms(pol, s) for s in range(8)], [rotation.interval_ms(other, s) for s in range(8)])
         self.assertTrue(any(rotation.interval_ms(pol, s) % 1000 for s in range(8)))   # millisecond, not whole seconds
+        spread = [rotation.interval_ms(pol, s) for s in range(3000)]
+        self.assertTrue(3_000 <= min(spread) < 4_000 and 536_000 < max(spread) <= 537_000)
+
+    def test_production_anchor_laps_fall_on_tuesday_friday_monday(self):
+        zone = datetime.timezone(datetime.timedelta(hours=8))
+        pol = ctl.policy(str(uuid.UUID(int=79)), 1_794_844_800)
+        starts = [datetime.datetime.fromtimestamp(rotation.next_boundary(pol, 1_794_844_800 - 1 + lap * 259_200), zone) for lap in range(4)]
+        self.assertEqual([s.strftime('%Y-%m-%d %a %H:%M:%S') for s in starts],
+                         ['2026-11-17 Tue 00:00:00', '2026-11-20 Fri 00:00:00', '2026-11-23 Mon 00:00:00', '2026-11-26 Thu 00:00:00'])
+
+    def test_policy_rejects_any_other_interval_period_or_skipping(self):
+        pol = ctl.policy(str(uuid.UUID(int=80)), 1_700_000_000)
+        for key, value in [('interval_min_ms', 780_000), ('interval_max_ms', 2_220_000), ('period_ms', 172_800_000),
+                           ('period_ms', 259_200), ('skip_unavailable', True), ('schema', 2), ('bandwidth_bps', 100_000_000)]:
+            self.assertRaises(ValueError, rotation.validate, dict(pol, **{key: value}))
+        self.assertRaises(ValueError, rotation.validate, {k: v for k, v in pol.items() if k != 'period_ms'})
 
 
 class Echo(BaseHTTPRequestHandler):
@@ -259,13 +290,13 @@ class TwoNodeIntegration(unittest.TestCase):
         pol = ctl.policy(self.ids[3], 1_700_000_000)
         now = 1_700_000_000.5
         for _ in range(9):
-            if ctl.target(pol, now) == wanted:
+            if rotation.target_at(pol, now) == wanted:
                 return now
             now = rotation.next_boundary(pol, now) + 0.5
-        raise AssertionError('schedule never reached ' + wanted)
+        raise AssertionError('schedule never reached ' + str(wanted))
 
-    def drive(self, enabled, instant):
-        conf = dict(self.settings['iad'], enabled=list(enabled))
+    def drive(self, enabled, instant, node='iad'):
+        conf = dict(self.settings[node], enabled=list(enabled))
         ctl.run(conf, str(self.dir), pid_source=lambda: 'sim', clock=lambda: instant, sleep=lambda _: None, rounds=1)
 
     def test_rotation_end_to_end(self):
@@ -298,6 +329,19 @@ class TwoNodeIntegration(unittest.TestCase):
         self.assertEqual(self.route('iad', '开发专用-003'), 'vless-in -> panai-dev-003-NZL-AKL-A1')
         self.assertEqual(self.route('akl', 'panai-dev-relay-003'), 'panai-dev-relay -> panai-dev-003-NZL-AKL-A1')
         self.assertEqual(self.count('akl', 'panai-dev-relay-003'), before + 1)
+
+        # Between laps: each node sends the account out locally, whatever the last stop was.
+        self.drive([3], self.at(None))
+        self.assertEqual(iad.override('panai-dev-003'), 'panai-dev-003-USA-IAD-A1')
+        before = self.count('akl', 'panai-dev-relay-003')
+        self.assertEqual(self.fetch('dev3'), 'echo-ok')
+        self.assertEqual(self.route('iad', '开发专用-003'), 'vless-in -> panai-dev-003-USA-IAD-A1')
+        self.assertEqual(self.count('akl', 'panai-dev-relay-003'), before)
+        self.drive([3], self.at(None), node='akl')
+        self.assertEqual(akl.override('panai-dev-003'), 'panai-dev-003-NZL-AKL-A1')
+        self.drive([3], self.at('USA-IAD-A1'), node='akl')                 # the same lap is seen from the sibling
+        self.assertEqual(akl.override('panai-dev-003'), 'panai-dev-003-USA-IAD-A1')
+        self.drive([3], self.at('NZL-AKL-A1'))                             # back on the AKL stop before the next step
 
         # IAD slot: local exit, the sibling sees nothing new.
         self.drive([3], self.at('USA-IAD-A1'))
