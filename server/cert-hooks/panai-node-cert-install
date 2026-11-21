@@ -1,14 +1,16 @@
 #!/usr/bin/env python3
-"""Deploy hook: install a renewed node certificate (sub.ko.tw.cn) on this node, then on the sibling.
+"""Deploy hook: install a renewed node certificate (sub.ko.tw.cn) on this node, then on each sibling.
 
 Installing the files makes each node's own watcher restart Xray to load them, so
-the sibling is updated only after this node's Xray is back, never both at once.
+a sibling is updated only after the node before it has Xray running again:
+never two nodes at once.
 Prints stages only; never key material.
 """
 import os, subprocess, sys, time
 LINEAGE = 'sub.ko.tw.cn'
 TARGET = '/etc/panai-cert'
-SIBLINGS = [('NZL-AKL-A1', '194.5.147.41', '/root/.ssh/panai-panel-nodes')]
+SIBLINGS = [('NZL-AKL-A1', '194.5.147.41', '/root/.ssh/panai-panel-nodes'),
+            ('USA-LAX-A1', '93.179.112.188', '/root/.ssh/panai-panel-nodes')]
 
 lineage = os.environ.get('RENEWED_LINEAGE', '')
 if os.path.basename(lineage) != LINEAGE:
@@ -73,6 +75,12 @@ for name, data, mode in (('privkey.pem', key, 0o600), ('fullchain.pem', full, 0o
 print('installed')
 PY
 '''
+def sibling_ready(address, identity):
+    done = run(['ssh', '-i', identity, '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', 'root@' + address,
+                'systemctl show xray -p ActiveState -p SubState --value'], data=b'', timeout=30)
+    return done.returncode == 0 and done.stdout.decode().split() == ['active', 'running']
+
+
 failed = []
 for code, address, identity in SIBLINGS:
     done = run(['ssh', '-i', identity, '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', 'root@' + address, REMOTE],
@@ -81,5 +89,15 @@ for code, address, identity in SIBLINGS:
     print('node certificate hook: sibling %s %s' % (code, 'installed' if ok else 'FAILED'), flush=True)
     if not ok:
         failed.append(code)
+        continue
+    # The sibling's watcher now restarts its Xray; the next node waits until it is back.
+    time.sleep(8)
+    deadline = time.time() + 150
+    while time.time() < deadline and not sibling_ready(address, identity):
+        time.sleep(3)
+    if not sibling_ready(address, identity):
+        print('node certificate hook: sibling %s Xray not running after the refresh; remaining nodes left on the previous certificate' % code, flush=True)
+        failed.append(code)
+        break
 if failed:
     sys.exit('node certificate hook: sibling install failed: ' + ', '.join(failed))
