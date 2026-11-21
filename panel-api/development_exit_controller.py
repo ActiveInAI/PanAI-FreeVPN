@@ -9,7 +9,7 @@ and Xray is never restarted. Client devices and subscriptions are untouched.
 For an enabled account the node keeps one routing rule that sends the account
 to a private balancer; the balancer is overridden to the exit that the shared
 deterministic schedule names. Every third day is a rotating day: for 24 hours
-each account keeps moving LAX -> AKL -> IAD (3 to 537 seconds per node,
+each account keeps moving LAX -> AKL -> IAD (3 to 7537 seconds per node,
 millisecond resolution, no skipping); on the two days in between the schedule
 names no node and the account exits from the node it connected to. The rotation
 is off by default (owner decision 2026-11-20): it only runs while the settings
@@ -144,7 +144,7 @@ def accounts(xray_config):
 
 
 def policy(uid, anchor):
-    return rotation.validate({'schema': 4, 'subject_sha256': hashlib.sha256(uid.lower().encode()).hexdigest(),
+    return rotation.validate({'schema': 5, 'subject_sha256': hashlib.sha256(uid.lower().encode()).hexdigest(),
                               'anchor_unix': anchor, 'period_ms': rotation.PERIOD_MS, 'active_ms': rotation.ACTIVE_MS,
                               'interval_min_ms': rotation.MIN_INTERVAL_MS, 'interval_max_ms': rotation.MAX_INTERVAL_MS,
                               'order': list(rotation.ORDER), 'skip_unavailable': False,

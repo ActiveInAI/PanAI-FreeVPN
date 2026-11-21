@@ -132,7 +132,7 @@ class Builders(unittest.TestCase):
 
     def test_rotating_day_every_third_day_then_home_for_two_days(self):
         self.assertEqual((rotation.MIN_INTERVAL_MS, rotation.MAX_INTERVAL_MS, rotation.PERIOD_MS, rotation.ACTIVE_MS),
-                         (3_000, 537_000, 259_200_000, 86_400_000))
+                         (3_000, 7_537_000, 259_200_000, 86_400_000))
         anchor = 1_700_000_000
         pol = ctl.policy(str(uuid.UUID(int=77)), anchor)
         for home in ('USA-IAD-A1', 'NZL-AKL-A1'):
@@ -151,13 +151,13 @@ class Builders(unittest.TestCase):
                     end = rotation.next_boundary(pol, now)
                     if end < day_end:
                         self.assertEqual(round((end - now) * 1000), rotation.interval_ms(pol, cycle, index))
-                        self.assertTrue(3 <= end - now <= 537 + 0.0005)
+                        self.assertTrue(3 <= end - now <= 7537 + 0.0005)
                     else:
                         self.assertEqual(end, day_end)                               # the last stop is cut off at midnight
-                        self.assertTrue(0 < end - now <= 537 + 0.0005)
+                        self.assertTrue(0 < end - now <= 7537 + 0.0005)
                     self.assertEqual(ctl.target(pol, end - 0.001, home, True), node)
                     now, index = end, index + 1
-                self.assertTrue(240 < index < 420, index)                            # 86400 s / 270 s mean is about 320 stops
+                self.assertTrue(10 < index < 40, index)                              # 86400 s / 3770 s mean is about 23 stops
                 for later in (day_end, day_end + 60, start + 172_800, start + 259_199.999):   # home for the next two days
                     self.assertEqual(ctl.target(pol, later, home, True), home)
                     self.assertEqual(rotation.next_boundary(pol, later), start + 259_200)
@@ -167,29 +167,30 @@ class Builders(unittest.TestCase):
         self.assertNotEqual([rotation.interval_ms(pol, 0, s) for s in range(8)], [rotation.interval_ms(pol, 1, s) for s in range(8)])
         self.assertTrue(any(rotation.interval_ms(pol, 0, s) % 1000 for s in range(8)))   # millisecond, not whole seconds
         spread = [rotation.interval_ms(pol, 0, s) for s in range(3000)]
-        self.assertTrue(3_000 <= min(spread) < 4_000 and 536_000 < max(spread) <= 537_000)
+        self.assertTrue(3_000 <= min(spread) < 33_000 and 7_507_000 < max(spread) <= 7_537_000)
 
-    def test_production_anchor_rotates_on_tuesday_friday_monday(self):
+    def test_production_anchor_rotates_for_24_hours_from_2026_11_21_1708_every_third_day(self):
+        # The owner started the rotation "now" on 2026-11-21 at 17:08 Beijing time; the windows are not calendar days.
         zone = datetime.timezone(datetime.timedelta(hours=8))
-        pol = ctl.policy(str(uuid.UUID(int=79)), 1_794_844_800)
+        pol = ctl.policy(str(uuid.UUID(int=79)), 1_795_252_080)
 
         def at(*when):
             return datetime.datetime(*when, tzinfo=zone).timestamp()
 
-        rotating = {(2026, 11, 17): True, (2026, 11, 18): False, (2026, 11, 19): False, (2026, 11, 20): True, (2026, 11, 21): False,
-                    (2026, 11, 22): False, (2026, 11, 23): True, (2026, 11, 24): False, (2026, 11, 26): True}
-        for day, expected in rotating.items():
-            for clock in ((0, 0, 0), (12, 0, 0), (23, 59, 59)):
-                self.assertEqual(rotation.target_at(pol, at(*day, *clock)) is not None, expected, (day, clock))
-        self.assertEqual([datetime.datetime(*d).strftime('%a') for d, on in rotating.items() if on], ['Tue', 'Fri', 'Mon', 'Thu'])
-        self.assertEqual(rotation.next_boundary(pol, at(2026, 11, 21, 12, 0, 0)), at(2026, 11, 23, 0, 0, 0))
-        self.assertLessEqual(rotation.next_boundary(pol, at(2026, 11, 20, 23, 59, 59)), at(2026, 11, 21, 0, 0, 0))
+        self.assertEqual(at(2026, 11, 21, 17, 8, 0), 1_795_252_080)
+        rotating = {(2026, 11, 21, 17, 7, 59): False, (2026, 11, 21, 17, 8, 0): True, (2026, 11, 22, 3, 0, 0): True, (2026, 11, 22, 17, 7, 59): True,
+                    (2026, 11, 22, 17, 8, 0): False, (2026, 11, 23, 12, 0, 0): False, (2026, 11, 24, 17, 7, 59): False, (2026, 11, 24, 17, 8, 0): True,
+                    (2026, 11, 25, 17, 7, 59): True, (2026, 11, 25, 17, 8, 0): False, (2026, 11, 27, 17, 8, 0): True, (2026, 11, 30, 18, 0, 0): True}
+        for moment, expected in rotating.items():
+            self.assertEqual(rotation.target_at(pol, at(*moment)) is not None, expected, moment)
+        self.assertEqual(rotation.next_boundary(pol, at(2026, 11, 23, 12, 0, 0)), at(2026, 11, 24, 17, 8, 0))
+        self.assertLessEqual(rotation.next_boundary(pol, at(2026, 11, 22, 17, 7, 59)), at(2026, 11, 22, 17, 8, 0))
 
     def test_policy_rejects_any_other_interval_period_or_skipping(self):
         pol = ctl.policy(str(uuid.UUID(int=80)), 1_700_000_000)
-        for key, value in [('interval_min_ms', 780_000), ('interval_max_ms', 2_220_000), ('interval_max_ms', 237_000),
+        for key, value in [('interval_min_ms', 780_000), ('interval_max_ms', 2_220_000), ('interval_max_ms', 537_000),
                            ('period_ms', 172_800_000), ('active_ms', 259_200_000), ('active_ms', 1_611_000),
-                           ('skip_unavailable', True), ('schema', 3), ('bandwidth_bps', 100_000_000)]:
+                           ('skip_unavailable', True), ('schema', 3), ('schema', 4), ('bandwidth_bps', 100_000_000)]:
             self.assertRaises(ValueError, rotation.validate, dict(pol, **{key: value}))
         for missing in ('period_ms', 'active_ms'):
             self.assertRaises(ValueError, rotation.validate, {k: v for k, v in pol.items() if k != missing})
