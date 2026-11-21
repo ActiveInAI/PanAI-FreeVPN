@@ -61,7 +61,7 @@ class Builders(unittest.TestCase):
             self.assertRaises(ValueError, ctl.validate_settings, settings(rotation=bad))
         pol = ctl.policy(str(uuid.UUID(int=3)), 1_700_000_000)
         seen = set()
-        for step in range(0, 86_400, 60):                    # a whole rotating day
+        for step in range(0, 86_400, 60):                    # a whole day
             now = 1_700_000_000 + step
             seen.add(ctl.target(pol, now, 'NZL-AKL-A1', True))
             self.assertEqual(ctl.target(pol, now, 'NZL-AKL-A1', False), 'NZL-AKL-A1')
@@ -130,47 +130,52 @@ class Builders(unittest.TestCase):
         config['inbounds'][1]['settings']['clients'][4]['id'] = str(uuid.uuid4())
         self.assertRaises(ValueError, ctl.accounts, config)
 
-    def test_rotating_day_every_third_day_then_home_for_two_days(self):
-        self.assertEqual((rotation.MIN_INTERVAL_MS, rotation.MAX_INTERVAL_MS, rotation.PERIOD_MS, rotation.ACTIVE_MS),
-                         (3_000, 7_537_000, 259_200_000, 86_400_000))
+    def test_rotation_never_stops_keeps_the_order_and_has_no_fixed_time(self):
+        self.assertEqual((rotation.MIN_INTERVAL_MS, rotation.MAX_INTERVAL_MS), (3_000, 7_537_000))
+        self.assertFalse(hasattr(rotation, 'PERIOD_MS') or hasattr(rotation, 'ACTIVE_MS'))     # no rotating days any more
         anchor = 1_700_000_000
         pol = ctl.policy(str(uuid.UUID(int=77)), anchor)
         for home in ('USA-IAD-A1', 'NZL-AKL-A1'):
-            self.assertEqual(ctl.target(pol, anchor - 1, home, True), home)                # before the anchor
+            self.assertEqual(ctl.target(pol, anchor - 1, home, True), home)                    # before the anchor
             self.assertEqual(rotation.next_boundary(pol, anchor - 1), anchor)
-            for cycle in (0, 1, 500):
-                start = anchor + cycle * 259_200
-                day_end = start + 86_400
-                if cycle:
-                    self.assertEqual(ctl.target(pol, start - 0.001, home, True), home)     # still home just before the day
-                    self.assertEqual(rotation.next_boundary(pol, start - 0.001), start)
-                now, index = start, 0
-                while now < day_end:                                                 # never skipped, fixed order, all day
-                    node = ctl.NODES[index % 3]
-                    self.assertEqual(ctl.target(pol, now, home, True), node)
-                    end = rotation.next_boundary(pol, now)
-                    if end < day_end:
-                        self.assertEqual(round((end - now) * 1000), rotation.interval_ms(pol, cycle, index))
-                        self.assertTrue(3 <= end - now <= 7537 + 0.0005)
-                    else:
-                        self.assertEqual(end, day_end)                               # the last stop is cut off at midnight
-                        self.assertTrue(0 < end - now <= 7537 + 0.0005)
-                    self.assertEqual(ctl.target(pol, end - 0.001, home, True), node)
-                    now, index = end, index + 1
-                self.assertTrue(10 < index < 40, index)                              # 86400 s / 3770 s mean is about 23 stops
-                for later in (day_end, day_end + 60, start + 172_800, start + 259_199.999):   # home for the next two days
-                    self.assertEqual(ctl.target(pol, later, home, True), home)
-                    self.assertEqual(rotation.next_boundary(pol, later), start + 259_200)
-        self.assertIsNone(rotation.target_at(pol, anchor + 86_400))
+        now, index, boundaries = anchor, 0, []
+        while now < anchor + 10 * 86_400:                                   # ten days: never skipped, fixed order, never home
+            node = ctl.NODES[index % 3]
+            self.assertEqual(ctl.target(pol, now, 'home', True), node)
+            end = rotation.next_boundary(pol, now)
+            self.assertEqual(round((end - now) * 1000), rotation.interval_ms(pol, index))
+            self.assertTrue(3 <= end - now <= 7537 + 0.0005)
+            self.assertEqual(ctl.target(pol, end - 0.001, 'home', True), node)
+            boundaries.append(end)
+            now, index = end, index + 1
+        self.assertTrue(150 < index < 310, index)                           # 864000 s / 3770 s mean is about 229 stops
+        # Nothing happens at the former window edges: no switch at any whole day after the anchor.
+        for day in range(1, 11):
+            edge = anchor + day * 86_400
+            self.assertNotIn(edge, boundaries)
+            self.assertEqual(rotation.target_at(pol, edge - 0.001), rotation.target_at(pol, edge))
+            self.assertIsNotNone(rotation.target_at(pol, edge + 43_200))
+        # Years later the answer is still the plain sum of the stops, with or without the in-process speed-up.
+        far = anchor + 3 * 365 * 86_400 + 12_345.678
+        total, count = 0, 0
+        while total <= round((far - anchor) * 1000):
+            total += rotation.interval_ms(pol, count)
+            count += 1
+        self.assertEqual(rotation.target_at(pol, far), ctl.NODES[(count - 1) % 3])
+        self.assertEqual(rotation.next_boundary(pol, far), anchor + total / 1000)
+        rotation._ENDS.clear()                                              # as after a restart
+        self.assertEqual((rotation.target_at(pol, far), rotation.next_boundary(pol, far)), (ctl.NODES[(count - 1) % 3], anchor + total / 1000))
+        self.assertEqual(rotation.target_at(pol, anchor + 5), ctl.NODES[0])                    # earlier instants still resolve afterwards
         other = ctl.policy(str(uuid.UUID(int=78)), anchor)
-        self.assertNotEqual([rotation.interval_ms(pol, 0, s) for s in range(8)], [rotation.interval_ms(other, 0, s) for s in range(8)])
-        self.assertNotEqual([rotation.interval_ms(pol, 0, s) for s in range(8)], [rotation.interval_ms(pol, 1, s) for s in range(8)])
-        self.assertTrue(any(rotation.interval_ms(pol, 0, s) % 1000 for s in range(8)))   # millisecond, not whole seconds
-        spread = [rotation.interval_ms(pol, 0, s) for s in range(3000)]
+        moved = ctl.policy(str(uuid.UUID(int=77)), anchor + 60)
+        self.assertNotEqual([rotation.interval_ms(pol, s) for s in range(8)], [rotation.interval_ms(other, s) for s in range(8)])
+        self.assertNotEqual([rotation.interval_ms(pol, s) for s in range(8)], [rotation.interval_ms(moved, s) for s in range(8)])
+        self.assertTrue(any(rotation.interval_ms(pol, s) % 1000 for s in range(8)))             # millisecond, not whole seconds
+        spread = [rotation.interval_ms(pol, s) for s in range(3000)]
         self.assertTrue(3_000 <= min(spread) < 33_000 and 7_507_000 < max(spread) <= 7_537_000)
 
-    def test_production_anchor_rotates_for_24_hours_from_2026_11_21_1708_every_third_day(self):
-        # The owner started the rotation "now" on 2026-11-21 at 17:08 Beijing time; the windows are not calendar days.
+    def test_production_anchor_rotates_without_end_from_2026_11_21_1708(self):
+        # The owner started the rotation at 17:08 Beijing time on 2026-11-21 and then ruled out any fixed time of day.
         zone = datetime.timezone(datetime.timedelta(hours=8))
         pol = ctl.policy(str(uuid.UUID(int=79)), 1_795_252_080)
 
@@ -178,22 +183,21 @@ class Builders(unittest.TestCase):
             return datetime.datetime(*when, tzinfo=zone).timestamp()
 
         self.assertEqual(at(2026, 11, 21, 17, 8, 0), 1_795_252_080)
-        rotating = {(2026, 11, 21, 17, 7, 59): False, (2026, 11, 21, 17, 8, 0): True, (2026, 11, 22, 3, 0, 0): True, (2026, 11, 22, 17, 7, 59): True,
-                    (2026, 11, 22, 17, 8, 0): False, (2026, 11, 23, 12, 0, 0): False, (2026, 11, 24, 17, 7, 59): False, (2026, 11, 24, 17, 8, 0): True,
-                    (2026, 11, 25, 17, 7, 59): True, (2026, 11, 25, 17, 8, 0): False, (2026, 11, 27, 17, 8, 0): True, (2026, 11, 30, 18, 0, 0): True}
-        for moment, expected in rotating.items():
-            self.assertEqual(rotation.target_at(pol, at(*moment)) is not None, expected, moment)
-        self.assertEqual(rotation.next_boundary(pol, at(2026, 11, 23, 12, 0, 0)), at(2026, 11, 24, 17, 8, 0))
-        self.assertLessEqual(rotation.next_boundary(pol, at(2026, 11, 22, 17, 7, 59)), at(2026, 11, 22, 17, 8, 0))
+        self.assertIsNone(rotation.target_at(pol, at(2026, 11, 21, 17, 7, 59)))
+        for moment in ((2026, 11, 21, 17, 8, 0), (2026, 11, 22, 17, 8, 0), (2026, 11, 22, 18, 0, 0), (2026, 11, 23, 12, 0, 0),
+                       (2026, 11, 24, 3, 0, 0), (2026, 12, 31, 23, 59, 59), (2027, 6, 1, 9, 0, 0)):
+            self.assertIn(rotation.target_at(pol, at(*moment)), rotation.ORDER, moment)
+        for day in range(1, 40):                                            # 17:08 is not a boundary on any later day
+            edge = 1_795_252_080 + day * 86_400
+            self.assertNotEqual(rotation.next_boundary(pol, edge - 0.001), edge)
 
     def test_policy_rejects_any_other_interval_period_or_skipping(self):
         pol = ctl.policy(str(uuid.UUID(int=80)), 1_700_000_000)
         for key, value in [('interval_min_ms', 780_000), ('interval_max_ms', 2_220_000), ('interval_max_ms', 537_000),
-                           ('period_ms', 172_800_000), ('active_ms', 259_200_000), ('active_ms', 1_611_000),
-                           ('skip_unavailable', True), ('schema', 3), ('schema', 4), ('bandwidth_bps', 100_000_000)]:
+                           ('period_ms', 259_200_000), ('active_ms', 86_400_000),            # the former window fields are refused
+                           ('skip_unavailable', True), ('schema', 4), ('schema', 5), ('bandwidth_bps', 100_000_000)]:
             self.assertRaises(ValueError, rotation.validate, dict(pol, **{key: value}))
-        for missing in ('period_ms', 'active_ms'):
-            self.assertRaises(ValueError, rotation.validate, {k: v for k, v in pol.items() if k != missing})
+        self.assertRaises(ValueError, rotation.validate, {k: v for k, v in pol.items() if k != 'anchor_unix'})
 
 
 class Echo(BaseHTTPRequestHandler):
@@ -321,9 +325,9 @@ class TwoNodeIntegration(unittest.TestCase):
     def at(self, wanted):
         """A wall-clock instant at which account 003 is scheduled on `wanted`."""
         pol = ctl.policy(self.ids[3], 1_700_000_000)
-        if wanted is None:                                   # the second day of a period: no rotation
-            self.assertIsNone(rotation.target_at(pol, 1_700_000_000 + 129_600))
-            return 1_700_000_000 + 129_600
+        if wanted is None:                                   # before the anchor: no rotation yet
+            self.assertIsNone(rotation.target_at(pol, 1_700_000_000 - 10))
+            return 1_700_000_000 - 10
         now = 1_700_000_000.5
         for _ in range(9):
             if rotation.target_at(pol, now) == wanted:
@@ -369,7 +373,7 @@ class TwoNodeIntegration(unittest.TestCase):
         self.assertEqual(self.route('akl', 'panai-dev-relay-003'), 'panai-dev-relay -> panai-dev-003-NZL-AKL-A1')
         self.assertEqual(self.count('akl', 'panai-dev-relay-003'), before + 1)
 
-        # Not a rotating day: each node sends the account out locally, whatever the last stop was.
+        # Before the anchor: each node sends the account out locally, whatever the last stop was.
         self.drive([3], self.at(None))
         self.assertEqual(iad.override('panai-dev-003'), 'panai-dev-003-USA-IAD-A1')
         before = self.count('akl', 'panai-dev-relay-003')
@@ -406,7 +410,7 @@ class TwoNodeIntegration(unittest.TestCase):
         self.assertEqual(len(json.loads(iad.call('lsrules'))['rules']), len(listed))
 
         # A second account joins without disturbing the first.
-        # Driven on a day without rotation: 005 has its own stops, and an instant taken from
+        # Driven before the anchor: 005 has its own stops, and an instant taken from
         # 003's schedule could find 005 on the unreachable LAX stop.
         self.drive([3, 5], self.at(None))
         self.assertEqual(self.fetch('dev5'), 'echo-ok')
