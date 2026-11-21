@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""quota-guard: meter a node's own traffic; past the threshold only unlimited accounts stay."""
+"""quota-guard: meter a node's own traffic; limited accounts pause at one threshold, unlimited accounts at a later one."""
 import datetime
 import http.client
 import importlib.util
@@ -34,7 +34,7 @@ def utc(*parts):
 
 
 def settings(**over):
-    value = {'schema': 2, 'interface': 'eth0', 'plan_bytes': 2000 * GIB, 'pause_fraction': 0.75, 'count': 'rx+tx',
+    value = {'schema': 3, 'interface': 'eth0', 'plan_bytes': 2000 * GIB, 'pause_fraction': 0.75, 'unlimited_pause_fraction': 0.85, 'count': 'rx+tx',
              'unit': 'xray.service', 'xray': '/usr/local/bin/xray', 'api': '127.0.0.1:10085',
              'xray_config': '/usr/local/etc/xray/config.json', 'inbounds': ['vless-in', 'vless-h3'], 'unlimited_groups': list(UNLIMITED)}
     value.update(over)
@@ -122,12 +122,16 @@ class Metering(unittest.TestCase):
         limit = int(2000 * GIB * 0.75)
         self.assertFalse(guard.must_pause(settings(), state(used_bytes=limit - 1)))
         self.assertTrue(guard.must_pause(settings(), state(used_bytes=limit)))
+        later = int(2000 * GIB * 0.85)
+        self.assertEqual([guard.level(settings(), state(used_bytes=used)) for used in (limit - 1, limit, later - 1, later, 2000 * GIB)], [0, 1, 1, 2, 2])
+        self.assertEqual(guard.level(settings(unlimited_pause_fraction=0.75), state(used_bytes=limit)), 2)     # one line for everyone
 
     def test_settings_and_state_are_strict(self):
         guard.validate_settings(settings())
         guard.validate_state(state())
         for bad in (settings(pause_fraction=1.0), settings(pause_fraction=0.2), settings(pause_fraction=1), settings(count='both'),
-                    settings(plan_bytes=0), settings(interface='eth0;x'), dict(settings(), extra=1), settings(schema=1),
+                    settings(plan_bytes=0), settings(interface='eth0;x'), dict(settings(), extra=1), settings(schema=2),
+                    settings(unlimited_pause_fraction=0.7), settings(unlimited_pause_fraction=1.0), settings(unlimited_pause_fraction=1),
                     settings(unlimited_groups=[]), settings(unlimited_groups=['管理专用', '管理专用']), settings(inbounds=[]),
                     settings(inbounds=['-tag=x']), settings(api='0.0.0.0:10085'), settings(api='93.179.112.188:10085'),
                     settings(xray='xray'), settings(unit='xray')):
@@ -157,7 +161,7 @@ class Roster(unittest.TestCase):
 
 
 class Converging(unittest.TestCase):
-    BELOW, AT = 1499 * GIB, 1500 * GIB
+    BELOW, AT, LATER = 1499 * GIB, 1500 * GIB, 1700 * GIB
 
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -188,6 +192,38 @@ class Converging(unittest.TestCase):
         self.assertEqual(len(runtime.calls), 2)
         self.assertEqual(len(self.said), 1)
         self.assertFalse(any(name in line for line in self.said for name in NAMES))  # no account in the journal
+
+    def test_at_the_later_threshold_unlimited_accounts_are_taken_out_as_well(self):
+        runtime = Runtime()
+        runtime.live['vless-in'].add('panai-dev-relay-001')                         # not from the on-disk inbound: never touched
+        self.assertEqual(self.converge(self.AT, runtime), 'paused')
+        self.assertIsNone(self.converge(self.LATER - 1, runtime))                   # still below the later threshold
+        self.assertEqual(runtime.live['vless-h3'], set(NAMES) - LIMITED)
+        self.assertEqual(self.converge(self.LATER, runtime), 'paused')
+        self.assertEqual(runtime.live, {'vless-in': {'panai-dev-relay-001'}, 'vless-h3': set()})
+        self.assertEqual(guard.recorded_level(self.marker), 2)
+        self.assertIsNone(self.converge(self.LATER + GIB, runtime))
+        self.assertEqual([line.split(' paused')[0] for line in self.said], ['quota guard: limited accounts', 'quota guard: all accounts'])
+        self.assertEqual(self.converge(0, runtime), 'resumed')                      # plan reset: everyone is back at once
+        self.assertEqual(runtime.live, {'vless-in': set(NAMES) | {'panai-dev-relay-001'}, 'vless-h3': set(NAMES)})
+        self.assertFalse(self.marker.exists())
+
+    def test_straight_to_the_later_threshold_and_back_down_one_level(self):
+        runtime = Runtime()
+        self.assertEqual(self.converge(self.LATER, runtime), 'paused')              # e.g. the meter was calibrated upwards
+        self.assertEqual(runtime.live['vless-in'], set())
+        self.assertEqual(self.converge(self.AT, runtime), 'paused')                 # calibrated down: unlimited accounts return, limited stay out
+        self.assertEqual(runtime.live, {'vless-in': set(NAMES) - LIMITED, 'vless-h3': set(NAMES) - LIMITED})
+        self.assertEqual(guard.recorded_level(self.marker), 1)
+
+    def test_a_marker_that_cannot_be_read_is_rewritten_and_acted_on(self):
+        self.marker.write_text('garbage\n')
+        runtime = Runtime()
+        self.assertEqual(self.converge(self.AT, runtime), 'paused')
+        self.assertEqual(guard.recorded_level(self.marker), 1)
+        self.marker.write_text('garbage\n')
+        self.assertEqual(self.converge(0, runtime), 'resumed')                      # below every threshold: everyone back, marker gone
+        self.assertEqual(runtime.live['vless-in'], set(NAMES))
 
     def test_accounts_that_xray_reloaded_from_disk_are_taken_out_again(self):
         runtime = Runtime()
@@ -354,6 +390,14 @@ class RealXray(unittest.TestCase):
         self.assertTrue(self.fetch('财务专用-001').startswith('FAILED'))              # limited: refused on both inbounds
         self.assertTrue(self.fetch('开发专用-003').startswith('FAILED'))
         self.assertIsNone(self.converge(1500 * GIB))                                 # idempotent against the real API
+
+        self.assertEqual(self.converge(1700 * GIB), 'paused')                        # later threshold: nobody is admitted, Xray keeps running
+        self.assertEqual((self.api.names('vless-in'), self.api.names('vless-h3')), (set(), set()))
+        self.assertTrue(all(self.fetch(who).startswith('FAILED') for who in self.WHO))
+        self.assertTrue(all(proc.poll() is None for proc in self.procs))
+        self.assertEqual(self.converge(1500 * GIB), 'paused')                        # back down one level: unlimited accounts return
+        self.assertEqual(self.fetch('全栈专用-001'), 'echo-ok')
+        self.assertTrue(self.fetch('财务专用-001').startswith('FAILED'))
 
         self.assertEqual(self.converge(0), 'resumed')
         self.assertEqual((self.api.names('vless-in'), self.api.names('vless-h3')), (everyone, everyone))

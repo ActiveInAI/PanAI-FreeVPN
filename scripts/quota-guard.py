@@ -1,25 +1,26 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Keep a node inside its monthly traffic plan: past the threshold only unlimited accounts stay.
+"""Keep a node inside its monthly traffic plan: limited accounts pause first, unlimited accounts later.
 
 The provider switches the whole machine off when the monthly plan is used up
 (USA-LAX-A1, 2026-11-11 to 2026-11-20, which took the website down with the
 VPN). This guard meters the node's own interface. Once the pause fraction of
-the plan is reached, every account outside the unlimited groups is taken out
-of the forwarding inbounds of the running Xray, and put back when the plan
-resets. Accounts of the unlimited groups are never touched and are not capped
-by this guard (owner decision 2026-11-21); their clients keep working, the
-other clients move to the remaining nodes on their own.
+the plan is reached (75%), every account outside the unlimited groups is taken
+out of the forwarding inbounds of the running Xray; once the unlimited pause
+fraction is reached (85%), the accounts of the unlimited groups follow. All of
+them are put back when the plan resets (owner decisions 2026-11-21). Clients
+of a paused account move to the remaining nodes on their own; Xray, nginx and
+the website keep running.
 
   tick        Account the traffic since the last tick and converge. Run by the timer.
-  status      Print the meter, whether limited accounts are paused, and the live account counts.
+  status      Print the meter, which accounts are paused, and the live account counts.
   calibrate   Set the meter from the provider's own reading (--used-bytes, --period-end).
   install     Install the timer (does not start it) and drop the start conditions of the former whole-VPN pause.
 
 Everything goes through the loopback Xray API at runtime: the on-disk Xray
 configuration is never changed and Xray is never stopped or restarted. A
 restart of Xray brings every account back from disk; the next tick takes the
-limited ones out again. The API's exit status says nothing (it is 0 for an
+paused ones out again. The API's exit status says nothing (it is 0 for an
 account that was not found or already exists), so every change is read back.
 Xray is only touched once its unit is fully active, so the start-up check of
 the node sees the inventory it expects. Unreadable state changes nothing.
@@ -77,8 +78,9 @@ def die(message):
 
 
 def validate_settings(value):
-    keys = {'schema', 'interface', 'plan_bytes', 'pause_fraction', 'count', 'unit', 'xray', 'api', 'xray_config', 'inbounds', 'unlimited_groups'}
-    if not isinstance(value, dict) or set(value) != keys or value['schema'] != 2:
+    keys = {'schema', 'interface', 'plan_bytes', 'pause_fraction', 'unlimited_pause_fraction', 'count', 'unit', 'xray', 'api', 'xray_config',
+            'inbounds', 'unlimited_groups'}
+    if not isinstance(value, dict) or set(value) != keys or value['schema'] != 3:
         raise ValueError('unrecognized quota guard settings')
     if not isinstance(value['interface'], str) or not value['interface'].isalnum():
         raise ValueError('invalid interface')
@@ -86,6 +88,8 @@ def validate_settings(value):
         raise ValueError('invalid plan size')
     if type(value['pause_fraction']) is not float or not 0.5 <= value['pause_fraction'] < 1:
         raise ValueError('pause fraction must be at least 0.5 and below 1')
+    if type(value['unlimited_pause_fraction']) is not float or not value['pause_fraction'] <= value['unlimited_pause_fraction'] < 1:
+        raise ValueError('unlimited accounts must pause at or after the limited ones and below 1')
     if value['count'] not in COUNT_MODES:
         raise ValueError('invalid counting mode')
     if not isinstance(value['unit'], str) or not value['unit'].endswith('.service'):
@@ -142,6 +146,21 @@ def account(settings, state, counters, boot_id, now):
 
 def must_pause(settings, state):
     return state['used_bytes'] >= int(settings['plan_bytes'] * settings['pause_fraction'])
+
+
+def level(settings, state):
+    """0: everyone is admitted. 1: limited accounts are paused. 2: unlimited accounts are paused as well."""
+    if state['used_bytes'] >= int(settings['plan_bytes'] * settings['unlimited_pause_fraction']):
+        return 2
+    return 1 if must_pause(settings, state) else 0
+
+
+def recorded_level(marker):
+    """Level the marker stands for; 0 without a marker, -1 for one that cannot be read (it is then rewritten)."""
+    if not marker.exists():
+        return 0
+    match = re.match(r'level ([12])\b', marker.read_text(errors='replace'))
+    return int(match.group(1)) if match else -1
 
 
 def atomic(path, data, mode):
@@ -232,41 +251,42 @@ def unit_active(settings, control=systemctl):
     return control('is-active', '--quiet', settings['unit']).returncode == 0
 
 
+WHO = {1: 'limited accounts', 2: 'all accounts'}
+
+
 def converge(settings, state, marker=MARKER, api=None, control=systemctl, read_config=None,
              say=lambda text: print(text, file=sys.stderr, flush=True)):
-    """Make the live accounts match the meter. Returns 'paused', 'resumed' or None."""
+    """Make the live accounts match the meter. Returns 'paused' when the level changed to 1 or 2, 'resumed', or None."""
     percent = 100.0 * state['used_bytes'] / settings['plan_bytes']
     until = datetime.datetime.fromtimestamp(state['period_end'], datetime.timezone.utc).strftime('%Y-%m-%d %H:%M UTC')
-    paused = must_pause(settings, state)
-    if not paused and not marker.exists():
+    now, before = level(settings, state), recorded_level(marker)
+    if not now and not before:
         return None                                # the normal case: Xray is not even asked
-    fresh = paused and not marker.exists()
-    if fresh:                                      # written first, so an interrupted pause is finished or undone by a later tick
-        atomic(marker, ('limited accounts paused at %.1f%% of the plan until %s\n' % (percent, until)).encode(), 0o644)
+    if now and now != before:                      # written first, so an interrupted change is finished or undone by a later tick
+        atomic(marker, ('level %d: %s paused at %.1f%% of the plan until %s\n' % (now, WHO[now], percent, until)).encode(), 0o644)
     if unit_active(settings, control):
         api = api or Api(settings)
         config = read_config() if read_config else json.loads(Path(settings['xray_config']).read_text())
         for tag, (skeleton, clients) in sorted(roster(settings, config).items()):
-            limited = {name for name in clients if group(name) not in settings['unlimited_groups']}
+            known = set(clients)
+            wanted = known if not now else set() if now == 2 else {name for name in known if group(name) in settings['unlimited_groups']}
             live = api.names(tag)
-            if paused:
-                if live & limited:                 # also on later ticks: a restart of Xray brings them back from disk
-                    api.remove(tag, live & limited)
-                    if api.names(tag) & limited:
-                        raise RuntimeError('limited accounts are still admitted on ' + tag)
-            elif set(clients) - live:
-                absent = set(clients) - live
-                api.add(dict(skeleton, settings=dict(skeleton['settings'], clients=[clients[name] for name in sorted(absent)])))
-                if set(clients) - api.names(tag):
+            if (live & known) - wanted:            # also on later ticks: a restart of Xray brings them back from disk
+                api.remove(tag, (live & known) - wanted)
+                if (api.names(tag) & known) - wanted:
+                    raise RuntimeError('paused accounts are still admitted on ' + tag)
+            if wanted - live:
+                api.add(dict(skeleton, settings=dict(skeleton['settings'], clients=[clients[name] for name in sorted(wanted - live)])))
+                if wanted - api.names(tag):
                     raise RuntimeError('accounts could not be put back on ' + tag)
     # Xray down or still starting: while paused the next tick acts; otherwise a start loads every account from disk.
-    if fresh:
-        say('quota guard: limited accounts paused at %.1f%% of the plan until %s' % (percent, until))
-        return 'paused'
-    if not paused:
+    if not now:
         marker.unlink()
-        say('quota guard: limited accounts resumed at %.1f%% of the plan' % percent)
+        say('quota guard: all accounts resumed at %.1f%% of the plan' % percent)
         return 'resumed'
+    if now != before:
+        say('quota guard: %s paused at %.1f%% of the plan until %s' % (WHO[now], percent, until))
+        return 'paused'
     return None
 
 
@@ -303,9 +323,10 @@ def status(args):
     settings = load(SETTINGS, validate_settings, False)
     state = load(STATE, validate_state, True)
     limit = int(settings['plan_bytes'] * settings['pause_fraction'])
+    limit_unlimited = int(settings['plan_bytes'] * settings['unlimited_pause_fraction'])
     print(json.dumps({'used_gib': round(state['used_bytes'] / 2**30, 2), 'plan_gib': round(settings['plan_bytes'] / 2**30, 2),
-                      'pause_at_gib': round(limit / 2**30, 2), 'used_percent': round(100.0 * state['used_bytes'] / settings['plan_bytes'], 2),
-                      'count': settings['count'], 'limited_paused': MARKER.exists(), 'accounts': live_counts(settings),
+                      'pause_at_gib': round(limit / 2**30, 2), 'unlimited_pause_at_gib': round(limit_unlimited / 2**30, 2), 'used_percent': round(100.0 * state['used_bytes'] / settings['plan_bytes'], 2),
+                      'count': settings['count'], 'limited_paused': recorded_level(MARKER) != 0, 'unlimited_paused': recorded_level(MARKER) == 2, 'accounts': live_counts(settings),
                       'plan_resets_utc': datetime.datetime.fromtimestamp(state['period_end'], datetime.timezone.utc).strftime('%Y-%m-%d %H:%M'),
                       'metered_seconds_ago': int(time.time()) - state['updated_at']}))
 
