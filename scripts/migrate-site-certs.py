@@ -52,16 +52,61 @@ LINEAGES = {
 RELEASES = {
     'agile.arch-gpt.com': '/etc/nginx/archgpt-agile-cert',
 }
+# The other web entry. It forwards every challenge to this node and serves the same
+# names from PEER_ROOT/<lineage>/{fullchain,privkey}.pem, which the renewal hook fills.
+PEERS = [['USA-LAX-A1', '93.179.112.188', '/root/.ssh/panai-panel-nodes']]
+PEER_ROOT = '/etc/nginx/archgpt-site-cert'
+PEER_REMOTE = r'''set -eu
+umask 077
+d=''' + PEER_ROOT + r'''/@NAME@
+mkdir -p "$d"
+chmod 700 ''' + PEER_ROOT + r''' "$d"
+cat > "$d/.bundle.new"
+python3 -I -B - "$d" <<'PY'
+import os, subprocess, sys
+d = sys.argv[1]
+blob = open(os.path.join(d, '.bundle.new'), 'rb').read()
+os.unlink(os.path.join(d, '.bundle.new'))
+key, full = blob.split(b'\n==SPLIT==\n')
+names = ('privkey.pem', 'fullchain.pem')
+old = {n: open(os.path.join(d, n), 'rb').read() for n in names if os.path.exists(os.path.join(d, n))}
+
+
+def put(n, data):
+    temp = os.path.join(d, '.' + n + '.new')
+    fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, 'wb') as stream:
+        stream.write(data); stream.flush(); os.fsync(stream.fileno())
+    os.replace(temp, os.path.join(d, n))
+
+
+put('privkey.pem', key)
+put('fullchain.pem', full)
+if subprocess.run(['nginx', '-t'], capture_output=True).returncode:
+    if len(old) == 2:
+        for n in names:
+            put(n, old[n])
+    sys.exit('nginx -t rejected the certificate; previous pair restored')
+subprocess.run(['systemctl', 'reload', 'nginx'], check=True)
+print('installed')
+PY
+'''
 SELECTED = None                # --only: restrict every action to these lineages
 LOCAL_BLOCK = ('location ^~ /.well-known/acme-challenge/ { root %s; default_type text/plain; '
                'limit_except GET { deny all; } }' % WEBROOT)
 PROXY_BLOCK = re.compile(r'location\s+(?:\^~\s+)?/\.well-known/acme-challenge/\s*\{[^{}]*proxy_pass\s+http://'
                          + re.escape(OLD_PRIMARY) + r'\s*;[^{}]*\}', re.S)
 HOOK_TEXT = '''#!/usr/bin/env python3
-"""Install a renewed arch-gpt.com site certificate where nginx reads it, then reload nginx."""
-import hashlib, os, subprocess, sys
+"""Install a renewed arch-gpt.com site certificate where nginx reads it, then reload nginx.
+
+Afterwards the same pair is handed to the other web entry. A failure there is
+reported with a non-zero exit; this node already serves the new certificate.
+"""
+import hashlib, os, re, subprocess, sys
 FLAT = %s
 RELEASES = %s
+PEERS = %s
+REMOTE = %s
 lineage = os.environ.get('RENEWED_LINEAGE', '').rstrip('/')
 name = os.path.basename(lineage)
 if name not in FLAT and name not in RELEASES:
@@ -102,6 +147,22 @@ else:
         point(link, previous)
         sys.exit('nginx -t rejected the new certificate; previous release restored')
 subprocess.run(['systemctl', 'reload', 'nginx'], check=True)
+
+key, full = pair['privkey.pem'], pair['fullchain.pem']
+public = subprocess.run(['openssl', 'pkey', '-pubout'], input=key, capture_output=True).stdout
+if PEERS and (not re.fullmatch('[a-z0-9.-]+', name) or not public
+              or public != subprocess.run(['openssl', 'x509', '-noout', '-pubkey'], input=full, capture_output=True).stdout):
+    sys.exit('site certificate hook: pair failed validation; not handed to the other web entry')
+failed = []
+for code, address, identity in PEERS:
+    done = subprocess.run(['ssh', '-i', identity, '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', 'root@' + address,
+                           REMOTE.replace('@NAME@', name)], input=key + b'\\n==SPLIT==\\n' + full, capture_output=True, timeout=90)
+    ok = done.returncode == 0 and b'installed' in done.stdout
+    print('site certificate hook: ' + name + ' on ' + code + (' installed' if ok else ' FAILED'), flush=True)
+    if not ok:
+        failed.append(code)
+if failed:
+    sys.exit('site certificate hook: not installed on ' + ', '.join(failed))
 '''
 
 
@@ -274,7 +335,7 @@ def issue(args):
 
 def install_hook(args):
     HOOK.parent.mkdir(parents=True, exist_ok=True)
-    HOOK.write_text(HOOK_TEXT % (json.dumps(LINEAGES, indent=4), json.dumps(RELEASES, indent=4)))
+    HOOK.write_text(HOOK_TEXT % (json.dumps(LINEAGES, indent=4), json.dumps(RELEASES, indent=4), json.dumps(PEERS), repr(PEER_REMOTE)))
     os.chmod(HOOK, 0o755)
     compile(HOOK.read_text(), str(HOOK), 'exec')
     print('renewal hook installed:', HOOK)
