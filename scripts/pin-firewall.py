@@ -20,6 +20,10 @@ a loadable snapshot and restores it before Xray starts.
   install-unit   Install and enable the boot unit (does not start it).
 
 Membership of dynamic accounting sets is never stored or compared.
+Tables this tool cannot own are left alone: a table the guard does not pin
+(fail2ban's ban list) and any iptables-compat table holding xt expressions
+(ufw's), which nft cannot load back and which ufw itself rebuilds at boot.
+The boot check still requires the whole live policy to equal the baseline.
 Prints booleans and short digests only.
 """
 import argparse
@@ -33,7 +37,7 @@ import tempfile
 from pathlib import Path
 
 sys.dont_write_bytecode = True
-NODES = {'usa-iad-a1.ko.tw.cn': 'panai-iad', 'nzl-akl-a1.ko.tw.cn': 'panai-akl', 'usa-lax-a1.ko.tw.cn': 'panai-lax'}
+NODES = {'usa-iad-a1.ko.tw.cn': 'panai-iad', 'nzl-akl-a1.ko.tw.cn': 'panai-akl', 'ideal-machine-1.localdomain': 'panai-lax'}   # LAX kept its provider hostname
 STORE = Path('/etc/panai-firewall-pin')
 SNAPSHOT = STORE / 'pinned.json'
 LIB = Path('/usr/local/lib/panai-firewall-pin/pin-firewall.py')
@@ -43,7 +47,7 @@ BOOT_STEPS = [['/usr/local/sbin/panai-firewall-restore'],
 UNIT_TEXT = '''[Unit]
 Description=PanAI restore the firewall policy pinned by the start-up guard
 DefaultDependencies=no
-After=panai-firewall-restore.service panai-development-rate.service nftables.service
+After=panai-firewall-restore.service panai-development-rate.service nftables.service ufw.service
 Before=xray.service network.target
 
 [Service]
@@ -86,6 +90,37 @@ def ruleset():
 def _dynamic(body):
     flags = body.get('flags') or ()
     return 'dynamic' in ((flags,) if isinstance(flags, str) else flags)
+
+
+def _table_of(item):
+    if not isinstance(item, dict) or len(item) != 1:
+        return None
+    kind, body = next(iter(item.items()))
+    if not isinstance(body, dict):
+        return None
+    return (body.get('family'), body.get('name') if kind == 'table' else body.get('table'))
+
+
+def _has_xt(value):
+    if isinstance(value, dict):
+        return 'xt' in value or any(_has_xt(item) for item in value.values())
+    if isinstance(value, list):
+        return any(_has_xt(item) for item in value)
+    return False
+
+
+def external(rules, module):
+    """Tables that are neither stored nor restored here (see the module text)."""
+    foreign = getattr(module, 'foreign', lambda item: False)
+    found = set()
+    for item in rules['nftables']:
+        if foreign(item) or ('rule' in item and _has_xt(item['rule'].get('expr'))):
+            found.add(_table_of(item))
+    return found
+
+
+def strip(rules, tables_out):
+    return {'nftables': [item for item in rules['nftables'] if _table_of(item) not in tables_out]}
 
 
 def loadable(rules):
@@ -139,11 +174,13 @@ def tables(rules):
 def check(args):
     module, baseline = guard()
     live = ruleset()
+    left_alone = external(live, module)
     print('live policy equals guard baseline :', module.firewall_digest(live) == baseline['firewall_sha256'])
     print('live tables                       :', tables(live))
+    print('tables left to their owners       :', sorted('%s %s' % key for key in left_alone))
     if SNAPSHOT.exists():
         stored = json.loads(SNAPSHOT.read_bytes())
-        print('snapshot equals live policy       :', stored == loadable(live))
+        print('snapshot equals live policy       :', stored == loadable(strip(live, left_alone)))
     else:
         print('snapshot                          : absent')
     print('boot unit                         :', run(['systemctl', 'is-enabled', UNIT.name], check=False).stdout.decode().strip() or 'absent')
@@ -151,16 +188,23 @@ def check(args):
 
 def simulate(args):
     module, baseline = guard()
+    live = ruleset()
+    left_alone = external(live, module)
+    # The namespace holds only what this tool and the boot steps build, so it is
+    # compared with the live policy minus the tables left to their owners.
+    wanted = module.firewall_digest(strip(live, left_alone))
+    print('live policy equals guard baseline :', module.firewall_digest(live) == baseline['firewall_sha256'])
+    print('tables left to their owners       :', sorted('%s %s' % key for key in left_alone))
     steps = [step for step in BOOT_STEPS if Path(step[-1] if step[0].endswith('nft') else step[0]).exists()]
     plain = in_namespace(steps, None)
     print('boot steps replayed               :', [step[0].rsplit('/', 1)[-1] + (' ' + step[-1].rsplit('/', 1)[-1] if len(step) > 1 else '') for step in steps])
     print('tables after boot WITHOUT snapshot:', tables(plain))
-    print('guard accepts boot WITHOUT snapshot:', module.firewall_digest(plain) == baseline['firewall_sha256'])
+    print('guard accepts boot WITHOUT snapshot:', module.firewall_digest(plain) == wanted)
     if SNAPSHOT.exists() or args.candidate:
-        snapshot = loadable(ruleset()) if args.candidate else json.loads(SNAPSHOT.read_bytes())
+        snapshot = loadable(strip(live, left_alone)) if args.candidate else json.loads(SNAPSHOT.read_bytes())
         restored = in_namespace(steps, snapshot)
         print('tables after boot WITH snapshot   :', tables(restored))
-        print('guard accepts boot WITH snapshot  :', module.firewall_digest(restored) == baseline['firewall_sha256'])
+        print('guard accepts boot WITH snapshot  :', module.firewall_digest(restored) == wanted)
 
 
 def snapshot(args):
@@ -168,12 +212,15 @@ def snapshot(args):
     live = ruleset()
     if module.firewall_digest(live) != baseline['firewall_sha256']:
         die('live policy differs from the guard baseline; refusing to pin an unreviewed state')
-    candidate = loadable(live)
+    left_alone = external(live, module)
+    owned = strip(live, left_alone)
+    wanted = module.firewall_digest(owned)      # equals the baseline on a node without foreign tables
+    candidate = loadable(owned)
     replay = in_namespace([], candidate)
-    if module.firewall_digest(replay) != baseline['firewall_sha256']:
+    if module.firewall_digest(replay) != wanted:
         die('snapshot does not reproduce the pinned policy in a clean namespace')
     steps = [step for step in BOOT_STEPS if Path(step[-1] if step[0].endswith('nft') else step[0]).exists()]
-    if module.firewall_digest(in_namespace(steps, candidate)) != baseline['firewall_sha256']:
+    if module.firewall_digest(in_namespace(steps, candidate)) != wanted:
         die('snapshot does not reproduce the pinned policy after the boot sequence')
     STORE.mkdir(mode=0o700, exist_ok=True)
     os.chmod(STORE, 0o700)
@@ -184,8 +231,8 @@ def snapshot(args):
         os.fsync(stream.fileno())
     os.chmod(temp, 0o600)
     os.replace(temp, SNAPSHOT)
-    print('snapshot written: %d commands, %d tables; reproduces the baseline in a clean namespace and after the boot sequence' % (
-        len(candidate['nftables']), len(tables(live))))
+    print('snapshot written: %d commands, %d tables (%d left to their owners); reproduces the pinned policy in a clean namespace and after the boot sequence' % (
+        len(candidate['nftables']), len(tables(owned)), len(left_alone)))
 
 
 def restore(args):

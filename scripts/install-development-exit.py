@@ -39,7 +39,7 @@ NFT_FILE = ETC / 'rate.nft'
 UNITS = Path('/etc/systemd/system')
 RATE_UNIT = 'panai-development-rate.service'
 EXIT_UNIT = 'panai-development-exit.service'
-NODES = {'USA-LAX-A1': ('93.179.112.188', 'usa-lax-a1.ko.tw.cn', 'panai-lax'),
+NODES = {'USA-LAX-A1': ('93.179.112.188', 'ideal-machine-1.localdomain', 'panai-lax'),   # LAX kept its provider hostname
          'NZL-AKL-A1': ('194.5.147.41', 'nzl-akl-a1.ko.tw.cn', 'panai-akl'),
          'USA-IAD-A1': ('45.11.230.84', 'usa-iad-a1.ko.tw.cn', 'panai-iad')}
 TABLE = 'panai_development_rate'
