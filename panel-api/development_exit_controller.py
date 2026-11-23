@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Server-side exit rotation and 10 Mbps buckets for development accounts 001-016.
+"""Server-side exit rotation and 2 Mbps buckets for development accounts 001-016.
 
 Runs on each forwarding node next to Xray. Everything is applied through the
 loopback Xray API at runtime: the on-disk Xray configuration is never changed
@@ -13,7 +13,7 @@ moving LAX -> AKL -> IAD without end (3 to 7537 seconds per node, random,
 millisecond resolution, no skipping, no fixed time of day; owner decision
 2026-11-21). The rotation only runs while the settings say "rotation": true;
 off, absent, or before the anchor the account exits from the node it
-connected to. The 10 Mbps buckets stay either way. The local exit is a marked
+connected to. The 2 Mbps buckets stay either way. The local exit is a marked
 freedom outbound; a remote exit is a marked relay to the sibling node, which
 always exits locally and never forwards again. Marks feed per-account nft
 buckets.
@@ -37,7 +37,7 @@ import development_rotation as rotation  # noqa: E402
 
 TABLE = 'panai_development_rate'
 MARK_BASE = 0x504E1000
-BYTES_PER_SECOND = 1_250_000          # 10 Mbps
+BYTES_PER_SECOND = rotation.LIMIT_BPS // 8     # one number for the policy and the buckets
 BURST = '128 kbytes'
 NODES = list(rotation.ORDER)
 NUMBERS = range(1, 17)

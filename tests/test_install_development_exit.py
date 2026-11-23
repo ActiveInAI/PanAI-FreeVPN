@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """The installer keeps the boot-time firewall snapshot in step with the guard baseline.
 
-Runs prepare/rollback against a temporary tree. Every command the installer
+Runs prepare/rate/rollback against a temporary tree. Every command the installer
 would execute goes through one recording stand-in; nothing is run on the host.
 """
 import argparse
@@ -57,6 +57,7 @@ class InstallerTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.base = pathlib.Path(self.temp.name)
         self.path_before = list(sys.path)
+        sys.modules.pop('development_rotation', None)            # every test imports the library of its own tree
         for part in ('var/lib/panai-iad-local', 'root', 'usr/sbin', 'lib', 'etc', 'units', 'stage', 'pin'):
             (self.base / part).mkdir(parents=True)
         (self.base / 'usr/sbin/nft').write_text('')
@@ -107,10 +108,15 @@ class InstallerTests(unittest.TestCase):
     def tearDown(self):
         sys.stdout.close()
         sys.path[:] = self.path_before
+        sys.modules.pop('development_rotation', None)
         self.temp.cleanup()
 
     def digest(self):
         return Guard.firewall_digest({'nftables': self.state})
+
+    @staticmethod
+    def ours(item):
+        return any(isinstance(body, dict) and M.TABLE in (body.get('name'), body.get('table')) for body in item.values())
 
     def has_table(self):
         return any(item in self.state for item in OURS)
@@ -118,10 +124,12 @@ class InstallerTests(unittest.TestCase):
     def run_stub(self, command, check=True, timeout=30, stdin=None):
         self.commands.append(list(command))
         code, out = 0, b''
-        if command[:2] == ['nft', '-f']:
+        if command[:2] == ['nft', '-f']:                       # the file replaces the table; its content is part of the firewall
+            self.state[:] = [item for item in self.state if not self.ours(item)]
             self.state.extend(dict(item) for item in OURS)
+            self.state.append({'rule': {'family': 'inet', 'table': M.TABLE, 'expr': hashlib.sha256(M.NFT_FILE.read_bytes()).hexdigest()}})
         elif command[:3] == ['nft', 'delete', 'table']:
-            self.state[:] = [item for item in self.state if item not in OURS]
+            self.state[:] = [item for item in self.state if not self.ours(item)]
         elif command == ['nft', 'list', 'tables']:
             out = ''.join('table inet %s\n' % i['table']['name'] for i in self.state if 'table' in i).encode()
         elif command[:3] == ['nft', 'list', 'table']:
@@ -169,6 +177,71 @@ class InstallerTests(unittest.TestCase):
         self.assertEqual(self.snapshots, [])
         self.assertTrue(self.has_table())
         self.assertIn(['nft', '-f', str(M.NFT_FILE)], self.commands)      # the stand-in did see the run
+
+    def change_installed_limit(self, bits_per_second):
+        """As after an update of the library on the node: the installed policy names another bandwidth."""
+        path = M.LIB / 'development_rotation.py'
+        text = path.read_text()
+        self.assertEqual(text.count('LIMIT_BPS = 2_000_000'), 1)
+        path.write_text(text.replace('LIMIT_BPS = 2_000_000', 'LIMIT_BPS = %d' % bits_per_second))
+        sys.modules.pop('development_rotation', None)            # a new installer process imports the library afresh
+
+    def test_rate_reloads_the_table_and_repins_baseline_and_snapshot(self):
+        self.prepare()
+        self.assertIn('limit rate over 250000 bytes/second burst 128 kbytes drop', M.NFT_FILE.read_text())
+        pinned, old_file = self.baseline.read_bytes(), M.NFT_FILE.read_bytes()
+        self.change_installed_limit(4_000_000)
+        del self.commands[:]
+        M.rate(argparse.Namespace())
+        text = M.NFT_FILE.read_text()
+        self.assertEqual(text.count('limit rate over 500000 bytes/second burst 128 kbytes drop'), 32)
+        self.assertNotIn('250000 bytes/second', text)
+        self.assertEqual(self.commands[:2], [['nft', '-c', '-f', str(M.NFT_FILE)], ['nft', '-f', str(M.NFT_FILE)]])
+        self.assertNotEqual(self.baseline.read_bytes(), pinned)
+        after = json.loads(self.baseline.read_bytes())
+        self.assertEqual(after['firewall_sha256'], self.digest())
+        self.assertIn('development buckets now 500000 bytes/second', after['authorized_transition'])
+        self.assertEqual(len(self.snapshots), 2)
+        self.assertEqual(self.snapshots[-1], {'command': ['python3', '-I', '-B', str(self.pin), 'snapshot'],
+                                              'table': True, 'rate_file': True, 'baseline_is_live': True})
+        backups = sorted((self.base / 'root').glob('panai-development-backup-*'))
+        self.assertEqual((backups[-1] / 'baseline.json').read_bytes(), pinned)    # what a rollback needs is kept
+        self.assertEqual((backups[-1] / 'rate.nft').read_bytes(), old_file)
+        self.assertFalse(any(command[:2] == ['systemctl', 'restart'] or 'xray' in ' '.join(command) for command in self.commands))
+
+    def test_rate_does_nothing_when_the_limit_did_not_change(self):
+        self.prepare()
+        pinned = self.baseline.read_bytes()
+        del self.commands[:]
+        sys.modules.pop('development_rotation', None)
+        M.rate(argparse.Namespace())
+        self.assertEqual(self.baseline.read_bytes(), pinned)
+        self.assertEqual(len(self.snapshots), 1)
+        self.assertFalse(any(command[:2] == ['nft', '-f'] for command in self.commands))
+
+    def test_rate_puts_the_previous_table_and_baseline_back_when_the_snapshot_is_refused(self):
+        self.prepare()
+        pinned, old_file = self.baseline.read_bytes(), M.NFT_FILE.read_bytes()
+        self.change_installed_limit(4_000_000)
+        self.snapshot_code = 1
+        with self.assertRaises(SystemExit) as caught:
+            M.rate(argparse.Namespace())
+        self.assertIn('boot snapshot was not refreshed', str(caught.exception))
+        self.assertEqual(M.NFT_FILE.read_bytes(), old_file)
+        self.assertEqual(self.baseline.read_bytes(), pinned)
+        self.assertEqual(json.loads(pinned)['firewall_sha256'], self.digest())    # the previous table is loaded again
+
+    def test_rate_refuses_a_firewall_that_already_differs_from_the_baseline(self):
+        self.prepare()
+        pinned, old_file = self.baseline.read_bytes(), M.NFT_FILE.read_bytes()
+        self.change_installed_limit(4_000_000)
+        self.state.append({'table': {'family': 'ip', 'name': 'somebody_else'}})
+        del self.commands[:]
+        with self.assertRaises(SystemExit) as caught:
+            M.rate(argparse.Namespace())
+        self.assertIn('already differs', str(caught.exception))
+        self.assertEqual((M.NFT_FILE.read_bytes(), self.baseline.read_bytes()), (old_file, pinned))
+        self.assertFalse(any(command[:2] == ['nft', '-f'] for command in self.commands))
 
     def test_rollback_retakes_the_snapshot_after_the_table_and_its_boot_file_are_gone(self):
         self.prepared_by_hand()

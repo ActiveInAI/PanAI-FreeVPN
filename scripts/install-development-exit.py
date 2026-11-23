@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Node-side installer for development exit rotation and 10 Mbps buckets.
+"""Node-side installer for development exit rotation and its rate buckets.
 
 Run as root on a forwarding node from a private staging directory that holds
 this file, development_exit_controller.py and development_rotation.py.
@@ -12,6 +12,9 @@ this file, development_exit_controller.py and development_rotation.py.
       Without --settings-in new relay identities are generated; a copy for
       each sibling is written beside this script (mode 600) for transfer.
   enable <numbers...>     Set the enabled accounts in settings (controller restart applies it).
+  rate                    Reload the nft table after the limit changed in the installed controller,
+                          prove the firewall changed by exactly that table, re-pin the guard
+                          baseline and the boot snapshot. Xray is not touched.
   rollback                Remove runtime objects, units, nft table and restore the guard baseline.
 
 Never restarts or reloads Xray. Prints counts and short digests only.
@@ -46,7 +49,7 @@ TABLE = 'panai_development_rate'
 PIN_TOOL = Path('/usr/local/lib/panai-firewall-pin/pin-firewall.py')
 
 RATE_UNIT_TEXT = '''[Unit]
-Description=PanAI development accounts: 10 Mbps buckets and relay fence (nft)
+Description=PanAI development accounts: rate buckets and relay fence (nft)
 DefaultDependencies=no
 After=panai-firewall-restore.service nftables.service
 Before=xray.service network.target
@@ -162,6 +165,11 @@ def without_table(rules):
     return {'nftables': [item for item in rules['nftables'] if not ours(item)]}
 
 
+def bucket_rule(controller):
+    """One bucket as `nft list` prints it; every account has one per direction."""
+    return 'limit rate over %d bytes/second burst %s drop' % (controller.BYTES_PER_SECOND, controller.BURST)
+
+
 def xray_state():
     return ' '.join(run(['systemctl', 'show', 'xray', '-p', 'MainPID', '-p', 'NRestarts', '-p', 'ActiveState']).stdout.decode().split())
 
@@ -238,7 +246,7 @@ def prepare(args):
         run(['nft', '-f', str(NFT_FILE)])
         after = ruleset()
         listed = run(['nft', 'list', 'table', 'inet', TABLE]).stdout.decode()
-        limits = listed.count('limit rate over 1250000 bytes/second burst 128 kbytes drop')
+        limits = listed.count(bucket_rule(controller))
         fences = listed.count('tcp dport %d ip saddr != @relay_peers drop' % args.port)
         if limits != 32 or fences != 1:
             die('loaded table differs from the definition (limits %d, fence %d)' % (limits, fences))
@@ -250,7 +258,7 @@ def prepare(args):
         baseline_new = dict(baseline)
         baseline_new['firewall_sha256'] = module.firewall_digest(after)
         baseline_new['created_at'] = datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%S+0000')
-        baseline_new['authorized_transition'] = ('add inet %s (development 10 Mbps buckets, relay fence) 2026-11-17; previous: %s' % (
+        baseline_new['authorized_transition'] = ('add inet %s (development rate buckets, relay fence) 2026-11-17; previous: %s' % (
             TABLE, baseline.get('authorized_transition')))[:900]
         atomic(base_path, json.dumps(baseline_new, sort_keys=True, indent=1).encode() + b'\n', 0o600)
         if guard_offline_check(guard_name):
@@ -285,6 +293,67 @@ def enable(args):
     controller.validate_settings(settings)
     atomic(SETTINGS, json.dumps(settings, sort_keys=True, indent=1).encode() + b'\n', 0o600)
     print('enabled accounts now:', numbers)
+
+
+def rate(args):
+    node, guard_name = node_identity()
+    print('xray before   :', xray_state())
+    settings = json.loads(SETTINGS.read_text())
+    controller = load_module(LIB / 'development_exit_controller.py', 'development_exit_controller')
+    controller.validate_settings(settings)
+    module = guard(guard_name)
+    base_path = Path('/var/lib/%s-local/baseline.json' % guard_name)
+    baseline = json.loads(base_path.read_bytes())
+    before = ruleset()
+    if module.firewall_digest(before) != baseline['firewall_sha256']:
+        die('firewall already differs from the guard baseline')
+    rest = module.firewall_digest(without_table(before))
+    old_text, new_text = NFT_FILE.read_bytes(), controller.nft_text(settings).encode()
+    if new_text == old_text:
+        print('nft table     : the installed controller defines the table that is already loaded; nothing to do')
+        return
+    stamp = datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dT%H%M%SZ')
+    backup = Path('/root/panai-development-backup-' + stamp + '-rate')
+    backup.mkdir(mode=0o700)
+    shutil.copy2(base_path, backup / 'baseline.json')
+    shutil.copy2(NFT_FILE, backup / 'rate.nft')
+    port = controller.relay_port(settings, node)
+    atomic(NFT_FILE, new_text, 0o600)
+    try:
+        run(['nft', '-c', '-f', str(NFT_FILE)])
+        run(['nft', '-f', str(NFT_FILE)])
+        after = ruleset()
+        listed = run(['nft', 'list', 'table', 'inet', TABLE]).stdout.decode()
+        limits = listed.count(bucket_rule(controller))
+        fences = listed.count('tcp dport %d ip saddr != @relay_peers drop' % port)
+        if limits != 32 or fences != 1:
+            die('loaded table differs from the definition (limits %d, fence %d)' % (limits, fences))
+        if module.firewall_digest(without_table(after)) != rest:
+            die('firewall changed beyond the table')
+        if module.firewall_digest(after) == baseline['firewall_sha256']:
+            die('the new limit is invisible to the guard digest')
+        baseline_new = dict(baseline)
+        baseline_new['firewall_sha256'] = module.firewall_digest(after)
+        baseline_new['created_at'] = datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%S+0000')
+        baseline_new['authorized_transition'] = ('reload inet %s (development buckets now %d bytes/second) %s; previous: %s' % (
+            TABLE, controller.BYTES_PER_SECOND, stamp[:8], baseline.get('authorized_transition')))[:900]
+        atomic(base_path, json.dumps(baseline_new, sort_keys=True, indent=1).encode() + b'\n', 0o600)
+        if guard_offline_check(guard_name):
+            die('start-up guard rejects the new baseline')
+        pinned = refresh_boot_snapshot()
+    except BaseException:
+        atomic(NFT_FILE, old_text, 0o600)
+        run(['nft', '-f', str(NFT_FILE)], check=False)
+        shutil.copy2(backup / 'baseline.json', base_path)
+        os.chmod(base_path, 0o600)
+        print('ROLLED BACK   : previous table loaded, baseline restored; guard rc', guard_offline_check(guard_name))
+        raise
+    atomic(UNITS / RATE_UNIT, RATE_UNIT_TEXT.encode(), 0o644)
+    run(['systemctl', 'daemon-reload'])
+    print('nft table     : reloaded, 32 buckets of %d bytes/second, relay fence on %d | guard offline-check rc 0' % (controller.BYTES_PER_SECOND, port))
+    print('boot snapshot :', 'retaken from the new baseline' if pinned else 'pin tool not installed on this node; none taken')
+    print('backup        :', backup)
+    print('xray after    :', xray_state())
 
 
 def rollback(args):
@@ -327,9 +396,10 @@ def main():
     prep.add_argument('--settings-in')
     en = sub.add_parser('enable')
     en.add_argument('numbers', type=int, nargs='*')
+    sub.add_parser('rate')
     sub.add_parser('rollback')
     args = parser.parse_args()
-    {'prepare': prepare, 'enable': enable, 'rollback': rollback}[args.action](args)
+    {'prepare': prepare, 'enable': enable, 'rate': rate, 'rollback': rollback}[args.action](args)
 
 
 if __name__ == '__main__':

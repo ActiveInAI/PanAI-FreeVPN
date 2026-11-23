@@ -9,6 +9,8 @@ named and the account exits from the node it connected to.
 
 History: stops of 13 to 37 minutes every day; then (2026-11-20) one rotating
 day in three with stops of 3 to 537 seconds; then 7537 seconds (schema 5).
+The bandwidth of a development account was 10 Mbps until the owner set 2 Mbps
+on 2026-11-23.
 
 Per-account pseudorandom intervals are reproducible after restart without writing
 an activity history. This schedule randomness is not a cryptographic credential.
@@ -21,7 +23,7 @@ import re
 ORDER = ['USA-LAX-A1', 'NZL-AKL-A1', 'USA-IAD-A1']
 MIN_INTERVAL_MS = 3 * 1000
 MAX_INTERVAL_MS = 7537 * 1000
-LIMIT_BPS = 10_000_000
+LIMIT_BPS = 2_000_000
 assert 0 < MIN_INTERVAL_MS < MAX_INTERVAL_MS
 
 
@@ -41,7 +43,7 @@ def validate(policy):
     if policy['order'] != ORDER or policy['skip_unavailable'] is not False:
         raise ValueError('Rotation order or skip behavior differs from approval')
     if type(policy['bandwidth_bps']) is not int or policy['bandwidth_bps'] != LIMIT_BPS:
-        raise ValueError('Bandwidth differs from approved 10 Mbps')
+        raise ValueError('Bandwidth differs from approved 2 Mbps')
     return policy
 
 

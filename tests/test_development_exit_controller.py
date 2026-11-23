@@ -67,11 +67,12 @@ class Builders(unittest.TestCase):
             self.assertEqual(ctl.target(pol, now, 'NZL-AKL-A1', False), 'NZL-AKL-A1')
         self.assertEqual(seen, set(rotation.ORDER))          # the same instants do rotate when it is on
 
-    def test_nft_has_one_exact_ten_megabit_bucket_per_account_and_direction(self):
+    def test_nft_has_one_exact_two_megabit_bucket_per_account_and_direction(self):
         text = ctl.nft_text(settings())
         body = text.split('chain account_out')[1]
         out, inbound = body.split('chain account_in')
-        rate = 'limit rate over 1250000 bytes/second burst 128 kbytes drop'
+        self.assertEqual((rotation.LIMIT_BPS, ctl.BYTES_PER_SECOND), (2_000_000, 250_000))
+        rate = 'limit rate over 250000 bytes/second burst 128 kbytes drop'
         for number in range(1, 17):
             mark = 0x504E1000 + number
             self.assertEqual(out.count('meta mark %d ct mark set meta mark\n' % mark), 1)
@@ -195,7 +196,7 @@ class Builders(unittest.TestCase):
         pol = ctl.policy(str(uuid.UUID(int=80)), 1_700_000_000)
         for key, value in [('interval_min_ms', 780_000), ('interval_max_ms', 2_220_000), ('interval_max_ms', 537_000),
                            ('period_ms', 259_200_000), ('active_ms', 86_400_000),            # the former window fields are refused
-                           ('skip_unavailable', True), ('schema', 4), ('schema', 5), ('bandwidth_bps', 100_000_000)]:
+                           ('skip_unavailable', True), ('schema', 4), ('schema', 5), ('bandwidth_bps', 100_000_000), ('bandwidth_bps', 10_000_000)]:
             self.assertRaises(ValueError, rotation.validate, dict(pol, **{key: value}))
         self.assertRaises(ValueError, rotation.validate, {k: v for k, v in pol.items() if k != 'anchor_unix'})
 
