@@ -38,10 +38,20 @@ class ClientTransportTests(unittest.TestCase):
         with self.assertRaises(ValueError):c.profile(item,h3=True)
 
     def test_non_target_and_nondefault_legacy_fields_are_not_silently_overwritten(self):
-        item=native();item['tag']='USA-LAX-A1'
+        item=native();item['tag']='JPN-TYO-A1'
         with self.assertRaises(ValueError):c.profile(item,h3=True)
         item=native();item['senderSettings']['streamSettings']['socketSettings']={'mark':42}
         with self.assertRaises(ValueError):c.profile(item)
+
+    def test_lax_uses_its_canonical_endpoint_and_preserves_account(self):
+        item=native();item['tag']='USA-LAX-A1'
+        item['proxySettings']['vnext']['address']='93.179.112.188'
+        legacy=c.profile(item);h3=c.profile(item,h3=True)
+        self.assertEqual(h3['settings'],legacy['settings'])
+        self.assertEqual(h3['settings']['vnext'][0]['address'],'93.179.112.188')
+        self.assertEqual(h3['streamSettings'],c.h3_stream())
+        item['proxySettings']['vnext']['address']='45.11.230.84'
+        with self.assertRaises(ValueError):c.profile(item,h3=True)
         item=native();item['senderSettings']['streamSettings']['securitySettings'][0]['spiderY'][0]=1
         with self.assertRaises(ValueError):c.profile(item)
 
