@@ -604,6 +604,12 @@ def network_events(violations, roster=None, online=None):
                    f"　处置:第 {v['strikes']} 次{act}")
             key = f"net:{v['ip']}"
         e = _ev("network_violation", v["uuid"], v["name"], msg, [v["ip"]], key)
+        if (v.get("kind") in ("非电信网络", "出境登录", "异地登录")
+                and never_auto_disable(v["name"])
+                and bool(g.get("isp"))
+                and not _net_ok(g, {"isp_keywords": ["chinanet", "china telecom", "chinatelecom"]})
+                and not any(v.get(flag) for flag in ("disable", "kick", "throttle"))):
+            e["network_notice"] = True
         e["at"] = at
         e["dm"] = dm
         evs.append(e)
@@ -731,8 +737,10 @@ def dispatch(events):
         if now - int(fired.get(sig, 0)) < cooldown:
             continue
         fired[sig] = now
-        e["label"] = TYPE_LABEL.get(e["type"], e["type"])
-        e["severity"] = _severity(e["type"])
+        notice = (e["type"] == "network_violation" and e.get("network_notice") is True
+                  and never_auto_disable(e.get("name")))
+        e["label"] = "🌐 非电信网络登录提示" if notice else TYPE_LABEL.get(e["type"], e["type"])
+        e["severity"] = "low" if notice else _severity(e["type"])
         if _state.enabled():
             import panai_ha_notifications
             e['channels']=[];panai_ha_notifications.queue(__import__(__name__),e)
