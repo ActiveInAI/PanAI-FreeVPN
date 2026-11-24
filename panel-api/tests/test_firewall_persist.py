@@ -69,7 +69,7 @@ class StructureScriptTests(unittest.TestCase):
             self.assertNotIn(forbidden, s, f"结构脚本里混进了易变名单:{forbidden}")
 
     def test_never_flushes_the_whole_ruleset(self):
-        """节点上还跑着 docker(NLD 有 headscale/caddy),flush ruleset 会打掉容器网络。"""
+        """节点上可能还跑着 docker 容器,flush ruleset 会打掉容器网络。"""
         self.assertNotIn("flush ruleset", joined(PLAIN))
         self.assertNotIn("flush ruleset", joined(WEB))
 
@@ -79,7 +79,7 @@ class SingleImplementationTests(unittest.TestCase):
 
     ⚠ firewall_pass **不是纯函数**:它把脚本 _run 到节点上并返回流量字典。
     直接调它就是在改生产 —— 2026-09-24 我就这么干了一次,用测试里的假名单
-    (1.2.3.4 之类)把四台的 node4 冲成 2 个元素,NLD 与 IAD 一度不在
+    (1.2.3.4 之类)把各台的 node4 冲成 2 个元素,IAD 等节点一度不在
     节点互访拦截名单里,靠面板下一轮 sync_all(25 秒)才补回来。
     所以这里必须 mock 掉 _run,并用 {"local": True} 走本机分支。
     纯函数 structure_script 不受此限,上面那组可以直接调。

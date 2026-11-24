@@ -30,9 +30,9 @@ if not TO:
                      "  uuid 必须由**普通用户身份**先取好再传进来:sudo 下走的是\n"
                      "  root 的 SSH 身份,与 insome 的 known_hosts/密钥不是一套。")
 PORTS = {"USA-LAX-A1": 10828, "NZL-AKL-A1": 10848, "USA-IAD-A1": 10858,
-         "NZL-AKL-A1": 10848, "NLD-AMS-A1": 10818}
+         "NZL-AKL-A1": 10848}
 EXPECT = {"USA-LAX-A1": "93.179.112.188", "NZL-AKL-A1": "194.5.147.41", "USA-IAD-A1": "45.11.230.84",
-          "NZL-AKL-A1": "194.5.147.41", "NLD-AMS-A1": "185.239.69.219"}
+          "NZL-AKL-A1": "194.5.147.41"}
 
 
 def sh(cmd, **kw):

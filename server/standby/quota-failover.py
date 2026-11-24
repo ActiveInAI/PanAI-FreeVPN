@@ -2,7 +2,7 @@
 """PanAI-FreeVPN 额度链式故障转移。
 
 链条(配置在 /etc/panai-freevpn/failover.json 的 chain):
-    USA-LAX-A1 -> USA-LAX-A2 -> NZL-AKL-A1 -> NLD-AMS-A1
+    USA-LAX-A1 -> USA-LAX-A2 -> NZL-AKL-A1
 
 让位判据(任一成立即切走当前节点):
     a) 月流量用量 >= switch_threshold_pct(默认 95%)

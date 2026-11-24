@@ -107,7 +107,7 @@ class ExecutorTests(unittest.TestCase):
     def test_both_existing_web_hosts_preserve_their_node_loop_filter_exception(self):
         import panai_admin
         payload={key:[] for key in ('block4','block6','throttle4','throttle6','node4','node6','slow4','slow6')}
-        for node,expected in (('USA-LAX-A1',True),('USA-IAD-A1',True),('NLD-AMS-A1',False),('NZL-AKL-A1',False)):
+        for node,expected in (('USA-LAX-A1',True),('USA-IAD-A1',True),('NZL-AKL-A1',False)):
             executor=effects.Executor(node,self.cfg,self.sub)
             with patch.object(panai_admin,'firewall_script',return_value='fixture') as build,\
                  patch.object(executor,'run'),patch.object(executor,'inspect_firewall',return_value=True):

@@ -13,8 +13,7 @@ import tempfile
 import uuid
 from panai_transport import managed_inbounds, H3_TAG, h3_rules_match, h3_policy_commands
 
-NODES={'USA-LAX-A1':'93.179.112.188','USA-IAD-A1':'45.11.230.84',
-       'NLD-AMS-A1':'185.239.69.219','NZL-AKL-A1':'194.5.147.41'}
+NODES={'USA-LAX-A1':'93.179.112.188','USA-IAD-A1':'45.11.230.84','NZL-AKL-A1':'194.5.147.41'}
 WEB_HOSTS={'USA-LAX-A1','USA-IAD-A1'}
 
 
@@ -286,7 +285,7 @@ class Executor:
         import panai_node_boot,panai_ha_state
         protocol=panai_ha_state.load_protocol();ng=panai_ha_state.load_node_protocol()
         observer=protocol.Client('/etc/panai-node-authority/observer.json')
-        expected={'USA-LAX-A1':'LAX','USA-IAD-A1':'IAD','NLD-AMS-A1':'AMS','NZL-AKL-A1':'AKL'}
+        expected={'USA-LAX-A1':'LAX','USA-IAD-A1':'IAD','NZL-AKL-A1':'AKL'}
         if observer.caller!=expected[self.node]:raise RuntimeError('boot observer identity changed')
         return panai_node_boot.Boot(ng.Gate('/var/lib/panai-node-authority'),observer,self).verify()
 

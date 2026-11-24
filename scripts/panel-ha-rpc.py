@@ -12,9 +12,20 @@ spec = importlib.util.spec_from_file_location('rpc_authority', Path(__file__).wi
 authority = importlib.util.module_from_spec(spec);spec.loader.exec_module(authority)
 MAX_HEADER = 4096
 MAX_PAYLOAD = 256 * 1024 * 1024
-CALLERS = {'LAX': '93.179.112.188', 'IAD': '45.11.230.84',
-           'AMS':'185.239.69.219','AKL':'194.5.147.41'}
+CALLERS = {'LAX': '93.179.112.188', 'IAD': '45.11.230.84', 'AKL':'194.5.147.41'}
+WRITERS = ('LAX', 'IAD')
 COMMAND = 'panai-ha-rpc-v1'
+
+
+def independent_address(value):
+    """No authority host is built in: it must be configured, canonical and neither writer."""
+    try:
+        if not isinstance(value, str) or str(ipaddress.ip_address(value)) != value:raise ValueError
+    except ValueError:
+        raise RuntimeError('independent authority target not verified') from None
+    if value in [CALLERS[writer] for writer in WRITERS]:
+        raise RuntimeError('independent authority target not verified')
+    return value
 
 
 def unique_object(pairs):
@@ -55,8 +66,9 @@ def write_frame(stream, header, raw=b''):
     stream.write(data);stream.write(raw);stream.flush()
 
 
-def authenticated_caller(caller, environment):
-    """caller is pinned in root-owned authorized_keys forced command arguments."""
+def authenticated_caller(caller, environment, authority=None):
+    """caller and authority are pinned in root-owned authorized_keys forced command arguments."""
+    authority = independent_address(authority)
     if caller not in CALLERS:raise RuntimeError('unknown authenticated observer')
     if environment.get('SSH_ORIGINAL_COMMAND') != COMMAND:
         raise RuntimeError('forced RPC command identity missing')
@@ -66,7 +78,7 @@ def authenticated_caller(caller, environment):
         raise RuntimeError('SSH source does not match pinned caller')
     if any(not part.isdigit() or not 1 <= int(part) <= 65535 for part in (parts[1], parts[3])):
         raise RuntimeError('SSH connection port metadata invalid')
-    if str(ipaddress.ip_address(parts[2])) != '185.239.69.219':
+    if str(ipaddress.ip_address(parts[2])) != authority:
         raise RuntimeError('SSH destination is not the canonical authority')
     return caller
 
@@ -91,7 +103,7 @@ def dispatch(store, caller, header, raw, read_only=False):
         result=store.handover_snapshot(header['handover_operation_id']);payload=result.pop('raw')
         result.update(phase='fencing_pending',sha256=result['snapshot_sha256'])
         return result,payload
-    if read_only or caller not in ('LAX','IAD'):raise RuntimeError('observer cannot mutate authority')
+    if read_only or caller not in WRITERS:raise RuntimeError('observer cannot mutate authority')
     if action == 'commit':
         fields = {'epoch', 'revision', 'operation_id', 'snapshot_sha256'}
         if set(header) != base | fields:raise RuntimeError('unexpected commit fields')
@@ -124,11 +136,12 @@ def main():
     import argparse
     import signal
     parser = argparse.ArgumentParser();parser.add_argument('--caller', choices=tuple(CALLERS), required=True)
+    parser.add_argument('--authority')
     parser.add_argument('--read-only',action='store_true')
     args = parser.parse_args()
     if os.getuid() != 0:raise RuntimeError('root-owned forced command required')
     signal.alarm(45)
-    caller = authenticated_caller(args.caller, os.environ)
+    caller = authenticated_caller(args.caller, os.environ, args.authority)
     store = authority.Authority('/var/lib/panai-panel-authority')  # Open only; never initialize on request.
     serve(store, caller, sys.stdin.buffer, sys.stdout.buffer,read_only=args.read_only)
 

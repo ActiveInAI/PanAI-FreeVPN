@@ -76,11 +76,11 @@
 
 ## 认证事务通道（开发阶段，未启用）
 
-`scripts/panel-ha-rpc.py` 提供 SSH forced-command 的标准输入/输出协议，不监听新端口、不执行请求里的 shell 命令。候选独立权威主机固定为既有 AMS。每把专用公钥须由 root 所有的 `authorized_keys` 固定 `--caller LAX` 或 `--caller IAD`，限制来源地址、转发、PTY、user-rc 和环境注入；脚本再检查原始命令及 SSH 来源/目的地址。部署脚本本身不等于完成这些认证条件。
+`scripts/panel-ha-rpc.py` 提供 SSH forced-command 的标准输入/输出协议，不监听新端口、不执行请求里的 shell 命令。脚本不内置任何独立权威主机；每把专用公钥须由 root 所有的 `authorized_keys` 固定 `--authority <权威地址>` 以及 `--caller LAX` 或 `--caller IAD`，缺少有效的权威地址或它等于任一写入端时一律拒绝，限制来源地址、转发、PTY、user-rc 和环境注入；脚本再检查原始命令及 SSH 来源/目的地址。部署脚本本身不等于完成这些认证条件。
 
 RPC 仅允许 `status`、`snapshot`、`commit`、`receipt`。请求不能填写 holder；服务端使用已认证的调用身份提交。初始化、隔离、角色转移和任意执行均不在客户端 RPC 白名单中。数据库只允许打开现有实例，不因请求到来自动创建。
 
-`scripts/panel-ha-client.py` 只读取受保护的客户端配置，固定 AMS 地址、主机密钥文件和专用 SSH 身份。禁用全局 known_hosts 和 DNS 主机密钥信任路径，开启严格主机校验。配置仅保存 `schema`、`host`、`caller`、`ssh_key`、`known_hosts`；后两项是绝对路径，不内联私钥。
+`scripts/panel-ha-client.py` 只读取受保护的客户端配置，其中的权威地址、主机密钥文件和专用 SSH 身份；权威地址不是规范 IP 或等于任一写入端时拒绝。禁用全局 known_hosts 和 DNS 主机密钥信任路径，开启严格主机校验。配置仅保存 `schema`、`host`、`caller`、`ssh_key`、`known_hosts`；后两项是绝对路径，不内联私钥。
 
 帧头不超过 4096 字节，载荷不超过 256 MiB。响应在读取阶段限量；超限或超过期限会终止并等待本地 SSH 进程。对端 stderr 不进入日志。私有状态只经受保护的 SSH 标准输入/输出传输；本地临时输入文件为私有匿名文件。
 

@@ -183,7 +183,7 @@ TUN 层用于接管系统流量。生产环境可以使用 sing-box 作为外围
 示例：
 
 - `USA-LAX-A1`
-- `NLD-AMS-A1`
+- `NZL-AKL-A1`
 - `SGP-SIN-A1`
 - `JPN-NRT-A1`
 

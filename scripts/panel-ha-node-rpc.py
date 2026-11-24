@@ -11,8 +11,7 @@ import sys
 
 _spec=importlib.util.spec_from_file_location('node_rpc_gate',Path(__file__).with_name('panel-ha-node-gate.py'))
 gate_module=importlib.util.module_from_spec(_spec);_spec.loader.exec_module(gate_module)
-NODES={'USA-LAX-A1':'93.179.112.188','USA-IAD-A1':'45.11.230.84',
-       'NLD-AMS-A1':'185.239.69.219','NZL-AKL-A1':'194.5.147.41'}
+NODES={'USA-LAX-A1':'93.179.112.188','USA-IAD-A1':'45.11.230.84','NZL-AKL-A1':'194.5.147.41'}
 CALLERS={'LAX':NODES['USA-LAX-A1'],'IAD':NODES['USA-IAD-A1']}
 COMMAND='panai-node-effect-v1'
 

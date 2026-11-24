@@ -108,29 +108,23 @@ class WatchRoundTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):w.run_round(self.ha)
         engine.assert_not_called()
 
-    def complete_whole(self,*args,**kwargs):
-        directory=self.root/'operations'/self.op/'whole-host';directory.mkdir(parents=True)
-        record={'operation_id':self.op,'phase':'active','snapshot_sha256':'c'*64,'authority_epoch':2,
-                'source':'LAX','destination':'IAD'}
-        self.ha.atomic(self.root/'ACTIVE',dict(record,whole_host=True))
-        self.ha.atomic(directory/'journal.json',record)
-        return subprocess.CompletedProcess(args,0,json.dumps(record).encode(),b'')
     def test_disabled_whole_policy_never_falls_back_to_legacy_takeover(self):
         self.ha.atomic(w.WHOLE_POLICY,{'enabled':False})
         with patch.object(w.subprocess,'run') as engine:w.run_round(self.ha)
         engine.assert_not_called();self.notify.assert_not_called()
         self.assertEqual(self.state()['phase'],'observing')
-    def test_whole_takeover_requires_matching_durable_generation_and_notifies_once(self):
+    def test_enabled_whole_policy_has_no_engine_and_never_falls_back_to_legacy_takeover(self):
         self.ha.atomic(w.WHOLE_POLICY,{'enabled':True})
-        with patch.object(w.subprocess,'run',side_effect=self.complete_whole) as engine:
-            w.run_round(self.ha);w.run_round(self.ha)
-        self.assertEqual(engine.call_args.args[0],['/usr/bin/python3',str(w.WHOLE_ENGINE),self.op])
-        self.assertEqual(engine.call_count,1);self.assertEqual(self.notify.call_count,1)
-    def test_whole_journal_with_wrong_generation_cannot_announce_success(self):
-        result=json.loads(self.complete_whole().stdout)
-        path=self.root/'operations'/self.op/'whole-host/journal.json'
-        value=json.loads(path.read_text());value['authority_epoch']=3;self.ha.atomic(path,value)
-        with self.assertRaises(RuntimeError):w.verify_completion(self.ha,self.op,result)
+        with patch.object(w.subprocess,'run') as engine:w.run_round(self.ha);w.run_round(self.ha)
+        engine.assert_not_called();self.notify.assert_not_called()
+        self.assertEqual(self.state()['phase'],'observing')
+    def test_result_claiming_whole_host_generation_is_held_to_the_transition_journal(self):
+        directory=self.root/'operations'/self.op/'whole-host';directory.mkdir(parents=True)
+        record={'operation_id':self.op,'phase':'active','snapshot_sha256':'c'*64,'authority_epoch':2,
+                'source':'LAX','destination':'IAD'}
+        self.ha.atomic(self.root/'ACTIVE',dict(record,whole_host=True))
+        self.ha.atomic(directory/'journal.json',record)
+        with self.assertRaises((RuntimeError,OSError)):w.verify_completion(self.ha,self.op,record)
     def test_unprotected_whole_policy_is_rejected_before_engine(self):
         w.WHOLE_POLICY.write_text('{"enabled":true}');w.WHOLE_POLICY.chmod(0o644)
         with patch.object(w.subprocess,'run') as engine:

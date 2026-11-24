@@ -64,7 +64,7 @@ def node(code, address):
         "sid": "0123456789abcdef",
         "fp": "chrome",
         "encryption": "mlkem768x25519plus.native.0rtt.placeholder",
-        "local": code == "NLD-AMS-A1",
+        "local": code == "USA-IAD-A1",
     }
 
 
@@ -101,13 +101,13 @@ class PanelApiTests(unittest.TestCase):
             "state_dir": str(base / "state"),
             "sub_peers": [],
             "nodes": [
-                node("NLD-AMS-A1", "192.0.2.10"),
+                node("USA-IAD-A1", "192.0.2.10"),
                 node("USA-LAX-A1", "192.0.2.11"),
                 node("NZL-AKL-A1", "192.0.2.12"),
             ],
             "roles": {
-                "limited": ["NLD-AMS-A1"],
-                "business": ["USA-LAX-A1", "NLD-AMS-A1", "NZL-AKL-A1"],
+                "limited": ["USA-IAD-A1"],
+                "business": ["USA-LAX-A1", "USA-IAD-A1", "NZL-AKL-A1"],
             },
             "default_role": "business",
         }
@@ -137,7 +137,7 @@ class PanelApiTests(unittest.TestCase):
         排序提示 —— 把它继续当白名单读,会得出"某些账号连不上某节点"的错误结论。
         """
         first = panel_api.ordered_nodes_for_role("limited")
-        self.assertEqual(first[0]["code"], "NLD-AMS-A1", "角色的首节点应排第一")
+        self.assertEqual(first[0]["code"], "USA-IAD-A1", "角色的首节点应排第一")
         self.assertEqual(len(first), 3, "角色不再裁剪节点集合")
         biz = panel_api.ordered_nodes_for_role("business")
         self.assertEqual(biz[0]["code"], "USA-LAX-A1")
@@ -361,7 +361,7 @@ class ConnectionAuditTests(unittest.TestCase):
         blocked = ('198.51.100.9 - - [21/Aug/2026:12:01:00 +0800] '
                    '"GET /uabcd HTTP/1.1" 404 0 "-" "Mozilla/5.0"')
         panai_conn._ingest_nginx(ok + "\n" + blocked, mapping, history,
-                                 "NLD-AMS-A1", audit)
+                                 "USA-IAD-A1", audit)
         self.assertEqual(audit["events"][0]["fmt"], "xray-config")
         self.assertEqual(set(history[uid]["ips"]), {"198.51.100.8"},
                          "404 的来源 IP 不该出现在连接历史里")
@@ -392,7 +392,7 @@ class ConnectionAuditTests(unittest.TestCase):
         uid = "00000000-0000-4000-8000-000000000001"
         own_ip = "198.51.100.20"
         foreign_ip = "203.0.113.7"
-        panai_conn.CFG["nodes"] = [{"code": "NLD-AMS-A1", "address": own_ip}]
+        panai_conn.CFG["nodes"] = [{"code": "NZL-AKL-A1", "address": own_ip}]
         binding = {uid: {
             "first_ts": 1, "countries": {"CN": 1, "US": 1},
             "apps": {"v2rayN": 1}, "violations": [],
@@ -403,24 +403,24 @@ class ConnectionAuditTests(unittest.TestCase):
         foreign = (f'{foreign_ip} - - [29/Aug/2026:10:51:31 +0800] '
                    '"GET /uabcd HTTP/1.1" 200 123 "-" "v2rayN/7.21.3"')
         panai_conn._ingest_nginx(
-            own + "\n" + foreign, {"uabcd": {uid}}, history, "NLD-AMS-A1",
-            audit, binding, {own_ip: {"cc": "NL"}, foreign_ip: {"cc": "NL"}})
+            own + "\n" + foreign, {"uabcd": {uid}}, history, "NZL-AKL-A1",
+            audit, binding, {own_ip: {"cc": "NZ"}, foreign_ip: {"cc": "NZ"}})
 
         self.assertTrue(audit["events"][0]["own_node"])
         self.assertEqual(audit["events"][0]["violations"], [])
         self.assertNotIn(own_ip, history.get(uid, {}).get("ips", {}))
         self.assertIn(foreign_ip, history[uid]["ips"])
         self.assertEqual(len(binding[uid]["violations"]), 1,
-                         "外部荷兰来源仍须照常触发订阅外泄检测")
+                         "外部同国来源仍须照常触发订阅外泄检测")
 
     def test_historical_own_node_violation_never_dispatches_sub_leak(self):
         """升级前留下的自有节点违规也不能在升级后再次告警。"""
         uid = "00000000-0000-4000-8000-000000000001"
         own_ip = "198.51.100.20"
-        panai_conn.CFG["nodes"] = [{"code": "NLD-AMS-A1", "address": own_ip}]
+        panai_conn.CFG["nodes"] = [{"code": "NZL-AKL-A1", "address": own_ip}]
         binding = {uid: {"violations": [{
-            "ts": 100, "ip": own_ip, "cc": "NL", "app": "v2rayN",
-            "reasons": [{"level": "high", "text": "异地拉取:NL"}],
+            "ts": 100, "ip": own_ip, "cc": "NZ", "app": "v2rayN",
+            "reasons": [{"level": "high", "text": "异地拉取:NZ"}],
         }]}}
         audit = {"events": []}
 
@@ -466,7 +466,7 @@ class AdminAndAlertTests(unittest.TestCase):
         self.addCleanup(setattr, panai_admin, "CFG", old)
         panai_admin.CFG = {"xray_bin": "/usr/local/bin/xray", "xray_api": "127.0.0.1:10085",
                            "inbound_tag": "vless-in",
-                           "nodes": [{"code": "NLD-AMS-A1", "address": "192.0.2.10",
+                           "nodes": [{"code": "USA-IAD-A1", "address": "192.0.2.10",
                                       "local": True}]}
         uid = "00000000-0000-4000-8000-000000000001"
         with mock.patch.object(panai_admin, "_run",
@@ -1313,11 +1313,11 @@ class SelfCheckTests(unittest.TestCase):
     #
     # 背景:TUN 配置是 root-only,而托盘以用户身份跑自检,于是"节点端点已被
     # TUN 豁免"这条最要紧的判据在托盘上永远显示"无法核对"。改用路由裁决兜底。
-    # 下面五条里第四条最关键 —— TUN 根本没接管路由时,四个端点当然都走物理
+    # 下面五条里第四条最关键 —— TUN 根本没接管路由时,各端点当然都走物理
     # 网卡,判据必须**弃权**而不是变绿。只验"能通过"会得到一个什么都不检查
     # 也能通过的假绿灯,这正是本项目 2026-08-22 那批缺陷的共同形状。
 
-    _EPS = {"93.179.112.188", "185.239.69.219",
+    _EPS = {"93.179.112.188",
             "104.194.83.102", "194.5.147.41"}
 
     def _route_verdict(self, fake_dev):
@@ -1824,7 +1824,7 @@ class ChainSelfProxyTests(unittest.TestCase):
     """我方节点自代理:**只提示,绝不封号**(用户 2026-09-08 定)。
 
     改这条口径是有实据的:2026-08-25 方案专用某号被这个判据封停,
-    4 小时后人工核实"触发源确认为运维排障流量误经我方 NLD-AMS-A1 节点
+    4 小时后人工核实"触发源确认为运维排障流量误经我方节点
     自代理,非账号方二次代理",只能人工恢复。
     这个信号会被我方自身流量触发,不该有封号权。
 
@@ -1993,7 +1993,7 @@ class TrafficAccountingTests(unittest.TestCase):
     def test_parser_accepts_tcp_udp_prefixed_source(self):
         """xray 对 UDP 连接写的是 "from tcp:<ip>:<port> accepted udp:..."。
         原正则要求 from 后直接跟 IP,这类行整段漏掉 —— 2026-09-09 实测
-        A1 漏 72 行、AMS 565 行、A2 147 行、NZL 13 行。
+        A1 漏 72 行、A2 147 行、NZL 13 行。
         """
         self.assertEqual(self._ip(
             "2026/09/09 00:40:12.082722 from tcp:5.6.7.8:11541 accepted "

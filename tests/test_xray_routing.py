@@ -7,7 +7,7 @@ import xray_routing as R
 # 本机活配置的真实形状:rule[0] 无条件把 auto 钉到 A2,balancer 永远轮不到
 LIVE = {
     "outbounds": [{"tag": t} for t in
-                  ["USA-LAX-A2", "USA-LAX-A1", "NLD-AMS-A1", "NZL-AKL-A1", "direct", "block"]],
+                  ["USA-LAX-A2", "USA-LAX-A1", "NZL-AKL-A1", "direct", "block"]],
     "routing": {
         "balancers": [{"tag": "auto", "selector": ["USA-LAX-A1", "USA-LAX-A2"]}],
         "rules": [

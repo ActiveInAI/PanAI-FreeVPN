@@ -9,7 +9,7 @@ PanAI-FreeVPN 是围绕 **Xray VLESS / TCP / Reality** 构建的团队 VPN 运�
 - 主代理引擎：保留 Xray，不把核心代理逻辑改成其他引擎。
 - 本机入口：保留 Xray SOCKS/HTTP `10808/10809`，避免破坏 Zed/Codex、浏览器、终端和其他依赖。
 - TUN 层：作为外围路由接管层，用于“全局代理”和“国内直连 / 国外代理”两种用户可见模式。
-- 节点命名：使用 `国家 ISO-3166 alpha-3` + `IATA 城市代码` + `A序号`，例如 `USA-LAX-A1`、`NLD-AMS-A1`、`SGP-SIN-A1`。
+- 节点命名：使用 `国家 ISO-3166 alpha-3` + `IATA 城市代码` + `A序号`，例如 `USA-LAX-A1`、`NZL-AKL-A1`、`SGP-SIN-A1`。
 - 运维文档：公开仓库只放安全模板；真实节点资料在本机或私有密钥管理系统中维护。
 
 ## 仓库结构

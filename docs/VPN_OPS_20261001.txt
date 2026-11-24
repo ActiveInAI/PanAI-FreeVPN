@@ -12,7 +12,7 @@ VPN 运维修复发布 — 2026-10-01
 随源码发布的运行程序
 scripts/refresh-client-metadata.py：管理员从私有配置生成脱敏public-config.json，收紧重写后的私有配置权限；通过systemd.path监测配置变更。生产安装目录必须root所有并不可由普通用户改写，panai_nodes.py置于同目录，ExecStart使用当地已批准的Python解释器。
 scripts/kuma-push-probes.sh：从已存在的受保护kuma-push.env读取目标。VPN条目格式 vpn|专用SOCKS端口|批准的出口IP；推送令牌只存私有文件。KUMA_URL为监控平台地址；必要时KUMA_RESOLVE_ENTRY设置 host:443:批准的内部IP。保留已有其他探测语义，不执行账号登录。
-scripts/server-vpn-failover.py：服务器已有四个VLESS出站，server-auto balancer，loopback-only RoutingService 10855与30858/30828/30818/30848专用SOCKS探测端口；保留服务器既有账号，先逐节点确认授权。系统定时器30秒执行，API访问由专用防火墙表限制为root。
+scripts/server-vpn-failover.py：服务器已有VLESS出站，server-auto balancer，loopback-only RoutingService 10855与30858/30828/30848专用SOCKS探测端口；保留服务器既有账号，先逐节点确认授权。系统定时器30秒执行，API访问由专用防火墙表限制为root。
 
 发布与部署边界
 这些运行程序和用户态模块由管理员按既有配置安装；公开install.sh仍只安装用户态模块，不能代替生产私有配置部署。配置、令牌、UUID、私钥、环境文件、授权账户资料和部署备份不可入库。三个实际端的生产配置已经单独部署并验收，发布源码不重写生产私有配置。

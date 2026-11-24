@@ -45,9 +45,9 @@ def write(obj):
 class DeriveFromClientConfig(unittest.TestCase):
     def test_every_vless_outbound_with_a_socks_port_becomes_a_node(self):
         p = write(client_config([("USA-LAX-A1", "93.179.112.188", 10828, 10829),
-                                 ("NLD-AMS-A1", "185.239.69.219", 10818, 10819)]))
+                                 ("NZL-AKL-A1", "194.5.147.41", 10848, 10849)]))
         got = panai_nodes.nodes_from_client_config(p)
-        self.assertEqual(sorted(got), ["NLD-AMS-A1", "USA-LAX-A1"])
+        self.assertEqual(sorted(got), ["NZL-AKL-A1", "USA-LAX-A1"])
         self.assertEqual(got["USA-LAX-A1"]["socks"], 10828)
         self.assertEqual(got["USA-LAX-A1"]["http"], 10829)
         self.assertEqual(got["USA-LAX-A1"]["ip"], "93.179.112.188")
@@ -150,14 +150,14 @@ class NoDuplicateImplementations(unittest.TestCase):
 
     def test_tray_has_no_hardcoded_nodes(self):
         code = self.code_of("src/tray.py")
-        for ip in ("104.194.83.102", "185.239.69.219", "194.5.147.41", "45.11.230.84"):
+        for ip in ("104.194.83.102", "194.5.147.41", "45.11.230.84"):
             self.assertNotIn(ip, code, f"tray.py 仍写死节点 IP {ip}")
         self.assertEqual(code.count("93.179.112.188"), 1,
                          "面板地址只该在 PANEL_HOST 常量里出现一次")
 
     def test_diagnose_has_no_hardcoded_nodes(self):
         code = self.code_of("src/vpn-diagnose.py")
-        for ip in ("93.179.112.188", "104.194.83.102", "185.239.69.219",
+        for ip in ("93.179.112.188", "104.194.83.102",
                    "194.5.147.41", "45.11.230.84",
                    "203.0.113.10", "198.51.100.20"):   # 后两个是脱敏用的假 IP
             self.assertNotIn(ip, code, f"vpn-diagnose.py 仍写死节点 IP {ip}")

@@ -297,7 +297,7 @@ class ArchITokenVPNTray:
 
         这是 2026-09-07 那次错误修复的判据。当时 `xray-default lax` 把
         {inboundTag:[socks-auto,http-auto], balancerTag:"auto"} 删掉,换成指向
-        `proxy-la` 的规则,而配置里的出站叫 USA-LAX-A1/A2、NLD-AMS-A1、NZL-AKL-A1。
+        `proxy-la` 的规则,而配置里的出站叫 USA-LAX-A1/A2、NZL-AKL-A1。
         服务照样 active、端口照样监听 —— 只看这两样什么都发现不了,
         必须核对路由指向的出站是否真的存在。
         """

@@ -177,7 +177,7 @@ def main():
     signal.alarm(55);ng=state.load_node_protocol();gate=ng.Gate('/var/lib/panai-node-authority')
     policy=json.loads(ng.ha.protected(gate.root/'node.json'));protocol=state.load_protocol()
     observer=protocol.Client('/etc/panai-node-authority/observer.json')
-    expected={'USA-LAX-A1':'LAX','USA-IAD-A1':'IAD','NLD-AMS-A1':'AMS','NZL-AKL-A1':'AKL'}
+    expected={'USA-LAX-A1':'LAX','USA-IAD-A1':'IAD','NZL-AKL-A1':'AKL'}
     if observer.caller!=expected.get(policy['node']):raise RuntimeError('startup observer identity differs')
     boot=Boot(gate,observer,effects.Executor(policy['node']))
     result=boot.prepare() if args.action=='prepare' else boot.recover_prepare() if args.action=='recover-prepare' else boot.verify()

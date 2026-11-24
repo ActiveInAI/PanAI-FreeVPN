@@ -18,7 +18,7 @@ def sibling(name):
 
 
 ng=sibling('panel-ha-node-gate');client_module=sibling('panel-ha-client')
-NODES={'USA-LAX-A1':'LAX','USA-IAD-A1':'IAD','NLD-AMS-A1':'AMS','NZL-AKL-A1':'AKL'}
+NODES={'USA-LAX-A1':'LAX','USA-IAD-A1':'IAD','NZL-AKL-A1':'AKL'}
 
 
 class Control:

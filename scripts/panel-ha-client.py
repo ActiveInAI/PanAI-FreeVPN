@@ -73,8 +73,9 @@ class Client:
         value = json.loads(p.read_bytes(), object_pairs_hook=rpc.unique_object)
         if not isinstance(value, dict) or set(value) != {'schema', 'host', 'caller', 'ssh_key', 'known_hosts'}:
             raise RuntimeError('authority client configuration structure invalid')
-        if type(value['schema']) is not int or value['schema'] != 1 or value['host'] != '185.239.69.219':
+        if type(value['schema']) is not int or value['schema'] != 1:
             raise RuntimeError('independent authority target not verified')
+        rpc.independent_address(value['host'])
         if value['caller'] not in rpc.CALLERS:raise RuntimeError('unknown authority transport identity')
         self.caller = value['caller']
         key = protected_file(value['ssh_key']);known = protected_file(value['known_hosts'], private=False)

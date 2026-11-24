@@ -15,19 +15,6 @@
       "enabled": true,
       "note": "主节点示例。生产使用前替换为真实节点。"
     },
-    "NLD-AMS-A1": {
-      "label": "荷兰 阿姆斯特丹",
-      "country": "NL",
-      "ip": "198.51.100.20",
-      "remote_port": 443,
-      "socks": 10818,
-      "http": 10819,
-      "outbound": "NLD-AMS-A1",
-      "panel": "https://198.51.100.20:2053/{PANEL_PATH}/panel/",
-      "subscription": "https://198.51.100.20:2096/sub/{SUBSCRIPTION_TOKEN}",
-      "enabled": true,
-      "note": "备用节点示例。生产使用前替换为真实节点。"
-    },
     "USA-LAX-A2": {
       "label": "美国 洛杉矶",
       "country": "US",
@@ -52,7 +39,7 @@
       "panel": "https://203.0.113.40:2053/{PANEL_PATH}/panel/",
       "subscription": "https://{SUB_DOMAIN}:2096/sub/{SUBSCRIPTION_TOKEN}",
       "enabled": true,
-      "note": "奥克兰备用节点示例。生产使用前替换为真实节点；限量账号的订阅仅发布 AMS。"
+      "note": "奥克兰备用节点示例。生产使用前替换为真实节点。"
     }
   }
 }

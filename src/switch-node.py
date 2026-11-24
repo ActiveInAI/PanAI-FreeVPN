@@ -29,8 +29,8 @@ from xray_routing import (                                   # noqa: E402
     repair_direct_rules, restore_auto_balancer, ensure_internal_routes,
 )
 REGISTRY_PATH = APP_DIR / "nodes.json"
-# 内置节点(未登记在 nodes.json 中的两个原始节点)
-BUILTIN_NODES = ("USA-LAX-A1", "NLD-AMS-A1")
+# 内置节点(未登记在 nodes.json 中的原始节点)
+BUILTIN_NODES = ("USA-LAX-A1",)
 NEVER_REWRITE = ("direct", "block")
 
 

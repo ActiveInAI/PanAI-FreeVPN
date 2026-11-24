@@ -396,7 +396,7 @@ class Transaction:
         self.values[name]=json.loads(self.backend.authority.encoded(value))
 
     def effect(self,kind,target,payload):
-        if target not in ('USA-LAX-A1','USA-IAD-A1','NLD-AMS-A1','NZL-AKL-A1'):
+        if target not in ('USA-LAX-A1','USA-IAD-A1','NZL-AKL-A1'):
             raise StateBlocked('node intent target not permitted')
         load_node_protocol().validate_effect(kind,payload)
         # Own the queue once per transaction. Reading or encoding the complete

@@ -3,11 +3,9 @@
   "_layout": {
     "combined.b64": "全部节点的 vless 链接按行拼接后的 base64",
     "lax.b64": "单节点(洛杉矶)的 vless 链接 base64",
-    "ams.b64": "单节点(阿姆斯特丹)的 vless 链接 base64",
     "cal.b64": "单节点(加州)的 vless 链接 base64"
   },
   "{COMBINED_TOKEN}": "combined.b64",
   "{LAX_TOKEN}": "lax.b64",
-  "{AMS_TOKEN}": "ams.b64",
   "{CAL_TOKEN}": "cal.b64"
 }

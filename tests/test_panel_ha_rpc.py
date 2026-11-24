@@ -13,6 +13,7 @@ spec = importlib.util.spec_from_file_location('ha_rpc_test', ROOT / 'scripts/pan
 r = importlib.util.module_from_spec(spec);spec.loader.exec_module(r)
 spec = importlib.util.spec_from_file_location('ha_client_test', ROOT / 'scripts/panel-ha-client.py')
 c = importlib.util.module_from_spec(spec);spec.loader.exec_module(c)
+AUTHORITY = '192.0.2.53'  # documentation address: no authority host is built into the scripts
 
 
 def bundle(operation, value=0):
@@ -48,10 +49,9 @@ class RPCTests(Fixture, unittest.TestCase):
         result,raw=self.serve(frame('status'),caller='AKL')
         self.assertEqual(result['result']['holder'],'LAX')
         payload=bundle('b'*32,1)
-        for caller in ('AMS','AKL'):
-            with self.assertRaises(RuntimeError):
-                self.serve(frame('commit',raw=payload,epoch=1,revision=0,operation_id='b'*32,
-                                 snapshot_sha256=r.authority.ha.digest(payload)),caller=caller)
+        with self.assertRaises(RuntimeError):
+            self.serve(frame('commit',raw=payload,epoch=1,revision=0,operation_id='b'*32,
+                             snapshot_sha256=r.authority.ha.digest(payload)),caller='AKL')
 
     def test_readonly_forced_key_cannot_mutate_even_for_a_writer_identity(self):
         raw=bundle('b'*32,1);header,payload=r.read_frame(io.BytesIO(frame('commit',raw=raw,epoch=1,revision=0,
@@ -68,11 +68,19 @@ class RPCTests(Fixture, unittest.TestCase):
         with self.assertRaises(RuntimeError):self.serve(frame('handover_checkpoint',handover_operation_id='d'*32),caller='AKL')
 
     def test_forced_command_source_identity_is_required(self):
-        env = {'SSH_ORIGINAL_COMMAND':r.COMMAND, 'SSH_CONNECTION':'93.179.112.188 12345 185.239.69.219 22'}
-        self.assertEqual(r.authenticated_caller('LAX', env), 'LAX')
-        for altered in [env | {'SSH_ORIGINAL_COMMAND':'sh'}, env | {'SSH_CONNECTION':'45.11.230.84 12345 185.239.69.219 22'}, {},
-                        env | {'SSH_CONNECTION':'93.179.112.188 0 185.239.69.219 22'}]:
-            with self.assertRaises((RuntimeError, ValueError)):r.authenticated_caller('LAX', altered)
+        env = {'SSH_ORIGINAL_COMMAND':r.COMMAND, 'SSH_CONNECTION':'93.179.112.188 12345 '+AUTHORITY+' 22'}
+        self.assertEqual(r.authenticated_caller('LAX', env, AUTHORITY), 'LAX')
+        for altered in [env | {'SSH_ORIGINAL_COMMAND':'sh'}, env | {'SSH_CONNECTION':'45.11.230.84 12345 '+AUTHORITY+' 22'}, {},
+                        env | {'SSH_CONNECTION':'93.179.112.188 0 '+AUTHORITY+' 22'},
+                        env | {'SSH_CONNECTION':'93.179.112.188 12345 192.0.2.54 22'}]:
+            with self.assertRaises((RuntimeError, ValueError)):r.authenticated_caller('LAX', altered, AUTHORITY)
+
+    def test_forced_command_without_a_configured_independent_authority_is_refused(self):
+        for authority in (None, '', 'authority.example', '192.0.2.053', 53, '93.179.112.188', '45.11.230.84'):
+            env = {'SSH_ORIGINAL_COMMAND':r.COMMAND, 'SSH_CONNECTION':'93.179.112.188 12345 '+str(authority)+' 22'}
+            with self.assertRaises(RuntimeError):r.authenticated_caller('LAX', env, authority)
+        env = {'SSH_ORIGINAL_COMMAND':r.COMMAND, 'SSH_CONNECTION':'93.179.112.188 12345 '+AUTHORITY+' 22'}
+        with self.assertRaises(RuntimeError):r.authenticated_caller('LAX', env)
 
     def test_commit_identity_comes_from_transport_and_cannot_be_claimed_in_body(self):
         raw = bundle('b'*32, 1)
@@ -133,7 +141,7 @@ class ClientTests(Fixture, unittest.TestCase):
         self.config = self.root / 'client.json'
         self.key = self.root / 'fixture-key';self.key.write_text('fixture only');self.key.chmod(0o600)
         self.known = self.root / 'fixture-hosts';self.known.write_text('fixture only');self.known.chmod(0o600)
-        self.config.write_text(json.dumps({'schema':1, 'host':'185.239.69.219', 'caller':'LAX',
+        self.config.write_text(json.dumps({'schema':1, 'host':AUTHORITY, 'caller':'LAX',
                                          'ssh_key':str(self.key), 'known_hosts':str(self.known)}))
         self.config.chmod(0o600)
         self.calls = []
@@ -222,8 +230,12 @@ class ClientTests(Fixture, unittest.TestCase):
         self.key.chmod(0o644)
         with self.assertRaises(RuntimeError):c.Client(self.config, runner=self.runner)
         self.key.chmod(0o600)
-        cfg = json.loads(self.config.read_text());cfg['host'] = '93.179.112.188';self.config.write_text(json.dumps(cfg))
-        with self.assertRaises(RuntimeError):c.Client(self.config, runner=self.runner)
+        cfg = json.loads(self.config.read_text())
+        for host in ('93.179.112.188', '45.11.230.84', '', None, 'authority.example', '192.0.2.053'):
+            cfg['host'] = host;self.config.write_text(json.dumps(cfg))
+            with self.assertRaises(RuntimeError):c.Client(self.config, runner=self.runner)
+        cfg['host'] = AUTHORITY;self.config.write_text(json.dumps(cfg))
+        self.assertEqual(c.Client(self.config, runner=self.runner).command[-2], 'root@'+AUTHORITY)
 
     def test_authority_denial_does_not_retry(self):
         def denied(*args, **kwargs):self.calls.append(args);return subprocess.CompletedProcess([], 1, b'', b'fixture-denial')

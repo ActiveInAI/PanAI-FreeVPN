@@ -47,7 +47,7 @@ apt-get update -qq
 # 模拟一遍:换源最容易出的事是顺带升级了别的包
 echo "  模拟安装,确认只动 nginx:"
 # 必须先滤掉空行:空串不匹配 ^(nginx|...)$,会被 grep -v 当成"牵动了别的包",
-# 把一次完全正常的升级判成危险并中止 —— AMS 就是这样被误拦的。
+# 把一次完全正常的升级判成危险并中止 —— 曾有节点就是这样被误拦的。
 SIM=$(apt-get -s install -y nginx 2>/dev/null | grep -E "^(Inst|Conf) " \
       | awk '{print $2}' | sort -u | grep -v '^$')
 echo "${SIM:-(无变更)}" | sed 's/^/     /'
@@ -65,7 +65,7 @@ NEW=$(dpkg-query -W -f='${Version}' nginx)
 echo "  已安装: $NEW"
 
 # 官方包会新装 conf.d/default.conf(listen 80 的欢迎页)。--force-confold 只保护
-# 已存在的文件,拦不住新增文件。80 口未必归 nginx —— AMS 上是 docker-proxy 占着,
+# 已存在的文件,拦不住新增文件。80 口未必归 nginx —— 有的节点上是 docker-proxy 占着,
 # 于是 nginx 整体 bind 失败起不来,连带 2096 订阅一起断。装完立刻移走。
 if [ -f /etc/nginx/conf.d/default.conf ]; then
   mv /etc/nginx/conf.d/default.conf "/root/nginx-default.conf.disabled-$STAMP"
@@ -74,7 +74,7 @@ fi
 
 # 先收进变量再判断,不要 `nginx -t | grep -q`:grep -q 一匹配就关管道,
 # nginx 收到 SIGPIPE 非零退出,pipefail 把整条管道判成失败 —— 配置明明是好的
-# 却被判成校验不过并触发回滚。AMS 的那次中断就是这么来的。
+# 却被判成校验不过并触发回滚。曾有一次中断就是这么来的。
 NT=$(nginx -t 2>&1 || true)
 if ! printf '%s' "$NT" | grep -q "syntax is ok"; then
   echo "  ✗ 配置校验不过,回滚到 $CUR"

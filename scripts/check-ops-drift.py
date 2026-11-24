@@ -19,7 +19,6 @@ TARGETS = {
         '/opt/panai-monitor.py': 'server/standby/panai-monitor.py',
         '/root/a1-standby/takeover.sh': 'server/standby/takeover.sh',
     },
-    '185.239.69.219': {},
     '194.5.147.41': {},
 }
 MONITOR_HOST = '45.11.230.84'   # 双主值守所在节点

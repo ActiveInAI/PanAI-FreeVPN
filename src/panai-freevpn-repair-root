@@ -12,7 +12,7 @@
 # 它做了两件都不该做的事:
 #   1. 把用户选定的出口节点重置成 LA1 —— 修复不该替用户做决定;
 #   2. `xray-default` 写入的出站标签是 `proxy-la`,而本机配置的出站叫
-#      USA-LAX-A1/A2、NLD-AMS-A1、NZL-AKL-A1(命名早已迁移,xray-default 没跟上)。
+#      USA-LAX-A1/A2、NZL-AKL-A1(命名早已迁移,xray-default 没跟上)。
 #      它还会把
 #          {"inboundTag":["socks-auto","http-auto"],"balancerTag":"auto"}
 #      整条删掉。结果:自动选路与故障切换双双失效,10808/10809 的流量被送往

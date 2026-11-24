@@ -6,7 +6,7 @@ from pathlib import Path
 import subprocess
 
 NODES = [('USA-IAD-A1', 30858), ('USA-LAX-A1', 30828),
-         ('NLD-AMS-A1', 30818), ('NZL-AKL-A1', 30848)]
+         ('NZL-AKL-A1', 30848)]
 STATE = Path('/var/lib/panai-vpn-repair/server-failover.json')
 
 

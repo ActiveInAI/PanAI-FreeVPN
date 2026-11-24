@@ -15,7 +15,7 @@ D='/etc/panai-panel/'; KEY='/root/.ssh/id_ed25519'; OUT='/opt/panai-panel/dist/o
 cfg=_shared_cfg.load(D+'config.json'); configured_nodes=all_nodes(cfg); KEY=cfg.get('node_ssh_key',KEY)
 
 # 每节点配额策略要在聚合名册之前算好 —— 下面的分组统计要用 _metered 判断
-_ORD=['USA-LAX-A1','NZL-AKL-A1','NLD-AMS-A1','USA-IAD-A1']
+_ORD=['USA-LAX-A1','NZL-AKL-A1','USA-IAD-A1']
 def _loadj(p,d):
     if _state.enabled():
         from pathlib import Path

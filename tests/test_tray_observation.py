@@ -45,12 +45,12 @@ class TrayObservationTests(unittest.TestCase):
         self.assertEqual(o.balancer_route(stats + "    2   USA-IAD-A10\n", nodes), (None, None))
 
     def test_uses_dedicated_proxy_and_validates_egress_not_tcp_port(self):
-        run=Mock(return_value=subprocess.CompletedProcess([],0,'185.239.69.219',''))
-        self.assertTrue(o.probe_node_exit({'socks':10818,'ip':'185.239.69.219'},run))
+        run=Mock(return_value=subprocess.CompletedProcess([],0,'194.5.147.41',''))
+        self.assertTrue(o.probe_node_exit({'socks':10848,'ip':'194.5.147.41'},run))
         argv=run.call_args.args[0]
-        self.assertIn('--socks5-hostname',argv);self.assertIn('127.0.0.1:10818',argv)
+        self.assertIn('--socks5-hostname',argv);self.assertIn('127.0.0.1:10848',argv)
         run.return_value=subprocess.CompletedProcess([],0,'93.179.112.188','')
-        self.assertFalse(o.probe_node_exit({'socks':10818,'ip':'185.239.69.219'},run))
+        self.assertFalse(o.probe_node_exit({'socks':10848,'ip':'194.5.147.41'},run))
 
     def test_one_echo_site_failure_does_not_make_a_working_exit_red(self):
         run=Mock(side_effect=[subprocess.CompletedProcess([],28,'',''),subprocess.CompletedProcess([],0,'45.11.230.84','')])

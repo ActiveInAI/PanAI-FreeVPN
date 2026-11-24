@@ -2,7 +2,7 @@
 // Copyright (C) 2021 PanAI
 //
 // 职能号在 USA-LAX-A1 / USA-LAX-A2 / NZL-AKL-A1 上各有 10GB 月配额,用满即自动
-// 封锁该节点(客户端自然落到未封锁的节点);NLD-AMS-A1 不计量、不限额。
+// 封锁该节点(客户端自然落到未封锁的节点)。
 // 这一页要回答的问题是:"这个号为什么少了一个节点" —— 是配额用尽,还是管理员限制。
 import { useMemo, useState } from 'react';
 import {
@@ -75,8 +75,8 @@ export default function NodeQuota() {
       </Stack>
 
       <Alert severity="info" sx={{ mb: 2 }}>
-        计量节点：{metered.length ? metered.join(' / ') : '—'}；
-        <b>NLD-AMS-A1 不计量、不限额</b>。某节点用满配额后会被自动封锁，
+        计量节点：{metered.length ? metered.join(' / ') : '—'}。
+        某节点用满配额后会被自动封锁，
         客户端将落到未封锁的节点；跨自然月自动归零解封。
       </Alert>
 

@@ -5,7 +5,7 @@ import hashlib
 import json
 from pathlib import Path
 
-TARGETS = ('93.179.112.188', '185.239.69.219', '194.5.147.41', '45.11.230.84')
+TARGETS = ('93.179.112.188', '194.5.147.41', '45.11.230.84')
 KEY = '/root/.ssh/panai-panel-nodes'
 SOURCE = '45.11.230.84'
 

@@ -18,7 +18,7 @@ import tempfile
 import time
 import uuid
 
-TARGETS={'USA-IAD-A1':'45.11.230.84','NLD-AMS-A1':'185.239.69.219',
+TARGETS={'USA-IAD-A1':'45.11.230.84',
          'NZL-AKL-A1':'194.5.147.41','USA-LAX-A1':'93.179.112.188'}
 HOST='sub.ko.tw.cn';PATH='/panai-xhttp/'
 

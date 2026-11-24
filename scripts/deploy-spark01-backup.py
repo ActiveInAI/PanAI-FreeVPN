@@ -23,9 +23,9 @@ from pathlib import Path
 
 HOST = "spark01"
 PORTS = {"USA-LAX-A1": 10828, "NZL-AKL-A1": 10848, "USA-IAD-A1": 10858,
-         "NZL-AKL-A1": 10848, "NLD-AMS-A1": 10818}
+         "NZL-AKL-A1": 10848}
 EXPECT = {"USA-LAX-A1": "93.179.112.188", "NZL-AKL-A1": "194.5.147.41", "USA-IAD-A1": "45.11.230.84",
-          "NZL-AKL-A1": "194.5.147.41", "NLD-AMS-A1": "185.239.69.219"}
+          "NZL-AKL-A1": "194.5.147.41"}
 
 UNIT = """[Unit]
 Description=PanAI-FreeVPN Xray Client (spark01 备用维护通道 · 用户级)

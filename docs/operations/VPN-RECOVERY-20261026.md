@@ -1,14 +1,14 @@
 # 2026-10-26 VPN 修复及原 TCP 未完成边界
 
-本次结果必须区分原 TCP/REALITY 与替代 HTTP/3 链路。IAD、AMS、AKL
+本次结果必须区分原 TCP/REALITY 与替代 HTTP/3 链路。IAD、AKL
 的 HTTP/3 出口已经通过真实认证、HTTPS、独立出口和拒绝错误证书测试；
-这不能代表三个原公网地址的 TCP443 已恢复。
+这不能代表各原公网地址的 TCP443 已恢复。
 
 ## 原配置与当前证据
 
 原协议为 TCP443 / VLESS / REALITY，SNI 与目标为 `www.apple.com`，
 flow 为空，节点加密参数独立。原 `vless-in`、路由、出站与本轮备份保持一致。
-IAD 的 Nginx stream 将 TCP443 转至 loopback4443；AMS/AKL 原入口由 Xray 直接监听。
+IAD 的 Nginx stream 将 TCP443 转至 loopback4443；AKL 原入口由 Xray 直接监听。
 
 新的双端逐流诊断发现：办公 SYN 到达三节点，节点接口发送路径中存在
 序号匹配的 SYN-ACK，办公 WAN 捕获点未见对应回包；LAX 对照可以连接。

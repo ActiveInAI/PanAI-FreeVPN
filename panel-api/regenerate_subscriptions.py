@@ -126,7 +126,7 @@ def _cycle():
             tf.add(str(LIVE), arcname=".")
         blob = buf.getvalue()
         for ip in peers:
-            # 用 tar 管道,不用 rsync —— 现役节点里有的没装 rsync(NLD 就没有),
+            # 用 tar 管道,不用 rsync —— 现役节点里有的没装 rsync,
             # 而"命令不存在"会被当成一次普通失败,悄悄跳过那台。
             r = subprocess.run(
                 ["ssh", "-i", key, "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
