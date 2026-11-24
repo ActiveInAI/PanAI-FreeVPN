@@ -14,6 +14,7 @@ import time
 import urllib.request
 from pathlib import Path
 import panai_ha_state as _state
+import panai_safe
 
 CFG = {}
 _TOK = {"v": "", "exp": 0.0,'key':None}
@@ -756,6 +757,9 @@ def tick(online, history, geo, roster, auto_blocked=None):
 
 # ---------- 渠道:飞书 App + 企业微信 webhook(stdlib) ----------
 def _http_json(url, payload, headers=None, timeout=10):
+    # 飞书与企业微信都从这里出去。处置已关时不发任何请求;调用方把它当成
+    # 一次普通的发送失败,事件照常写进本地告警日志。
+    if panai_safe.off():panai_safe.refuse('external notification')
     data = json.dumps(payload).encode()
     h = {"Content-Type": "application/json"}
     h.update(headers or {})

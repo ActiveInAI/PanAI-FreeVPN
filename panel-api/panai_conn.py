@@ -30,6 +30,7 @@ from pathlib import Path
 from node_policy import all_nodes as _policy_all_nodes
 import panai_identity as _ident_mod
 import panai_ha_state as _state
+import panai_safe
 
 
 def _ident():
@@ -835,7 +836,8 @@ def collect_once():
         _A.sync_all()
         try:
             import panai_alert as _AL
-            for _it in over_ips:
+            # 处置已关时不封号:判定照做(上面),落地整段跳过。
+            for _it in ([] if panai_safe.off() else over_ips):
                 if _AL.never_auto_disable(_it["name"]):
                     continue          # 不限制组永不自动封号(它们 max_ips=0,本不该走到这)
                 if not ban_account(_it["uuid"], roster,
@@ -856,6 +858,9 @@ def collect_once():
                 vio = _AL.network_violations(online, geo, roster)
                 if vio:
                     _AL.dispatch(_AL.network_events(vio, roster, online))
+                if panai_safe.off():
+                    # 处置已关:下面两段(账号级限速重算、入网违规处置)整段跳过。
+                    return hist, geo
 
                 # 下面这段**每轮都要跑**,不能挂在"本轮有入网违规"里面。
                 # 原先它整段写在 if vio: 内,后果是配额/到期限速只在恰好有人
@@ -924,6 +929,7 @@ def ban_account(uuid, roster, mark, ips=()):
     已停用的直接跳过 —— 否则每轮巡检都会打一次接口,并把 comment 越写越长。
     返回 True 表示这一轮真的把它封掉了(用于决定要不要发通知)。
     """
+    if panai_safe.off():panai_safe.refuse('ban_account')
     meta = (roster or {}).get(uuid) or {}
     if not uuid or not meta.get("enable", True):
         return False

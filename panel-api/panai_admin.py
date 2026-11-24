@@ -15,6 +15,7 @@ from pathlib import Path
 
 from node_policy import all_nodes as _policy_all_nodes
 import panai_identity as _ident
+import panai_safe
 
 CFG = {}
 import panai_ha_state as _state
@@ -281,6 +282,10 @@ def structure_script(node, node4=(), node6=()):
 
 def firewall_pass(node, ips4, ips6, thr4=(), thr6=(), node4=(), node6=(),
                   slow4=(), slow6=()):
+    if panai_safe.off():
+        # 处置已关:节点的 nft 规则一条都不动,只读现有计数器,流量记账照常。
+        rc,out=_run(node,f'nft -j list table {NFT}')
+        return _parse_traffic(out)
     if _state.enabled():
         _state.effect('firewall',node['code'],{
             key:sorted(set(values)) for key,values in (
@@ -375,6 +380,7 @@ def set_throttle(ip, on, reason="", nodes=None, tier="soft", hard_nodes=None):
     但同一个人在别的节点该是什么档还是什么档。没有这个字段就只能把整条
     记录抬成 hard,把别台的 soft 一起加重成 10KB/s。缺省为空 = 行为不变。
     """
+    if panai_safe.off():panai_safe.refuse('set_throttle')
     tier = tier if tier in TIERS else "soft"
     with _LOCK:
         t = load_throttle()
@@ -404,6 +410,7 @@ def load_account_throttle():
 
 @_state.atomic
 def set_account_throttle(uuid, on, reason="", nodes=None, tier="soft", hard_nodes=None):
+    if panai_safe.off():panai_safe.refuse('set_account_throttle')
     tier = tier if tier in TIERS else "soft"
     with _LOCK:
         a = load_account_throttle()
@@ -516,6 +523,7 @@ def _accumulate(per_node):
 # ---------- 管理动作 ----------
 @_state.atomic
 def block_ip(ip, reason="", by="admin", uuid=None, auto=False):
+    if panai_safe.off():panai_safe.refuse('block_ip')
     if not valid_ip(ip):
         raise ValueError("非法 IP")
     with _LOCK:
@@ -529,6 +537,7 @@ def block_ip(ip, reason="", by="admin", uuid=None, auto=False):
 
 @_state.atomic
 def unblock_ip(ip):
+    if panai_safe.off():panai_safe.refuse('unblock_ip')
     with _LOCK:
         b = load_blocklist()
         existed = b.pop(ip, None)
@@ -586,6 +595,7 @@ def enforce_max_ips(online, history, roster):
 # ---------- 踢下线:rmu+adu(断当前连接,uuid 不变可重连) ----------
 @_state.atomic
 def kick(uuid):
+    if panai_safe.off():panai_safe.refuse('kick')
     if _state.enabled():
         meta=_load('roster.json',{}).get(uuid)
         if meta is None:raise ValueError('未知账号')

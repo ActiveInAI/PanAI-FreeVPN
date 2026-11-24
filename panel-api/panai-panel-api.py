@@ -23,6 +23,7 @@ import json
 import concurrent.futures
 import shlex
 import panai_identity
+import panai_safe
 import panai_ha_state as _state
 import panai_ha_config as _shared_cfg
 from functools import wraps
@@ -187,6 +188,7 @@ def xray_clients(c):
 
 def persist_config(c):
     """写盘 + 校验,但【不重启】。实时生效靠 xray API(adu/rmu)。"""
+    if panai_safe.off():panai_safe.refuse('persist_config')
     p = Path(CFG["xray_config"])
     try:
         (p.with_suffix(f".json.bak-{time.strftime('%Y%m%d-%H%M%S')}")
@@ -205,6 +207,7 @@ def persist_config(c):
 
 def xray_api_add(client):
     """热加一个 client 到运行中的 inbound(免重启)。client 需含 id + email。"""
+    if panai_safe.off():panai_safe.refuse('xray_api_add')
     c = xray_load()
     ib = json.loads(json.dumps(main_inbound(c)))
     ib["settings"]["clients"] = [client]
@@ -221,6 +224,7 @@ def xray_api_add(client):
 
 def xray_api_remove(email):
     """按 email 热删(免重启)。"""
+    if panai_safe.off():panai_safe.refuse('xray_api_remove')
     subprocess.run([CFG["xray_bin"], "api", "rmu", "-s", CFG["xray_api"],
                     f"-tag={CFG['inbound_tag']}", email],
                    capture_output=True, text=True, timeout=15)
@@ -267,6 +271,7 @@ def _alias(uid, meta):
 
 def _sync_user_to_node(uid, code, op, meta=None):
     """只对单个节点执行加/删。用于落点差量同步,避免波及无关节点。"""
+    if panai_safe.off():panai_safe.refuse('_sync_user_to_node')
     key = CFG.get("node_ssh_key", "/root/.ssh/id_ed25519")
     helper = CFG.get("node_user_helper", "/usr/local/bin/panai-node-user")
     for n in all_nodes():
@@ -292,6 +297,7 @@ def _sync_user_to_node(uid, code, op, meta=None):
 
 def _sync_user_to_nodes(uid, op, meta=None):
     """Apply a user operation to its policy nodes; delete always covers every node."""
+    if panai_safe.off():panai_safe.refuse('_sync_user_to_nodes')
     key = CFG.get("node_ssh_key", "/root/.ssh/id_ed25519")
     helper = CFG.get("node_user_helper", "/usr/local/bin/panai-node-user")
     ok = 0
@@ -739,6 +745,7 @@ def del_user(uid):
 # ---------------- 订阅(写 base64 vless 到 sub_dir,并同步到冗余节点)----------------
 def _sub_sync_to_peers(subid, content=None):
     """把订阅文件推到 sub_peers(content=None 表示删除)。best-effort,失败不影响主流程。"""
+    if panai_safe.off():panai_safe.refuse('_sub_sync_to_peers')
     key = CFG.get("sub_ssh_key")
     sshopt = ["-i", key, "-o", "StrictHostKeyChecking=no", "-o", "ConnectTimeout=8", "-o", "BatchMode=yes"]
     remote_dir = CFG.get("sub_dir", "/var/www/sub")
@@ -763,6 +770,7 @@ def render_sub(uid,meta):
 
 
 def write_sub(uid, meta):
+    if panai_safe.off():panai_safe.refuse('write_sub')
     if not CFG.get("sub_dir") or not meta.get("subid"):
         return
     import base64
@@ -801,6 +809,7 @@ def write_sub(uid, meta):
 
 
 def remove_sub(subid):
+    if panai_safe.off():panai_safe.refuse('remove_sub')
     if _state.enabled():
         for n in all_nodes():
             _state.effect('subscription',n['code'],{'subid':subid,'links':'','config':'','present':False})
@@ -1132,6 +1141,9 @@ def bulk_register(rows):
 def _ha_request(function):
     @wraps(function)
     def call(self,*args,**kwargs):
+        # 处置已关:任何非 GET 请求在路由分发之前一律拒绝,含两个免鉴权的定位上报入口。
+        if function.__name__!='do_GET' and panai_safe.off():
+            return self._send(403,{'detail':'处置与写操作已关闭'})
         try:
             role_status=_state.check_writer_role()
             def dispatch():
@@ -1503,7 +1515,9 @@ def main():
     if panai_admin is not None:
         try:
             panai_admin.init(CFG)
-            if not _state.enabled():
+            if panai_safe.off():
+                print("enforcement is off: startup firewall sync skipped")
+            elif not _state.enabled():
                 panai_admin.sync_all()       # Legacy startup applies local policy immediately.
             # Synchronous mode's collector commits and verifies node effects;
             # cross-node accounting must not prevent the API listener from starting.
