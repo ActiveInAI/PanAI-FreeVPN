@@ -9,6 +9,45 @@ import subprocess
 import uuid
 
 
+def connection_status(service_active, mode, tun_active, socks_open, http_open,
+                      selected_node, observed_node):
+    """Keep local readiness and verification of the public exit distinct."""
+    if service_active is None:
+        return "warn", "正在检测"
+    if not service_active:
+        return "bad", "Xray 服务未运行"
+    if mode in ("tun", "privacy") and not tun_active:
+        return "warn", "TUN 路由未运行"
+    if not socks_open or not http_open:
+        return "warn", "本机代理端口不完整"
+    if not observed_node:
+        return "warn", "出口待确认"
+    if selected_node and observed_node != selected_node:
+        return "warn", "实测出口与选路不一致"
+    return "ok", "出口已验证"
+
+
+def balancer_route(output, outbound_to_node):
+    """Read exact outbound tags from the Xray balancer report."""
+    section = None
+    tags = {}
+    sections = {"- selecting override:": "override", "- selects:": "selected"}
+    for line in output.splitlines():
+        line = line.strip()
+        if line.startswith("-"):
+            section = sections.get(line.lower())
+            continue
+        fields = line.split()
+        if section and len(fields) == 2 and fields[0].isdigit():
+            if section in tags:
+                return None, None
+            tags[section] = fields[1]
+    if any(tag not in outbound_to_node for tag in tags.values()):
+        return None, None
+    return (outbound_to_node.get(tags.get("override")),
+            outbound_to_node.get(tags.get("selected")))
+
+
 def probe_node_exit(node, runner=subprocess.run):
     try:
         port=int(node['socks']);expected=ipaddress.ip_address(node['ip'])

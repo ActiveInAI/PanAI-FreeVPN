@@ -13,6 +13,37 @@ import tray_observation as o
 
 
 class TrayObservationTests(unittest.TestCase):
+    def test_service_and_tun_do_not_prove_that_the_exit_works(self):
+        self.assertEqual(
+            o.connection_status(True, "tun", True, True, True, None, None),
+            ("warn", "出口待确认"),
+        )
+        self.assertEqual(
+            o.connection_status(None, "tun", False, False, False, None, None),
+            ("warn", "正在检测"),
+        )
+
+    def test_exit_needs_to_match_the_selected_route_for_a_green_badge(self):
+        status = o.connection_status
+        self.assertEqual(status(True, "tun", True, True, True, "IAD", "AKL"),
+                         ("warn", "实测出口与选路不一致"))
+        self.assertEqual(status(True, "tun", True, True, True, "IAD", "IAD"),
+                         ("ok", "出口已验证"))
+        self.assertEqual(status(True, "tun", False, True, True, "IAD", "IAD"),
+                         ("warn", "TUN 路由未运行"))
+        self.assertEqual(status(True, "proxy", False, True, False, "IAD", "IAD"),
+                         ("warn", "本机代理端口不完整"))
+        self.assertEqual(status(False, "tun", False, False, False, None, None),
+                         ("bad", "Xray 服务未运行"))
+
+    def test_balancer_requires_exact_tags_and_does_not_hide_an_unknown_override(self):
+        nodes = {"USA-IAD-A1": "IAD-A1", "USA-IAD-A10": "IAD-A10"}
+        stats = "  - Selecting Override:\n    1   USA-IAD-A10\n  - Selects:\n    1   USA-IAD-A1\n"
+        self.assertEqual(o.balancer_route(stats, nodes), ("IAD-A10", "IAD-A1"))
+        self.assertEqual(o.balancer_route(stats.replace("USA-IAD-A10", "other"), nodes), (None, None))
+        self.assertEqual(o.balancer_route("  - Selects:\n    1   USA-IAD-A1\n", nodes), (None, "IAD-A1"))
+        self.assertEqual(o.balancer_route(stats + "    2   USA-IAD-A10\n", nodes), (None, None))
+
     def test_uses_dedicated_proxy_and_validates_egress_not_tcp_port(self):
         run=Mock(return_value=subprocess.CompletedProcess([],0,'185.239.69.219',''))
         self.assertTrue(o.probe_node_exit({'socks':10818,'ip':'185.239.69.219'},run))
