@@ -10,8 +10,9 @@ from pathlib import Path
 warnings.filterwarnings("ignore", category=DeprecationWarning)
 gi.require_version('Gtk', '3.0')
 gi.require_version('Gdk', '3.0')
+gi.require_version('GdkPixbuf', '2.0')
 gi.require_version('AyatanaAppIndicator3', '0.1')
-from gi.repository import Gtk, GLib, Gdk, AyatanaAppIndicator3 as AppIndicator
+from gi.repository import Gtk, GLib, Gdk, GdkPixbuf, AyatanaAppIndicator3 as AppIndicator
 
 def re_match_ip(text):
     parts = text.split(".")
@@ -102,7 +103,6 @@ from tray_observation import (
     probe_node_exit,
     runtime_identity_fp,
 )
-from tray_settings import SettingsWindow
 
 # 面板宿主机。它恰好也是 USA-LAX-A1,但这是**两个概念**:节点清单是推导出来的,
 # 面板地址是固定的运维入口。混在一起写死,就分不清哪个 IP 该随节点增减而变。
@@ -174,7 +174,7 @@ class ArchITokenVPNTray:
         self.identity_alert = False
         self.node_reachable = {}        # code -> bool/None，节点专用代理的真实出口核验
         self.webrtc_server = None
-        self.settings = None
+        self.dot_pixbufs = {}
         self.install_theme()
         self.ensure_webrtc_server()
         self.build_menu()
@@ -443,7 +443,7 @@ class ArchITokenVPNTray:
             self.last_identity_fp = fingerprint
         self.__dict__.update(values)
         self.render_indicator()
-        self.refresh_views()
+        self.rebuild_menu()
         return False
 
     def render_indicator(self):
@@ -559,7 +559,7 @@ class ArchITokenVPNTray:
         """确认后调 switch-local-identity.py。脚本自己会备份、校验、实测、失败回滚。"""
         cur, _fp = self.local_identity_file()
         dlg = Gtk.MessageDialog(
-            transient_for=self.settings_parent(), modal=True, message_type=Gtk.MessageType.WARNING,
+            modal=True, message_type=Gtk.MessageType.WARNING,
             buttons=Gtk.ButtonsType.OK_CANCEL,
             text=f"把本机出网身份切换到 {name}?")
         # format_secondary_text 不渲染 markdown —— 写 ** 只会把星号原样显示出来。
@@ -591,54 +591,247 @@ class ArchITokenVPNTray:
             else:
                 tail = ((r.stdout or "") + (r.stderr or "")).strip().splitlines()
                 self.notify("✗ 切换失败,已回滚:" + (tail[-1][:80] if tail else "未知原因"))
-            GLib.idle_add(self.refresh_views)
+            GLib.idle_add(self.rebuild_menu)
 
         threading.Thread(target=work, daemon=True).start()
 
     def build_menu(self):
         self.menu = Gtk.Menu()
+        self.rebuild_menu()
+        self.indicator.set_menu(self.menu)
 
-        open_settings = Gtk.MenuItem(label="打开设置…")
-        open_settings.connect("activate", self.open_settings)
-        self.menu.append(open_settings)
+    def append_submenu(self, label, entries):
+        """一个顶层项 + 一个子菜单。entries 为 (标签, 回调, *参数) 元组列表;
+        标签为 None 时插一条分隔线。"""
+        item = Gtk.MenuItem(label=label)
+        sub = Gtk.Menu()
+        for e in entries:
+            if e[0] is None:
+                sub.append(Gtk.SeparatorMenuItem())
+                continue
+            lab, cb, *extra = e
+            sit = Gtk.MenuItem(label=lab)
+            if cb:
+                sit.connect("activate", cb, *extra)
+            else:
+                sit.set_sensitive(False)
+            sub.append(sit)
+        item.set_submenu(sub)
+        self.menu.append(item)
+        return item
+
+    def append_item(self, label, callback=None, *args, sensitive=True, markup=False):
+        item = Gtk.MenuItem()
+        text = Gtk.Label()
+        text.set_xalign(0)
+        if markup:
+            text.set_markup(label)
+        else:
+            text.set_text(label)
+        item.add(text)
+        item.set_sensitive(sensitive)
+        if callback:
+            item.connect('activate', callback, *args)
+        self.menu.append(item)
+        return item
+
+    def append_status_item(self, level, label, callback=None, *args, sensitive=True):
+        item = Gtk.ImageMenuItem.new_with_label(label)
+        dot = Gtk.Image.new_from_pixbuf(self.status_pixbuf(level))
+        item.set_image(dot)
+        item.set_always_show_image(True)
+        item.set_sensitive(sensitive)
+        if callback:
+            item.connect('activate', callback, *args)
+        self.menu.append(item)
+        return item
+
+    def status_color(self, level):
+        return {
+            "ok": (34, 197, 94),
+            "warn": (250, 204, 21),
+            "bad": (239, 68, 68),
+        }.get(level, (250, 204, 21))
+
+    def status_pixbuf(self, level):
+        if level in self.dot_pixbufs:
+            return self.dot_pixbufs[level]
+
+        size = 14
+        center = (size - 1) / 2
+        radius = 5.4
+        edge = 1.2
+        red, green, blue = self.status_color(level)
+        data = bytearray(size * size * 4)
+        for y in range(size):
+            for x in range(size):
+                distance = ((x - center) ** 2 + (y - center) ** 2) ** 0.5
+                offset = (y * size + x) * 4
+                if distance <= radius:
+                    alpha = 255
+                elif distance <= radius + edge:
+                    alpha = int(255 * (1 - (distance - radius) / edge))
+                else:
+                    alpha = 0
+                data[offset] = red
+                data[offset + 1] = green
+                data[offset + 2] = blue
+                data[offset + 3] = alpha
+
+        pixbuf = GdkPixbuf.Pixbuf.new_from_bytes(
+            GLib.Bytes.new(bytes(data)),
+            GdkPixbuf.Colorspace.RGB,
+            True,
+            8,
+            size,
+            size,
+            size * 4,
+        )
+        self.dot_pixbufs[level] = pixbuf
+        return pixbuf
+
+    def rebuild_menu(self):
+        for child in self.menu.get_children():
+            self.menu.remove(child)
+
+        can_switch = self.active_operation is None
+        self.append_item('<b>Arch-GPT-VPN 控制台</b>', markup=True)
+        self.append_status_item(self.connection_level, self.connection_text, sensitive=False)
+        route_sources = {
+            "pinned": "均衡器已固定", "auto": "均衡器自动选择",
+            "config-pin": "自动入口配置已固定", "config": "按本机配置推断",
+        }
+        if can_switch and self.active_node and self.node_source in route_sources:
+            route = f"{self.active_node} · {route_sources[self.node_source]}"
+        else:
+            route = "待确认"
+        self.append_item(f"当前选路  {route}", sensitive=False)
+        exit_text = f"{self.observed_node} · {self.current_ip}" if self.observed_node else self.current_ip
+        if self.status_time:
+            exit_text += f' · {self.status_time:%H:%M:%S}'
+        self.append_item(f"最近实测出口  {exit_text}", sensitive=False)
         self.menu.append(Gtk.SeparatorMenuItem())
 
-        self.menu_status = Gtk.MenuItem()
-        self.menu_status.set_sensitive(False)
-        self.menu.append(self.menu_status)
+        self.append_status_item(
+            "bad" if self.identity_alert else ("ok" if self.identity_verified else "warn"),
+            f"本机身份  {self.identity or '待确认'}"
+            + ("  ⚠ 本轮运行期间被外部改动过" if self.identity_alert else ""))
 
-        refresh = Gtk.MenuItem(label="立即刷新状态")
-        refresh.connect("activate", lambda _item: self.request_status_refresh())
-        self.menu.append(refresh)
+        mode_code = self.mode_status.get("mode")
+        mode_label = MODE_LABELS.get(mode_code, self.mode_status.get("label") or "待确认")
+        self.append_item(f"当前模式  {mode_label}")
+
+        proxy_mode = self.mode_status.get("system_proxy")
+        proxy_label = {"manual": "手动", "auto": "自动配置（PAC）", "none": "关闭"}.get(proxy_mode, "待确认")
+        tun_text = ("已启用" if self.tun_active else "未启用") if self.mode_status else "待确认"
+        self.append_item(f"TUN 路由  {tun_text}")
+        proxy_toggle = can_switch and proxy_mode in {"manual", "none"}
+        self.append_status_item(
+            "ok" if proxy_mode == "none" else "warn",
+            f"系统代理  {proxy_label}" + ("（点击切换）" if proxy_toggle else ""),
+            self.toggle_system_proxy, proxy_mode == "manual", sensitive=proxy_toggle)
+
+        self.menu.append(Gtk.SeparatorMenuItem())
+
+        self.append_item('<span foreground="#94a3b8">代理模式</span>', markup=True)
+
+        mode_descriptions = {
+            "privacy": "TUN 接管全部公网流量，所有出口走 Xray",
+            "tun": "TUN 接管系统流量，国内直连 / 国外代理，日常推荐",
+        }
+        for code in ("privacy", "tun"):
+            selected = code == mode_code
+            self.append_status_item(
+                "ok" if selected and self.tun_active else "warn",
+                f"{MODE_LABELS[code]} · {mode_descriptions[code]}",
+                self.select_mode,
+                code,
+                sensitive=can_switch,
+            )
+
+        self.menu.append(Gtk.SeparatorMenuItem())
+        self.append_item('<span foreground="#94a3b8">节点选择</span>', markup=True)
+
+        auto_on = self.node_source == "auto"
+        self.append_status_item(
+            "ok" if auto_on else "warn",
+            "自动选路" + ("（当前）" if auto_on else "（按探测延迟选择）"),
+            self.select_node, "AUTO", sensitive=can_switch)
+
+        for code, node in NODES.items():
+            enabled = node.get("enabled", True)
+            level, health = {
+                True: ("ok", "节点出口已验证"),
+                False: ("bad", "节点出口探测失败"),
+                None: ("warn", "节点出口待确认"),
+            }[self.node_reachable.get(code)]
+            if not enabled:
+                level, health = "warn", "已暂停"
+            self.append_status_item(
+                level,
+                f'{code} · {node["label"]} · {node["ip"]} · {health}',
+                self.select_node,
+                code,
+                sensitive=can_switch and enabled,
+            )
+
+        self.menu.append(Gtk.SeparatorMenuItem())
+
+        # 操作菜单
+        # 顶层只放高频的两项,其余按"要做什么"收进三个子菜单。
+        # 只读后台线程填好的缓存 —— 菜单渲染跑在 GTK 主线程上,
+        # 在这里发起 SSH 会把界面卡住(本文件上方对身份解析已经这么处理过)。
+        ids = self.identity_list or {}
+        cur_name = self.identity_name
+        self.append_submenu(
+            f"🪪 出网身份：{cur_name or '待确认'}",
+            [(f"{'● ' if n == cur_name else '○ '}{n}",
+              (self.switch_identity if can_switch and n != cur_name else None), n, u)
+             for n, u in sorted(ids.items())]
+            or [("（取不到名册,检查到面板的 SSH）", None)])
+        self.append_item("立即刷新状态", lambda _item: self.request_status_refresh())
+        self.append_submenu("🔧 诊断与修复", [
+            ("一键排查修复（离线，自动修复常见故障）", self.diagnose_repair),
+            ("详细连接测试（逐节点实测出口）", self.test_connection),
+            (None, None),
+            ("查看实时日志", self.open_log),
+            ("WebRTC 泄漏检测", self.open_webrtc_check),
+        ])
+        self.append_submenu("💾 配置备份与恢复", [
+            ("一键备份当前配置", self.backup_config),
+            ("查看已有备份", self.list_backups),
+            ("从备份恢复（先演练，需确认）", self.restore_config),
+        ])
+        self.append_submenu("📋 复制代理地址", [
+            (f"SOCKS5  127.0.0.1:{AUTO_SOCKS_PORT}", self.copy_socks),
+            (f"HTTP    127.0.0.1:{AUTO_HTTP_PORT}", self.copy_http),
+            (None, None),
+            ("两者一起复制", self.copy_both),
+            (None, None),
+            ("节点专用端口一览", self.show_node_ports),
+        ])
+        self.append_submenu("⚙️ 高级", [
+            ("打开配置文件", self.open_config),
+            (None, None),
+            ("重启 Xray / TUN 服务（会断开现有连接）", self.confirm_restart_service),
+        ])
+        self.menu.append(Gtk.SeparatorMenuItem())
+        for label, cb in (("打开管理面板（账号 / 配额 / 审计）", self.open_panel_web),
+                          ("打开运维文档", self.open_ops_doc)):
+            item = Gtk.MenuItem(label=label)
+            item.connect('activate', cb)
+            self.menu.append(item)
+
         self.menu.append(Gtk.SeparatorMenuItem())
 
         quit_keep = Gtk.MenuItem(label="退出托盘（VPN 继续运行）")
-        quit_keep.connect("activate", self.quit)
+        quit_keep.connect('activate', self.quit)
         self.menu.append(quit_keep)
+        quit_stop = Gtk.MenuItem(label="退出并停止代理（断开 VPN）")
+        quit_stop.connect('activate', self.quit_and_stop)
+        self.menu.append(quit_stop)
 
-        self.refresh_views()
         self.menu.show_all()
-        self.indicator.set_menu(self.menu)
-        self.indicator.set_secondary_activate_target(open_settings)
-
-    def open_settings(self, _widget):
-        if self.settings is None:
-            self.settings = SettingsWindow(self, NODES)
-            self.settings.connect("delete-event", lambda window, _event: window.hide_on_delete())
-        self.settings.refresh(NODES)
-        self.settings.show_all()
-        self.settings.present()
-
-    def refresh_views(self):
-        text = self.connection_text
-        if self.observed_node and self.connection_level == "ok":
-            text = f"{self.observed_node} · {text}"
-        self.menu_status.set_label(text)
-        if self.settings is not None and self.settings.get_visible():
-            self.settings.refresh(NODES)
-
-    def settings_parent(self):
-        return self.settings if self.settings and self.settings.get_visible() else None
 
     def begin_operation(self, label):
         if self.active_operation:
@@ -647,7 +840,7 @@ class ArchITokenVPNTray:
         self.status_revision += 1
         self.connection_level, self.connection_text = "warn", label
         self.render_indicator()
-        self.refresh_views()
+        self.rebuild_menu()
         return True
 
     def finish_operation(self):
@@ -655,7 +848,7 @@ class ArchITokenVPNTray:
         self.status_revision += 1
         self.connection_level, self.connection_text = "warn", "正在复测出口"
         self.render_indicator()
-        self.refresh_views()
+        self.rebuild_menu()
         self.request_status_refresh()
         return False
 
@@ -790,7 +983,7 @@ class ArchITokenVPNTray:
         """热切换不可用时才问。回落路径要重启 Xray,已有连接会全断 ——
         这正是此前造成断网的动作,所以绝不静默执行。"""
         dlg = Gtk.MessageDialog(
-            transient_for=self.settings_parent(), modal=True, message_type=Gtk.MessageType.WARNING,
+            modal=True, message_type=Gtk.MessageType.WARNING,
             buttons=Gtk.ButtonsType.NONE,
             text=f"无法热切换到 {label}")
         dlg.format_secondary_text(
@@ -855,7 +1048,7 @@ class ArchITokenVPNTray:
     
     def show_dialog(self, title, msg):
         dialog = Gtk.Dialog(
-            title=title, transient_for=self.settings_parent(), flags=Gtk.DialogFlags.MODAL,
+            title=title, flags=Gtk.DialogFlags.MODAL,
         )
         dialog.set_title(title)
         dialog.set_default_size(980, 720)
@@ -1112,7 +1305,7 @@ class ArchITokenVPNTray:
         threading.Thread(target=work, daemon=True).start()
 
     def _confirm_restore(self, path, preview):
-        d = Gtk.MessageDialog(transient_for=self.settings_parent(), modal=True,
+        d = Gtk.MessageDialog(modal=True,
                               message_type=Gtk.MessageType.WARNING,
                               buttons=Gtk.ButtonsType.OK_CANCEL,
                               text="从备份恢复配置?")
@@ -1136,6 +1329,19 @@ class ArchITokenVPNTray:
                           "\n\n恢复后建议跑一次「一键排查修复」确认状态。")
             self.request_status_refresh()
         threading.Thread(target=work, daemon=True).start()
+
+    def confirm_restart_service(self, widget):
+        dialog = Gtk.MessageDialog(
+            modal=True, message_type=Gtk.MessageType.WARNING,
+            buttons=Gtk.ButtonsType.CANCEL, text="重启 VPN 服务？",
+        )
+        dialog.format_secondary_text("重启 Xray 和已启用的 TUN 会中断现有连接。")
+        dialog.add_button("重启", Gtk.ResponseType.OK)
+        dialog.set_default_response(Gtk.ResponseType.CANCEL)
+        response = dialog.run()
+        dialog.destroy()
+        if response == Gtk.ResponseType.OK:
+            self.restart_service(widget)
 
     def restart_service(self, widget):
         self.run_cmd("pkexec systemctl restart xray-client", timeout=15)
@@ -1226,7 +1432,7 @@ class ArchITokenVPNTray:
     def quit_and_stop(self, widget):
         """退出托盘并停止代理(断开 VPN),系统代理设回 none 走直连。二次确认防误点。"""
         dlg = Gtk.MessageDialog(
-            transient_for=self.settings_parent(), modal=True,
+            modal=True,
             message_type=Gtk.MessageType.QUESTION, buttons=Gtk.ButtonsType.YES_NO,
             text="退出并停止代理(断开 VPN)?",
         )
