@@ -22,6 +22,7 @@ No per-account activity is written anywhere; only start-up and error lines
 without account identifiers go to stderr.
 """
 import argparse
+import fcntl
 import hashlib
 import json
 import os
@@ -43,7 +44,13 @@ NODES = list(rotation.ORDER)
 NUMBERS = range(1, 17)
 RELAY_TAG = 'panai-dev-relay'
 LEGACY_TAG = 'panai-private-rate-003'
-OPTIONAL_KEYS = {'rotation'}           # absent means rotation is off; only true switches it on
+PAUSE_TAG = 'panai-dev-pause'
+PAUSE_ACCOUNTS = {1, 2, 3}
+OPTIONAL_KEYS = {'rotation', 'pause_cycle', 'shared_pause_anchor', 'metered_accounts', 'operator_hold_open', 'shared_node_anchor', 'shared_wait_from_ms', 'shared_short_wait_from_ms', 'shared_brief_wait_from_ms', 'shared_four_stage_anchor', 'development_only'}
+GROUP_RULE = 'panai-dev-rot-metered-group'
+DEVELOPMENT_GROUP_RULE = 'panai-dev-rot-development-group-v2'
+LEGACY_DEVELOPMENT_GROUP_RULE = 'panai-dev-rot-development-group'
+GROUP_BALANCER = 'panai-dev-metered-group'
 SETTINGS_KEYS = {'schema', 'node', 'anchor_unix', 'enabled', 'api', 'xray', 'xray_config', 'addresses', 'relay', 'marks', 'local_exit'}
 RELAY_KEYS = {'port', 'tls', 'server_name', 'certificate', 'key', 'ids'}
 UUID = re.compile(r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}')
@@ -83,6 +90,15 @@ def validate_settings(settings):
         raise ValueError('Unrecognized development exit settings')
     if type(settings.get('rotation', False)) is not bool:
         raise ValueError('Invalid rotation switch')
+    if type(settings.get('pause_cycle', False)) is not bool:
+        raise ValueError('Invalid pause cycle switch')
+    if type(settings.get('operator_hold_open', False)) is not bool or (
+            settings.get('operator_hold_open') and (
+                not settings.get('shared_pause_anchor') or not settings.get('pause_cycle') or settings.get('rotation'))):
+        raise ValueError('Invalid operator hold-open switch')
+    if 'shared_pause_anchor' in settings and (not settings.get('pause_cycle')
+            or type(settings['shared_pause_anchor']) is not int or settings['shared_pause_anchor'] <= 0):
+        raise ValueError('Invalid shared pause anchor')
     if settings['node'] not in NODES or set(settings['addresses']) != set(NODES):
         raise ValueError('Node inventory differs from the approved rotation order')
     if any(not isinstance(a, str) or not IPV4.fullmatch(a) for a in settings['addresses'].values()):
@@ -94,6 +110,46 @@ def validate_settings(settings):
     enabled = settings['enabled']
     if not isinstance(enabled, list) or any(type(n) is not int or n not in NUMBERS for n in enabled) or len(set(enabled)) != len(enabled):
         raise ValueError('Enabled accounts must be distinct numbers 1 to 16')
+    if settings.get('pause_cycle') and (settings.get('rotation') or set(enabled) != PAUSE_ACCOUNTS):
+        raise ValueError('Pause cycling requires exactly accounts 001–003 with rotation off')
+    metered = settings.get('metered_accounts', {})
+    if 'shared_node_anchor' in settings and (
+            type(settings['shared_node_anchor']) is not int or settings['shared_node_anchor'] <= 0
+            or not settings.get('shared_pause_anchor') or len(metered) != 157):
+        raise ValueError('Invalid shared node schedule scope')
+    if 'shared_wait_from_ms' in settings and (
+            'shared_node_anchor' not in settings or type(settings['shared_wait_from_ms']) is not int
+            or settings['shared_wait_from_ms'] < settings['shared_node_anchor'] * 1000):
+        raise ValueError('Invalid shared wait effective boundary')
+    if 'shared_short_wait_from_ms' in settings and (
+            'shared_wait_from_ms' not in settings or type(settings['shared_short_wait_from_ms']) is not int
+            or settings['shared_short_wait_from_ms'] < settings['shared_wait_from_ms']):
+        raise ValueError('Invalid short wait effective boundary')
+    if 'shared_brief_wait_from_ms' in settings and (
+            'shared_short_wait_from_ms' not in settings or type(settings['shared_brief_wait_from_ms']) is not int
+            or settings['shared_brief_wait_from_ms'] < settings['shared_short_wait_from_ms']):
+        raise ValueError('Invalid brief wait effective boundary')
+    if 'shared_four_stage_anchor' in settings and (
+            'shared_node_anchor' not in settings or type(settings['shared_four_stage_anchor']) is not int
+            or settings['shared_four_stage_anchor'] < settings['shared_node_anchor']):
+        raise ValueError('Invalid four-stage effective boundary')
+    if not isinstance(metered, dict):
+        raise ValueError('Invalid metered accounts')
+    if metered:
+        if not settings.get('shared_pause_anchor') or len(metered) != 157:
+            raise ValueError('Invalid shared metered scope')
+        if set(metered) != {str(n) for n in range(101, 258)}:
+            raise ValueError('Metered account numbers differ from approved scope')
+        if any(not isinstance(alias, str) or not alias or len(alias) > 128 for alias in metered.values()) or (
+                len(set(metered.values())) != len(metered)):
+            raise ValueError('Invalid metered aliases')
+    if type(settings.get('development_only', False)) is not bool:
+        raise ValueError('Invalid development-only switch')
+    if settings.get('development_only') and (
+            'shared_node_anchor' not in settings or
+            not {email(n) for n in range(4, 17)}.issubset(set(metered.values())) or
+            set(group_accounts(settings).values()) != {email(n) for n in NUMBERS}):
+        raise ValueError('Development-only schedule requires accounts 001–016 in one group')
     if type(settings['marks']) is not bool:
         raise ValueError('Invalid mark switch')
     if not isinstance(settings['local_exit'], dict):
@@ -141,6 +197,54 @@ def accounts(xray_config):
     if set(found) != set(NUMBERS) or len(set(found.values())) != 16:
         raise ValueError('Exactly development accounts 001 through 016 required')
     return found
+
+
+def scheduled_accounts(settings, xray_config):
+    known = accounts(xray_config)
+    extra = settings.get('metered_accounts', {})
+    if not extra:
+        return known
+    aliases = {}
+    owners = {}
+    for inbound in xray_config.get('inbounds', []):
+        if inbound.get('protocol') != 'vless':
+            continue
+        for client in (inbound.get('settings') or {}).get('clients', []):
+            alias, uid = client.get('email'), client.get('id')
+            if isinstance(uid, str):
+                aliases.setdefault(alias, set()).add(uid.lower())
+                owners.setdefault(uid.lower(), set()).add(alias)
+    for number, alias in extra.items():
+        matches = aliases.get(alias, set())
+        if len(matches) != 1:
+            raise ValueError('Metered alias is missing or ambiguous')
+        uid = next(iter(matches))
+        if not UUID.fullmatch(uid) or owners[uid] != {alias} or uid in (known[n] for n in settings['enabled']):
+            raise ValueError('Metered identity overlaps or is ambiguous')
+        known[int(number)] = uid
+    if len({known[n] for n in scheduled_numbers(settings)}) != len(scheduled_numbers(settings)):
+        raise ValueError('Duplicate scheduled identity')
+    return known
+
+
+def group_accounts(settings):
+    metered = settings.get('metered_accounts', {})
+    if settings.get('development_only'):
+        return {n: email(n) for n in NUMBERS}
+    return metered
+
+
+def individual_accounts(settings):
+    """Enabled accounts that still need their own routing rule and balancer."""
+    return sorted(set(settings['enabled']) - set(group_accounts(settings)))
+
+
+def group_rule_tag(settings):
+    return DEVELOPMENT_GROUP_RULE if settings.get('development_only') else GROUP_RULE
+
+
+def scheduled_numbers(settings):
+    return sorted(set(settings['enabled']) | {int(n) for n in group_accounts(settings)})
 
 
 def policy(uid, anchor):
@@ -286,7 +390,7 @@ class Api:
 
     def select(self, number, node):
         # `bo` exits 0 even when nothing changed, so the override is read back.
-        wanted = exit_tag(number, node)
+        wanted = PAUSE_TAG if node is None else exit_tag(number, node)
         self.call('bo', '-b', balancer_tag(number), wanted)
         if self.override(balancer_tag(number)) != wanted:
             raise RuntimeError('Balancer override was not applied')
@@ -295,10 +399,19 @@ class Api:
 def ensure(api, settings):
     """Idempotently converge runtime objects. Returns accounts whose rule was (re)created."""
     enabled = set(settings['enabled'])
+    individual = set(individual_accounts(settings))
     if RELAY_TAG not in api.inbounds():
         api.call('adi', payload={'inbounds': [relay_inbound(settings)]})
     present = api.outbounds()
     missing = [exit_outbound(settings, n, node) for n in NUMBERS for node in NODES if exit_tag(n, node) not in present]
+    if settings.get('pause_cycle') and PAUSE_TAG not in present:
+        missing.append({'tag': PAUSE_TAG, 'protocol': 'blackhole'})
+    for key in settings.get('metered_accounts', {}):
+        number = int(key)
+        tag = exit_tag(number, settings['node'])
+        if tag not in present:
+            missing.append({'tag': tag, 'protocol': 'freedom',
+                            'settings': settings['local_exit']})
     if missing:
         api.call('ado', payload={'outbounds': missing})
     rules = api.rules()
@@ -306,14 +419,68 @@ def ensure(api, settings):
     if relay_missing:
         api.call('adrules', '-append', payload={'routing': {'rules': relay_missing}})
     created = set()
-    for number in sorted(enabled):
+    removed = set()
+    missing_metered = []
+    missing_balancers = []
+    grouped = 'shared_node_anchor' in settings
+    for key, alias in settings.get('metered_accounts', {}).items():
+        number = int(key)
+        if not grouped and account_rule_tag(number) not in rules:
+            tag = exit_tag(number, settings['node'])
+            try:
+                previous_override = api.override(balancer_tag(number))
+            except RuntimeError:
+                previous_override = None
+            if previous_override is None:
+                missing_balancers.append({'tag': balancer_tag(number), 'selector': [tag], 'fallbackTag': tag})
+            missing_metered.append({'type': 'field', 'user': [alias], 'balancerTag': balancer_tag(number),
+                                    'ruleTag': account_rule_tag(number)})
+            created.add(number)
+    if missing_metered:
+        api.call('adrules', '-append', payload={'routing': {'balancers': missing_balancers, 'rules': missing_metered}})
+    if grouped:
+        tag = exit_tag(101, settings['node'])
+        rule_tag = group_rule_tag(settings)
+        if rule_tag not in rules:
+            routing = {'rules': [{'type': 'field', 'user': list(group_accounts(settings).values()),
+                                  'balancerTag': GROUP_BALANCER, 'ruleTag': rule_tag}]}
+            try:
+                old_override = api.override(GROUP_BALANCER)
+            except RuntimeError:
+                old_override = None
+            if old_override is None:
+                routing['balancers'] = [{'tag': GROUP_BALANCER, 'selector': [tag], 'fallbackTag': PAUSE_TAG}]
+            api.call('adrules', '-append', payload={'routing': routing})
+        goal, _ = shared_phase(settings, time.time())
+        wanted = tag if settings.get('operator_hold_open') or phase_allows(goal, settings['node']) else PAUSE_TAG
+        api.call('bo', '-b', GROUP_BALANCER, wanted)
+        if api.override(GROUP_BALANCER) != wanted:
+            raise RuntimeError('Shared account balancer was not applied')
+        old_metered = [account_rule_tag(int(key)) for key in settings['metered_accounts']
+                       if account_rule_tag(int(key)) in rules]
+        if old_metered:
+            api.call('rmrules', *old_metered)
+            removed.update(old_metered)
+        grouped_rules = [account_rule_tag(int(n)) for n in group_accounts(settings)
+                         if account_rule_tag(int(n)) in rules]
+        if grouped_rules:
+            api.call('rmrules', *grouped_rules)
+            removed.update(grouped_rules)
+        obsolete = ({GROUP_RULE, DEVELOPMENT_GROUP_RULE, LEGACY_DEVELOPMENT_GROUP_RULE} - {rule_tag}) & rules
+        if obsolete:
+            api.call('rmrules', *sorted(obsolete))
+            removed.update(obsolete)
+    elif {GROUP_RULE, DEVELOPMENT_GROUP_RULE, LEGACY_DEVELOPMENT_GROUP_RULE} & rules:
+        api.call('rmrules', *sorted({GROUP_RULE, DEVELOPMENT_GROUP_RULE, LEGACY_DEVELOPMENT_GROUP_RULE} & rules))
+    for number in sorted(individual):
         if account_rule_tag(number) not in rules:
             api.call('adrules', '-append', payload={'routing': account_routing(number)})
             created.add(number)
     if 3 in enabled and LEGACY_TAG in rules:
         api.call('rmrules', LEGACY_TAG)          # the new rule takes over account 003
+        removed.add(LEGACY_TAG)
     for number in NUMBERS:
-        if number not in enabled and account_rule_tag(number) in rules:
+        if number not in individual and account_rule_tag(number) in rules and account_rule_tag(number) not in removed:
             api.call('rmrules', account_rule_tag(number))
     if 3 not in enabled and LEGACY_TAG not in rules and LEGACY_TAG in present:
         api.call('adrules', '-append', payload={'routing': {'rules': [legacy_rule()]}})
@@ -330,7 +497,7 @@ def remove(api, settings):
         api.call('rmrules', *sorted(mine))
     if RELAY_TAG in api.inbounds():
         api.call('rmi', RELAY_TAG)
-    gone = sorted(t for t in present if re.fullmatch(r'panai-dev-\d{3}-[A-Z]{3}-[A-Z]{3}-A\d', t))
+    gone = sorted(t for t in present if t == PAUSE_TAG or re.fullmatch(r'panai-dev-\d{3}-[A-Z]{3}-[A-Z]{3}-A\d', t))
     if gone:
         api.call('rmo', *gone)
 
@@ -347,14 +514,130 @@ def load(path):
     return validate_settings(json.loads(Path(path).read_text()))
 
 
-def run(settings, workdir, pid_source=xray_pid, clock=time.time, sleep=time.sleep, rounds=None):
-    api = Api(settings, workdir)
+def shared_release_record(settings, number, state_dir):
+    initial = settings['shared_pause_anchor']
+    try:
+        previous, effective = json.loads((state_dir / f'fleet-release-{number:03d}').read_bytes())
+    except FileNotFoundError:
+        return initial, initial
+    if type(previous) is not int or type(effective) is not int or not initial <= previous < effective:
+        raise ValueError('Invalid fleet release record')
+    return previous, effective
+
+
+def shared_phase(settings, now):
+    anchor = settings.get('shared_four_stage_anchor')
+    if anchor is not None and now >= anchor:
+        return rotation.shared_four_stage_phase(anchor, now)
+    goal, boundary = rotation.shared_node_phase(settings['shared_node_anchor'], now,
+                                                settings.get('shared_wait_from_ms'), settings.get('shared_short_wait_from_ms'),
+                                                settings.get('shared_brief_wait_from_ms'))
+    return goal, min(boundary, anchor) if anchor is not None else boundary
+
+
+def phase_allows(goal, node):
+    return goal == node or (isinstance(goal, tuple) and node in goal)
+
+
+def pause_policy(settings, number, uid, state_dir, now=None):
+    if 'shared_pause_anchor' in settings:
+        previous, effective = shared_release_record(settings, number, state_dir)
+        instant = time.time() if now is None else now
+        anchor = previous if instant < effective else effective
+        # Preserve the LAX timetable across the migration, including existing waits.
+        return policy(f'pause:USA-LAX-A1:{uid}', anchor)
+    anchor = settings['anchor_unix']
+    try:
+        released = int((state_dir / f'release-{number:03d}').read_text())
+    except FileNotFoundError:
+        pass
+    else:
+        anchor = max(anchor, released)
+    return policy(f'pause:{settings["node"]}:{uid}', anchor)
+
+
+def release(settings, number, state_dir, now):
+    if 'shared_pause_anchor' in settings:
+        raise ValueError('Use scripts/release-development-wait.py for a fleet release')
+    if not settings.get('pause_cycle') or number not in settings['enabled']:
+        raise ValueError('Account is outside the pause cycle')
     known = accounts(json.loads(Path(settings['xray_config']).read_text()))
-    policies = {n: policy(known[n], settings['anchor_unix']) for n in settings['enabled']}
+    paused, _ = rotation.pause_phase(pause_policy(settings, number, known[number], state_dir), now)
+    if not paused:
+        return False
+    with tempfile.NamedTemporaryFile(mode='w', dir=state_dir, delete=False) as stream:
+        temp = Path(stream.name)
+        stream.write(f'{int(now)}\n')
+    try:
+        temp.replace(state_dir / f'release-{number:03d}')
+    finally:
+        temp.unlink(missing_ok=True)
+    return True
+
+
+def fleet_release(settings, number, state_dir, previous, effective, now):
+    if 'shared_pause_anchor' not in settings or number not in scheduled_numbers(settings):
+        raise ValueError('Account outside shared schedule')
+    if 'shared_node_anchor' in settings:
+        if previous is not None or effective is not None:
+            raise ValueError('Shared node schedule does not support individual early release')
+        goal, boundary = shared_phase(settings, now)
+        held = settings.get('operator_hold_open')
+        paused = not held and not phase_allows(goal, settings['node'])
+        uses_group = number in group_accounts(settings)
+        balancer = GROUP_BALANCER if uses_group else balancer_tag(number)
+        target_number = 101 if uses_group else number
+        wanted = PAUSE_TAG if paused else exit_tag(target_number, settings['node'])
+        tag = Api(settings, '/run/panai-development').override(balancer)
+        return dict(node=settings['node'], anchor=settings['shared_node_anchor'],
+                    record=(settings['shared_node_anchor'], settings['shared_node_anchor']),
+                    paused=paused, boundary=None if held else boundary, runtime_match=tag == wanted,
+                    shared_node=goal, shared_schedule=True)
+    fd = os.open(state_dir, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        record = shared_release_record(settings, number, state_dir)
+        uid = scheduled_accounts(settings, json.loads(Path(settings['xray_config']).read_bytes()))[number]
+        current = pause_policy(settings, number, uid, state_dir, now)
+        held = settings.get('operator_hold_open', False)
+        paused, boundary = (False, None) if held else rotation.pause_phase(current, now)
+        if previous is None and effective is None:
+            tag = Api(settings, '/run/panai-development').override(balancer_tag(number))
+            return dict(node=settings['node'], anchor=current['anchor_unix'], record=record,
+                        paused=paused, boundary=boundary, runtime_match=tag==(
+                            PAUSE_TAG if paused else exit_tag(number, settings['node'])))
+        if held:
+            raise ValueError('Random scheduling is suspended by the operator')
+        if record != (previous, effective):
+            if previous != record[1] or previous > now or not previous < effective:
+                raise ValueError('Release conflicts with the stored schedule')
+            if not rotation.pause_phase(current, effective - 0.001)[0]:
+                raise ValueError('The requested release is outside the waiting interval')
+            with tempfile.NamedTemporaryFile(mode='w', dir=state_dir, delete=False) as stream:
+                temp = Path(stream.name)
+                stream.write(json.dumps([previous, effective]))
+                stream.flush()
+                os.fsync(stream.fileno())
+            try:
+                temp.replace(state_dir / f'fleet-release-{number:03d}')
+                os.fsync(fd)
+            finally:
+                temp.unlink(missing_ok=True)
+        return dict(node=settings['node'], record=shared_release_record(settings, number, state_dir))
+    finally:
+        os.close(fd)
+
+
+def run(settings, workdir, pid_source=xray_pid, clock=time.time, sleep=time.sleep, rounds=None, state_dir=None):
+    api = Api(settings, workdir)
+    known = scheduled_accounts(settings, json.loads(Path(settings['xray_config']).read_text()))
+    policies = {n: policy(known[n], settings['anchor_unix']) for n in scheduled_numbers(settings)}
     applied, pid, checked = {}, None, 0.0
     rotating = settings.get('rotation', False)
-    print('development exit controller: node %s, %d account(s) enabled, rotation %s' % (
-        settings['node'], len(policies), 'on' if rotating else 'off'), file=sys.stderr, flush=True)
+    cycling = settings.get('pause_cycle', False)
+    state_dir = Path(state_dir or workdir)
+    print('development exit controller: node %s, %d account(s) enabled, rotation=%s pause_cycle=%s' % (
+        settings['node'], len(policies), rotating, cycling), file=sys.stderr, flush=True)
     while rounds is None or rounds > 0:
         if rounds is not None:
             rounds -= 1
@@ -369,9 +652,36 @@ def run(settings, workdir, pid_source=xray_pid, clock=time.time, sleep=time.slee
                 pid, checked = current, time.monotonic()
             now = clock()
             wake = now + 5
+            if 'shared_node_anchor' in settings:
+                goal, boundary = shared_phase(settings, now)
+                opened = settings.get('operator_hold_open') or phase_allows(goal, settings['node'])
+                wanted = exit_tag(101, settings['node']) if opened else PAUSE_TAG
+                if applied.get(GROUP_BALANCER) != wanted:
+                    api.call('bo', '-b', GROUP_BALANCER, wanted)
+                    if api.override(GROUP_BALANCER) != wanted:
+                        raise RuntimeError('Shared account balancer was not applied')
+                    applied[GROUP_BALANCER] = wanted
+                for number in individual_accounts(settings):
+                    node = settings['node'] if opened else None
+                    if number not in applied or applied[number] != node:
+                        api.select(number, node)
+                        applied[number] = node
+                sleep(max(0.001, min(wake, boundary) - clock()))
+                continue
             for number, pol in policies.items():
-                goal = target(pol, now, settings['node'], rotating)
-                if applied.get(number) != goal:
+                if settings.get('operator_hold_open'):
+                    goal = settings['node']
+                elif cycling:
+                    paused, boundary = rotation.pause_phase(pause_policy(settings, number, known[number], state_dir, now), now)
+                    goal = None if paused else settings['node']
+                    wake = min(wake, boundary)
+                    if 'shared_pause_anchor' in settings:
+                        _, effective = shared_release_record(settings, number, state_dir)
+                        if effective > now:
+                            wake = min(wake, effective)
+                else:
+                    goal = target(pol, now, settings['node'], rotating)
+                if number not in applied or applied[number] != goal:
                     api.select(number, goal)
                     applied[number] = goal
                 if rotating and now >= pol['anchor_unix']:
@@ -386,17 +696,28 @@ def run(settings, workdir, pid_source=xray_pid, clock=time.time, sleep=time.slee
 def status(settings, workdir):
     api = Api(settings, workdir)
     rules, outs = api.rules(), api.outbounds()
+    try:
+        group_override = api.override(GROUP_BALANCER)
+    except RuntimeError:
+        group_override = None
     report = {'node': settings['node'], 'relay_inbound': RELAY_TAG in api.inbounds(),
               'exit_outbounds': sum(1 for n in NUMBERS for node in NODES if exit_tag(n, node) in outs),
               'relay_rules': sum(1 for n in NUMBERS if relay_rule_tag(n) in rules),
               'account_rules': sorted(n for n in NUMBERS if account_rule_tag(n) in rules),
-              'legacy_003_rule': LEGACY_TAG in rules, 'enabled': sorted(settings['enabled'])}
+              'legacy_003_rule': LEGACY_TAG in rules, 'enabled': sorted(settings['enabled']),
+              'individual': individual_accounts(settings),
+              'group_rule': group_rule_tag(settings) in rules,
+              'legacy_group_rule': LEGACY_DEVELOPMENT_GROUP_RULE in rules,
+              'group_accounts': len(group_accounts(settings)), 'group_override': group_override}
     print(json.dumps(report, sort_keys=True))
 
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument('action', choices=('run', 'ensure', 'status', 'remove', 'nft'))
+    parser.add_argument('action', choices=('run', 'ensure', 'status', 'remove', 'nft', 'release', 'fleet-release'))
+    parser.add_argument('--account', type=int)
+    parser.add_argument('--previous', type=int)
+    parser.add_argument('--effective', type=int)
     parser.add_argument('--settings', default='/etc/panai-development/settings.json')
     parser.add_argument('--workdir', default=os.environ.get('RUNTIME_DIRECTORY', '/run/panai-development'))
     args = parser.parse_args()
@@ -404,9 +725,23 @@ def main():
     if args.action == 'nft':
         sys.stdout.write(nft_text(settings))
         return
+    state_dir = Path(args.settings).parent
+    if args.action == 'fleet-release':
+        if os.geteuid() != 0 or (args.previous is None) != (args.effective is None):
+            parser.error('fleet-release requires root and a complete epoch pair')
+        print(json.dumps(fleet_release(settings, args.account, state_dir, args.previous, args.effective, time.time())))
+        return
+    if args.action == 'release':
+        if os.geteuid() != 0:
+            parser.error('release requires root')
+        if args.account not in PAUSE_ACCOUNTS or not settings.get('pause_cycle'):
+            parser.error('release requires pause cycling and --account 001, 002 or 003')
+        print('released; the controller applies it within 5 seconds' if release(settings, args.account, state_dir, time.time())
+              else 'already open')
+        return
     os.makedirs(args.workdir, mode=0o700, exist_ok=True)
     if args.action == 'run':
-        run(settings, args.workdir)
+        run(settings, args.workdir, state_dir=state_dir)
     elif args.action == 'ensure':
         ensure(Api(settings, args.workdir), settings)
     elif args.action == 'remove':

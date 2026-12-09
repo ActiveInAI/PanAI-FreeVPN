@@ -43,6 +43,24 @@ def settings(node='USA-IAD-A1', enabled=(3,), **over):
 
 
 class Builders(unittest.TestCase):
+    def test_pause_cycle_is_exclusive_to_the_three_development_accounts(self):
+        ctl.validate_settings(settings(enabled=(1, 2, 3), pause_cycle=True))
+        with self.assertRaises(ValueError):
+            ctl.validate_settings(settings(enabled=(1, 2, 3), pause_cycle=True, rotation=True))
+        with self.assertRaises(ValueError):
+            ctl.validate_settings(settings(enabled=(1, 2, 3, 4), pause_cycle=True))
+
+    def test_open_and_pause_intervals_have_independent_expected_boundaries(self):
+        pol = ctl.policy(str(uuid.UUID(int=3)), 1_700_000_000)
+        anchor = pol['anchor_unix']
+        first = anchor + rotation.interval_ms(pol, 0) / 1000
+        second = first + rotation.interval_ms(pol, 1) / 1000
+        self.assertEqual(rotation.pause_phase(pol, anchor), (False, first))
+        self.assertTrue(rotation.pause_phase(pol, first)[0])
+        self.assertFalse(rotation.pause_phase(pol, second)[0])
+        for index in range(50):
+            self.assertTrue(3000 <= rotation.interval_ms(pol, index) <= 7537000)
+
     def test_settings_reject_unknown_key_account_and_duplicate_relay_identity(self):
         ctl.validate_settings(settings())
         bad = settings(); bad['extra'] = 1
@@ -224,7 +242,7 @@ def wait_port(port, host='127.0.0.1'):
 
 
 @unittest.skipUnless(os.path.exists(XRAY), 'xray binary not installed')
-class TwoNodeIntegration(unittest.TestCase):
+class LoopbackFixture(unittest.TestCase):
     """IAD-sim (entry) and AKL-sim (sibling exit) on loopback; LAX relay port is closed."""
     PORTS = {'iad_in': 39201, 'iad_api': 39202, 'akl_in': 39211, 'akl_api': 39212, 'echo': 39240,
              'dev3': 39231, 'other': 39232, 'dev5': 39233}
@@ -240,6 +258,7 @@ class TwoNodeIntegration(unittest.TestCase):
         cls.echo = ThreadingHTTPServer(('127.0.0.1', cls.PORTS['echo']), Echo)
         threading.Thread(target=cls.echo.serve_forever, daemon=True).start()
         clients = [{'id': cls.ids[n], 'email': '开发专用-%03d' % n} for n in range(1, 17)] + [{'id': cls.other_id, 'email': '其他专用-001'}]
+        clients += [{'id': str(uuid.uuid4()), 'email': f'限量测试-{n:03d}'} for n in range(102, 258)]
         cls.settings = {}
         for name, node in (('iad', 'USA-IAD-A1'), ('akl', 'NZL-AKL-A1')):
             config = {'log': {'loglevel': 'warning'}, 'api': {'tag': 'api', 'services': ['HandlerService', 'RoutingService']},
@@ -343,6 +362,287 @@ class TwoNodeIntegration(unittest.TestCase):
             conf['rotation'] = rotation
         ctl.run(conf, str(self.dir), pid_source=lambda: 'sim', clock=lambda: instant, sleep=lambda _: None, rounds=1)
 
+
+class SharedPauseIntegration(LoopbackFixture):
+    def test_shared_wait_and_timed_release_match_on_different_nodes(self):
+        start = 1_700_000_000
+        configs = [dict(self.settings[node], enabled=[1, 2, 3], pause_cycle=True,
+                        shared_pause_anchor=start, anchor_unix=start + offset)
+                   for node, offset in [('iad', 20), ('akl', 40)]]
+        dirs = [self.dir / 'fleet-iad', self.dir / 'fleet-akl']
+        for directory in dirs:
+            directory.mkdir()
+        first = ctl.pause_policy(configs[0], 3, self.ids[3], dirs[0], start)
+        next_wait = int(rotation.pause_phase(first, start)[1]) + 1
+        # Use a complete waiting interval long enough for the staged check.
+        while rotation.pause_phase(first, next_wait)[1] - next_wait < 10:
+            open_at = rotation.pause_phase(first, next_wait)[1]
+            next_wait = int(rotation.pause_phase(first, open_at)[1]) + 1
+        effective = next_wait + 5
+        try:
+            for conf, directory, node in zip(configs, dirs, ['iad', 'akl']):
+                ctl.validate_settings(conf)
+                self.assertEqual(ctl.pause_policy(conf, 3, self.ids[3], directory, start), first)
+                with self.assertRaises(ValueError):
+                    ctl.release(conf, 3, directory, next_wait)
+                for _ in range(2):
+                    ctl.fleet_release(conf, 3, directory, start, effective, next_wait)
+                for instant, expected in [(effective - 0.1, ctl.PAUSE_TAG),
+                                          (effective, ctl.exit_tag(3, conf['node']))]:
+                    ctl.run(conf, str(self.dir), pid_source=lambda: 'sim', clock=lambda: instant,
+                            sleep=lambda _: None, rounds=1, state_dir=directory)
+                    self.assertEqual(self.api[node].override(ctl.balancer_tag(3)), expected)
+                with self.assertRaises(ValueError):
+                    ctl.fleet_release(conf, 3, directory, start, effective+1, effective+1)
+        finally:
+            for node, conf in zip(['iad', 'akl'], configs):
+                ctl.remove(self.api[node], conf)
+
+class PauseCycleIntegration(LoopbackFixture):
+    def test_pause_blocks_new_flows_and_admin_releases_only_one_account(self):
+        conf = dict(self.settings['iad'], enabled=[1, 2, 3], pause_cycle=True)
+        pol = ctl.pause_policy(conf, 3, self.ids[3], self.dir)
+        start = conf['anchor_unix']
+        pause = next(now for now in range(start, start + 16000)
+                     if rotation.pause_phase(pol, now)[0])
+        def apply(now):
+            ctl.run(conf, str(self.dir), pid_source=lambda: 'sim', clock=lambda: now,
+                    sleep=lambda _: None, rounds=1)
+        try:
+            apply(start)
+            self.assertEqual(self.fetch('dev3'), 'echo-ok')
+            apply(pause)
+            self.assertEqual(self.api['iad'].override('panai-dev-003'), ctl.PAUSE_TAG)
+            self.assertTrue(self.fetch('dev3').startswith('FAILED'))
+            self.assertEqual(self.fetch('other'), 'echo-ok')
+            self.assertEqual(self.fetch('dev5'), 'echo-ok')
+            before = self.api['iad'].override('panai-dev-002')
+            self.assertTrue(ctl.release(conf, 3, self.dir, pause))
+            apply(pause)
+            self.assertEqual(self.api['iad'].override('panai-dev-002'), before)
+            self.assertEqual(self.fetch('dev3'), 'echo-ok')
+            self.assertFalse(ctl.release(conf, 3, self.dir, pause))
+        finally:
+            ctl.remove(self.api['iad'], conf)
+            (self.dir / 'release-003').unlink(missing_ok=True)
+
+
+class DevelopmentOnlyIntegration(LoopbackFixture):
+    def test_narrowing_schedule_restores_other_account_access(self):
+        mapping = {str(n): f'开发专用-{n-97:03d}' for n in range(101, 114)}
+        mapping['114'] = '其他专用-001'
+        mapping.update({str(n): f'限量测试-{n:03d}' for n in range(115, 258)})
+        anchor = 1700000000
+        conf = dict(self.settings['iad'], enabled=[1, 2, 3], pause_cycle=True,
+                    shared_pause_anchor=anchor, shared_node_anchor=anchor,
+                    shared_four_stage_anchor=anchor, metered_accounts=mapping)
+        scoped = dict(conf, development_only=True)
+        ctl.validate_settings(scoped)
+        self.assertEqual(len(ctl.scheduled_numbers(scoped)), 16)
+        self.assertEqual(set(ctl.group_accounts(scoped).values()),
+                         {ctl.email(n) for n in range(1, 17)})
+        self.assertEqual(ctl.individual_accounts(scoped), [])
+        instant = float(anchor)
+        for _ in range(3):
+            _, boundary = ctl.shared_phase(conf, instant)
+            instant = boundary + 0.001
+        self.assertIsNone(ctl.shared_phase(conf, instant)[0])
+        try:
+            ctl.run(conf, str(self.dir), pid_source=lambda: 'sim', clock=lambda: instant,
+                    sleep=lambda _: None, rounds=1)
+            self.assertNotEqual(self.fetch('other'), 'echo-ok')
+            self.api['iad'].call('adrules', '-append', payload={'routing': {'rules': [
+                {'type': 'field', 'user': [ctl.email(n) for n in range(4, 17)],
+                 'balancerTag': ctl.GROUP_BALANCER, 'ruleTag': ctl.LEGACY_DEVELOPMENT_GROUP_RULE}]}})
+            ctl.run(scoped, str(self.dir), pid_source=lambda: 'sim', clock=lambda: instant,
+                    sleep=lambda _: None, rounds=1)
+            rules = self.api['iad'].rules()
+            self.assertIn(ctl.DEVELOPMENT_GROUP_RULE, rules)
+            self.assertNotIn(ctl.LEGACY_DEVELOPMENT_GROUP_RULE, rules)
+            self.assertNotIn(ctl.GROUP_RULE, rules)
+            for number in (1, 2, 3):
+                self.assertNotIn(ctl.account_rule_tag(number), rules)
+            self.assertEqual(self.fetch('other'), 'echo-ok')
+            self.assertNotEqual(self.fetch('dev5'), 'echo-ok')
+            self.assertNotEqual(self.fetch('dev3'), 'echo-ok')
+            ctl.run(conf, str(self.dir), pid_source=lambda: 'sim', clock=lambda: instant,
+                    sleep=lambda _: None, rounds=1)
+            self.assertIn(ctl.GROUP_RULE, self.api['iad'].rules())
+            self.assertNotIn(ctl.DEVELOPMENT_GROUP_RULE, self.api['iad'].rules())
+            self.assertNotIn(ctl.LEGACY_DEVELOPMENT_GROUP_RULE, self.api['iad'].rules())
+        finally:
+            ctl.remove(self.api['iad'], conf)
+
+
+class MeteredFourStageIntegration(LoopbackFixture):
+    def test_four_stage_bounds_and_actual_access(self):
+        mapping = {str(n): f'限量测试-{n:03d}' for n in range(102, 258)}
+        mapping['101'] = '开发专用-005'
+        anchor = 1700000000
+        conf = dict(self.settings['iad'], enabled=[1, 2, 3], pause_cycle=True,
+                    shared_pause_anchor=anchor, shared_node_anchor=anchor,
+                    shared_four_stage_anchor=anchor, metered_accounts=mapping)
+        ctl.validate_settings(conf)
+        instant = float(anchor)
+        bounds = ((3, 1531), (3, 37), (3, 37), (3, 37))
+        try:
+            for i in range(12):
+                goal, end = ctl.shared_phase(conf, instant)
+                low, high = bounds[i % 4]
+                self.assertTrue(low - 0.002 <= end - instant <= high + 0.001)
+                node = rotation.ORDER[(i // 4) % 3]
+                expected = (tuple(rotation.ORDER), tuple(n for n in rotation.ORDER if n != node),
+                            node, None)[i % 4]
+                self.assertEqual(goal, expected)
+                ctl.run(conf, str(self.dir), pid_source=lambda: 'sim', clock=lambda: instant,
+                        sleep=lambda _: None, rounds=1)
+                opened = ctl.phase_allows(goal, conf['node'])
+                self.assertEqual(self.fetch('dev5') == 'echo-ok', opened)
+                self.assertEqual(self.fetch('dev3') == 'echo-ok', opened)
+                self.assertEqual(self.fetch('other'), 'echo-ok')
+                instant = end + 0.001
+        finally:
+            ctl.remove(self.api['iad'], conf)
+
+
+class MeteredSharedNodeIntegration(LoopbackFixture):
+    def test_brief_wait_transition_preserves_open_lengths(self):
+        anchor = 1700000000
+        _, first_end = rotation.shared_node_phase(anchor, anchor)
+        cutoff1 = round(first_end * 1000)
+        _, wait_end = rotation.shared_node_phase(anchor, first_end + 0.001, cutoff1)
+        _, open_end = rotation.shared_node_phase(anchor, wait_end + 0.001, cutoff1)
+        cutoff2 = round(open_end * 1000)
+        _, short_end = rotation.shared_node_phase(anchor, open_end + 0.001, cutoff1, cutoff2)
+        _, next_open_end = rotation.shared_node_phase(anchor, short_end + 0.001, cutoff1, cutoff2)
+        cutoff3 = round(next_open_end * 1000)
+        self.assertEqual(rotation.shared_node_phase(anchor, short_end + 1, cutoff1, cutoff2, cutoff3),
+                         rotation.shared_node_phase(anchor, short_end + 1, cutoff1, cutoff2))
+        old_start = new_start = next_open_end + 0.001
+        for _ in range(12):
+            old_goal, old_end = rotation.shared_node_phase(anchor, old_start, cutoff1, cutoff2)
+            new_goal, new_end = rotation.shared_node_phase(anchor, new_start, cutoff1, cutoff2, cutoff3)
+            self.assertEqual(old_goal, new_goal)
+            if new_goal is None:
+                self.assertTrue(18.998 <= new_end - new_start <= 37.001)
+            else:
+                self.assertAlmostEqual(old_end - old_start, new_end - new_start, places=3)
+            old_start, new_start = old_end + 0.001, new_end + 0.001
+
+    def test_short_wait_transition_preserves_history_and_open_lengths(self):
+        anchor = 1700000000
+        _, first_end = rotation.shared_node_phase(anchor, anchor)
+        cutoff1 = round(first_end * 1000)
+        _, wait_end = rotation.shared_node_phase(anchor, first_end + 0.001, cutoff1)
+        _, open_end = rotation.shared_node_phase(anchor, wait_end + 0.001, cutoff1)
+        cutoff2 = round(open_end * 1000)
+        self.assertEqual(rotation.shared_node_phase(anchor, wait_end + 1, cutoff1, cutoff2),
+                         rotation.shared_node_phase(anchor, wait_end + 1, cutoff1))
+        old_start = new_start = open_end + 0.001
+        for i in range(12):
+            old_goal, old_end = rotation.shared_node_phase(anchor, old_start, cutoff1)
+            new_goal, new_end = rotation.shared_node_phase(anchor, new_start, cutoff1, cutoff2)
+            self.assertEqual(old_goal, new_goal)
+            if new_goal is None:
+                self.assertTrue(70.998 <= new_end - new_start <= 97.001)
+            else:
+                self.assertAlmostEqual(old_end - old_start, new_end - new_start, places=3)
+            old_start, new_start = old_end + 0.001, new_end + 0.001
+
+    def test_shorter_wait_changes_only_future_wait_lengths(self):
+        anchor = 1700000000
+        _, first_end = rotation.shared_node_phase(anchor, anchor)
+        _, old_wait_end = rotation.shared_node_phase(anchor, first_end + 0.001)
+        cutoff = round(old_wait_end * 1000)
+        old_start = new_start = old_wait_end + 0.001
+        self.assertEqual(rotation.shared_node_phase(anchor, first_end + 1, cutoff),
+                         rotation.shared_node_phase(anchor, first_end + 1))
+        for i in range(12):
+            old_goal, old_end = rotation.shared_node_phase(anchor, old_start)
+            new_goal, new_end = rotation.shared_node_phase(anchor, new_start, cutoff)
+            self.assertEqual(old_goal, new_goal)
+            if new_goal is None:
+                self.assertTrue(316.998 <= new_end - new_start <= 591.001)
+            else:
+                self.assertAlmostEqual(old_end - old_start, new_end - new_start, places=3)
+            old_start, new_start = old_end + 0.001, new_end + 0.001
+
+    def test_shared_node_schedule_groups_all_accounts(self):
+        mapping = {str(n): f'限量测试-{n:03d}' for n in range(102, 258)}
+        mapping['101'] = '开发专用-005'
+        anchor = 1700000000
+        conf = dict(self.settings['iad'], enabled=[1, 2, 3], pause_cycle=True,
+                    shared_pause_anchor=anchor, shared_node_anchor=anchor, metered_accounts=mapping)
+        ctl.validate_settings(conf)
+        phases = []
+        instant = float(anchor)
+        for _ in range(12):
+            goal, end = rotation.shared_node_phase(anchor, instant)
+            self.assertTrue(336.998 <= end - instant <= 3537.001)
+            phases.append((goal, instant + 0.001))
+            instant = end + 0.001
+        self.assertEqual([x[0] for x in phases[:6]],
+                         [rotation.ORDER[0], None, rotation.ORDER[1], None, rotation.ORDER[2], None])
+        try:
+            old = dict(conf)
+            del old['shared_node_anchor']
+            old['operator_hold_open'] = True
+            ctl.run(old, str(self.dir), pid_source=lambda: 'sim', clock=lambda: anchor,
+                    sleep=lambda _: None, rounds=1)
+            self.assertIn(ctl.account_rule_tag(101), self.api['iad'].rules())
+            for goal, now in phases[:6]:
+                ctl.run(conf, str(self.dir), pid_source=lambda: 'sim', clock=lambda: now,
+                        sleep=lambda _: None, rounds=1)
+                opened = goal == conf['node']
+                expected = ctl.exit_tag(101, conf['node']) if opened else ctl.PAUSE_TAG
+                self.assertEqual(self.api['iad'].override(ctl.GROUP_BALANCER), expected)
+                self.assertEqual(self.fetch('dev5') == 'echo-ok', opened)
+                self.assertEqual(self.fetch('dev3') == 'echo-ok', opened)
+                self.assertEqual(self.fetch('other'), 'echo-ok')
+            self.assertIn(ctl.GROUP_RULE, self.api['iad'].rules())
+            self.assertNotIn(ctl.account_rule_tag(101), self.api['iad'].rules())
+            ctl.run(old, str(self.dir), pid_source=lambda: 'sim', clock=lambda: anchor,
+                    sleep=lambda _: None, rounds=1)
+            self.assertIn(ctl.account_rule_tag(101), self.api['iad'].rules())
+            self.assertNotIn(ctl.GROUP_RULE, self.api['iad'].rules())
+            self.assertEqual(self.fetch('dev5'), 'echo-ok')
+        finally:
+            ctl.remove(self.api['iad'], conf)
+
+
+class MeteredIntegration(LoopbackFixture):
+    def test_metered_rule_and_control_account(self):
+        mapping = {str(n): f'限量测试-{n:03d}' for n in range(102, 258)}
+        mapping['101'] = '开发专用-005'
+        conf = dict(self.settings['iad'], enabled=[1, 2, 3], pause_cycle=True,
+                    shared_pause_anchor=1700000000, metered_accounts=mapping)
+        ctl.validate_settings(conf)
+        known = ctl.scheduled_accounts(conf, json.loads(Path(conf['xray_config']).read_bytes()))
+        self.assertEqual(len(ctl.scheduled_numbers(conf)), 160)
+        self.assertEqual(known[101], self.ids[5])
+        try:
+            ctl.ensure(self.api['iad'], conf)
+            self.assertEqual(len(set(ctl.account_rule_tag(n) for n in ctl.scheduled_numbers(conf))
+                                 & self.api['iad'].rules()), 160)
+            self.api['iad'].select(101, None)
+            self.assertTrue(self.fetch('dev5').startswith('FAILED'))
+            self.assertEqual(self.fetch('other'), 'echo-ok')
+            held = dict(conf, operator_hold_open=True)
+            ctl.validate_settings(held)
+            pol = ctl.pause_policy(conf, 101, known[101], self.dir)
+            now = rotation.pause_phase(pol, conf['shared_pause_anchor'])[1] + 0.01
+            self.assertTrue(rotation.pause_phase(pol, now)[0])
+            ctl.run(held, str(self.dir), pid_source=lambda: 'sim', clock=lambda: now,
+                    sleep=lambda _: None, rounds=1)
+            for n in ctl.scheduled_numbers(held):
+                self.assertEqual(self.api['iad'].override(ctl.balancer_tag(n)), ctl.exit_tag(n, held['node']))
+            self.assertEqual(self.fetch('dev5'), 'echo-ok')
+            self.assertEqual(self.fetch('other'), 'echo-ok')
+        finally:
+            ctl.remove(self.api['iad'], conf)
+
+
+class TwoNodeIntegration(LoopbackFixture):
     def test_rotation_end_to_end(self):
         iad, akl = self.api['iad'], self.api['akl']
         base_rules = len(json.loads(iad.call('lsrules'))['rules'])

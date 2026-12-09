@@ -88,26 +88,78 @@ def interval_ms(policy, index):
 _ENDS = {}
 
 
-def _stop_and_end(policy, now):
-    """(node, end_ms): the stop in force and when it ends. node is None before the anchor."""
+def _index_and_end(policy, now):
+    """Return the interval index and its end, or no index before the anchor."""
     validate(policy)
     elapsed_ms = round((now - policy['anchor_unix']) * 1000)
     if elapsed_ms < 0:
         return None, 0                                  # the first stop starts at the anchor
     key = (policy['subject_sha256'], policy['anchor_unix'])
-    if key not in _ENDS and len(_ENDS) >= 64:
+    if key not in _ENDS and len(_ENDS) >= 512:
         _ENDS.clear()
     ends = _ENDS.setdefault(key, [])
     while not ends or ends[-1] <= elapsed_ms:
         ends.append((ends[-1] if ends else 0) + _duration_ms(key[0], key[1], len(ends)))
     index = bisect.bisect_right(ends, elapsed_ms)
-    return ORDER[index % len(ORDER)], ends[index]
+    return index, ends[index]
 
 
 def target_at(policy, now):
     """Node the account must exit from now, or None before the anchor: exit where the client connected."""
-    return _stop_and_end(policy, now)[0]
+    index, _ = _index_and_end(policy, now)
+    return None if index is None else ORDER[index % len(ORDER)]
 
 
 def next_boundary(policy, now):
-    return policy['anchor_unix'] + _stop_and_end(policy, now)[1] / 1000
+    return policy['anchor_unix'] + _index_and_end(policy, now)[1] / 1000
+
+
+def pause_phase(policy, now):
+    """Alternate open and paused intervals, starting open at the anchor."""
+    index, end_ms = _index_and_end(policy, now)
+    return index is not None and index % 2 == 1, policy['anchor_unix'] + end_ms / 1000
+
+
+def shared_node_phase(anchor, now, wait_from_ms=None, short_wait_from_ms=None, brief_wait_from_ms=None):
+    """One common six-stage timetable, with a wait between every node."""
+    if type(anchor) is not int or anchor <= 0:
+        raise ValueError('Invalid shared node schedule anchor')
+    elapsed = int((now - anchor) * 1000)
+    if elapsed < 0:
+        return None, anchor
+    index = 0
+    end = 0
+    while end <= elapsed:
+        sample = hashlib.sha256(f'panai-shared-node-v1:{anchor}:{index}'.encode()).digest()
+        start_ms = anchor * 1000 + end
+        minimum, maximum = 337000, 3537000
+        if index % 2:
+            if brief_wait_from_ms is not None and start_ms >= brief_wait_from_ms:
+                minimum, maximum = 19000, 37000
+            elif short_wait_from_ms is not None and start_ms >= short_wait_from_ms:
+                minimum, maximum = 71000, 97000
+            elif wait_from_ms is not None and start_ms >= wait_from_ms:
+                minimum, maximum = 317000, 591000
+        end += minimum + int.from_bytes(sample, 'big') % (maximum - minimum + 1)
+        index += 1
+    stage = index - 1
+    return (None if stage % 2 else ORDER[(stage // 2) % len(ORDER)]), anchor + end / 1000
+
+
+def shared_four_stage_phase(anchor, now):
+    """Rotate the designated node through four common access phases."""
+    if type(anchor) is not int or anchor <= 0 or now < anchor:
+        raise ValueError('Invalid four-stage schedule time')
+    bounds = ((3000, 1531000), (3000, 37000), (3000, 37000), (3000, 37000))
+    elapsed = int((now - anchor) * 1000)
+    end, index = 0, 0
+    while end <= elapsed:
+        low, high = bounds[index % 4]
+        sample = hashlib.sha256(f'panai-shared-four-v1:{anchor}:{index}'.encode()).digest()
+        end += low + int.from_bytes(sample, 'big') % (high - low + 1)
+        index += 1
+    stage = index - 1
+    node = ORDER[(stage // 4) % len(ORDER)]
+    phase = stage % 4
+    targets = (tuple(ORDER), tuple(n for n in ORDER if n != node), node, None)[phase]
+    return targets, anchor + end / 1000
