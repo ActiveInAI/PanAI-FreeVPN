@@ -4,12 +4,17 @@ import {
   TextField, FormControlLabel, Checkbox, Divider, CircularProgress,
   ToggleButton, ToggleButtonGroup, MenuItem, Dialog, DialogActions, DialogContent, DialogTitle, LinearProgress,
 } from '@mui/material';
+import ArrowForwardRoundedIcon from '@mui/icons-material/ArrowForwardRounded';
+import SecurityRoundedIcon from '@mui/icons-material/SecurityRounded';
+import NotificationsRoundedIcon from '@mui/icons-material/NotificationsRounded';
+import MemoryRoundedIcon from '@mui/icons-material/MemoryRounded';
+import QrCode2RoundedIcon from '@mui/icons-material/QrCode2Rounded';
 import RefreshRoundedIcon from '@mui/icons-material/RefreshRounded';
 import { Link as RouterLink } from 'react-router-dom';
 import ShoppingCartRoundedIcon from '@mui/icons-material/ShoppingCartRounded';
 import RocketLaunchRoundedIcon from '@mui/icons-material/RocketLaunchRounded';
 import { useKernel, useCanWrite, useAdmins, useStartDeploy, useDeployStatus, useNodeTraffic,
-  useAlertConfig, useSetWatch } from '../lib/api';
+  useAlertConfig, useMe, useSetWatch } from '../lib/api';
 import { useEncryptionFacts } from '../lib/facts';
 import { GOLD_GRADIENT } from '../theme';
 
@@ -228,7 +233,7 @@ function AutoDeployCard({ jobId, setJobId }: { jobId: string | null; setJobId: (
           <Alert severity={status.data?.ok ? 'success' : 'warning'} sx={{ mt: 1.5 }}>
             {status.data?.ok ? '部署完成。' : `部署未成功：${status.data?.error ?? ''}`}
             {status.data?.vless && (
-              <Typography variant="caption" sx={{ display: 'block', mt: 0.5, wordBreak: 'break-all' }}>
+              <Typography variant="caption" sx={{ display: 'block', mt: 0.5, overflowWrap: 'anywhere', minWidth: 0 }}>
                 vless:// 已生成并登记（勿外泄）。
               </Typography>
             )}
@@ -376,115 +381,148 @@ export function Nodes() {
 
 function KV({ k, v, hot }: { k: string; v: string; hot?: boolean }) {
   return (
-    <Stack direction="row" sx={{ justifyContent: 'space-between', py: 0.75, borderBottom: '1px solid rgba(255,255,255,.06)' }}>
+    <Stack direction="row" sx={{ justifyContent: 'space-between', gap: 2, '& > :first-child': { flexShrink: 0 }, py: 0.75, borderBottom: '1px solid rgba(255,255,255,.06)' }}>
       <Typography variant="body2" color="text.secondary">{k}</Typography>
       <Typography variant="body2" sx={{ fontWeight: 600, color: hot ? 'primary.main' : 'text.primary', wordBreak: 'break-all', textAlign: 'right' }}>{v}</Typography>
     </Stack>
   );
 }
 
-export function Settings() {
-  const canWrite = useCanWrite();
-  const enc = useEncryptionFacts();
-  // 节点列表实时取自 /nodes/traffic/,不再写死 —— 写死会漏掉后来新增的节点
-  const nodes = useNodeTraffic().data?.nodes ?? [];
-  const nodeList = nodes.length ? nodes.map((n) => n.code).join(' / ') : '读取中…';
-  const cfg = useAlertConfig();
-  const setWatch = useSetWatch();
-  const w = cfg.data?.network_watch;
+function SettingsCard({ icon, title, to, link, children }: {
+  icon: React.ReactNode; title: string; to: string; link: string; children: React.ReactNode;
+}) {
   return (
-    <Box>
-      <Grid container spacing={2}>
-        <Grid size={{ xs: 12 }}>
-          <Card sx={{ borderLeft: 6, borderColor: w?.action === 'kick' ? 'error.main' : 'warning.main' }}>
-            <CardContent>
-              <Typography variant="h6" sx={{ mb: 0.5 }}>入网策略 · 违规处置</Typography>
-              <Typography variant="body2" color="text.secondary" sx={{ mb: 1.5 }}>
-                此处可调整违规处置方式与触发次数。适用范围和判定条件由服务端配置。
-              </Typography>
-              <Stack direction="row" spacing={1} sx={{ mb: 2, flexWrap: 'wrap' }} useFlexGap>
-                <Chip size="small" label={`作用范围 ${w?.groups ?? '—'} 个职能组`} />
-                <Chip size="small" label={`判据 ${w?.require?.cc ?? '—'} · ${w?.require?.region ?? '—'} · ${(w?.require?.isp_keywords ?? []).join('/') || '—'}`} />
-                <Chip size="small" label={`群内 @ ${w?.at_count ?? 0} 人 · 私发 ${w?.dm_count ?? 0} 人`} />
-              </Stack>
+    <Card component="section" aria-label={title}>
+      <CardContent sx={{ p: { xs: 2, sm: 2.5 } }}>
+        <Stack direction="row" sx={{ alignItems: 'center', flexWrap: 'wrap', gap: 1, mb: 1.5 }}>
+          <Avatar variant="rounded" sx={{ width: 32, height: 32, bgcolor: 'rgba(244,197,66,.10)', color: 'primary.main' }}>
+            {icon}
+          </Avatar>
+          <Typography variant="h6" component="h2">{title}</Typography>
+          <Button component={RouterLink} to={to} size="small" sx={{ ml: 'auto' }} endIcon={<ArrowForwardRoundedIcon />}>{link}</Button>
+        </Stack>
+        {children}
+      </CardContent>
+    </Card>
+  );
+}
 
-              <Stack direction="row" spacing={2} sx={{ mb: 1.5, flexWrap: 'wrap', alignItems: 'center' }} useFlexGap>
-                <ToggleButtonGroup size="small" exclusive value={w?.action ?? 'alert'}
-                  onChange={(_, v) => v && setWatch.mutate({ action: v })}
-                  disabled={!canWrite || setWatch.isPending || cfg.isLoading}>
-                  <ToggleButton value="alert">只告警 · 不断线</ToggleButton>
-                  <ToggleButton value="kick">告警并断开连接</ToggleButton>
-                </ToggleButtonGroup>
+function PolicyEditor({ action, strikes }: { action: string; strikes: number }) {
+  const save = useSetWatch();
+  const [mode, setMode] = useState(action);
+  const [count, setCount] = useState(String(strikes));
+  const n = Number(count);
+  const valid = Number.isInteger(n) && n >= 1 && n <= 20;
+  const dirty = mode !== action || (mode === 'kick' && n !== strikes);
+  return (
+    <Stack spacing={1.5} sx={{ mt: 2 }}>
+      <Stack direction="row" sx={{ flexWrap: 'wrap', alignItems: 'center', gap: 1.5 }}>
+        <ToggleButtonGroup size="small" exclusive value={mode} aria-label="违规处置方式"
+          disabled={save.isPending} onChange={(_, v) => { if (v) setMode(v); }}>
+          <ToggleButton value="alert">只告警</ToggleButton>
+          <ToggleButton value="kick">告警并断开连接</ToggleButton>
+        </ToggleButtonGroup>
+        {mode === 'kick' && <TextField size="small" type="number" label="连续违规次数"
+          sx={{ width: 150 }} value={count} onChange={e => setCount(e.target.value)}
+          error={!valid} helperText={valid ? undefined : '请输入 1 至 20 的整数'}
+          slotProps={{ htmlInput: { min: 1, max: 20 } }} disabled={save.isPending} />}
+      </Stack>
+      {mode === 'kick' && dirty && <Alert severity="warning">保存后，达到阈值的连接可能被断开。</Alert>}
+      {save.isError && <Alert severity="error">提交失败，请刷新核对已保存的策略。</Alert>}
+      <Stack direction="row" spacing={1}>
+        <Button variant="contained" size="small" disabled={!dirty || save.isPending || (mode === 'kick' && !valid)}
+          onClick={() => save.mutate(mode === 'kick' ? { action: mode, strikes: n } : { action: mode })}>
+          {save.isPending ? '保存中…' : '保存策略'}
+        </Button>
+        <Button size="small" disabled={!dirty || save.isPending}
+          onClick={() => { setMode(action); setCount(String(strikes)); save.reset(); }}>取消更改</Button>
+      </Stack>
+    </Stack>
+  );
+}
 
-                <TextField size="small" type="number" label="连续几次后处置"
-                  sx={{ width: 150 }}
-                  value={w?.strikes ?? 3}
-                  onChange={(e) => {
-                    const n = Number(e.target.value);
-                    if (n >= 1 && n <= 20) setWatch.mutate({ strikes: n });
-                  }}
-                  slotProps={{ htmlInput: { min: 1, max: 20 } }}
-                  disabled={!canWrite || setWatch.isPending || cfg.isLoading} />
-              </Stack>
+export function Settings() {
+  const me = useMe();
+  const canWrite = useCanWrite();
+  const manual = me.isSuccess && me.data.manual_only === true;
+  const cfg = useAlertConfig();
+  const traffic = useNodeTraffic();
+  const kernel = useKernel();
+  const enc = useEncryptionFacts();
+  const w = cfg.isSuccess ? cfg.data.network_watch : undefined;
+  const nodes = traffic.data?.nodes ?? [];
+  const refreshing = [me, cfg, traffic, kernel].some(query => query.isFetching);
+  const refresh = () => {
+    for (const query of [me, cfg, traffic, kernel]) void query.refetch();
+  };
+  const editor = canWrite && w && (w.action === 'alert' || w.action === 'kick');
+  const permission = !me.isSuccess ? '权限待核验' : manual ? '受控管理 · 策略只读' : canWrite ? '策略可编辑' : '策略只读';
+  const action = w?.action === 'kick' ? '告警并断开连接' : w?.action === 'alert' ? '只告警 · 不断线' : '待核实';
+  const state = (enabled?: boolean) => enabled == null ? '未获取' : enabled ? '已开启' : '已关闭';
+  const updated = cfg.dataUpdatedAt && new Date(cfg.dataUpdatedAt).toLocaleTimeString('zh-CN', { hour12: false });
 
-              {w?.action === 'kick' ? (
-                <Alert severity="error">
-                  当前会<strong>断开连接</strong>：同一账号同一 IP 连续 {w?.strikes ?? 3} 次违规即被踢下线。
-                  被踢的人不会知道原因，改用合规网络后可自行重连。开启前请先通知到人。
-                </Alert>
-              ) : (
-                <Alert severity="info">
-                  当前<strong>只告警不断线</strong>：违规照常记录并推送飞书，但不影响任何人上网。
-                  适合刚调整判据、还没通知到人的阶段。
-                </Alert>
-              )}
-              {setWatch.isError && (
-                <Alert severity="error" sx={{ mt: 1 }}>
-                  提交失败：{String((setWatch.error as Error)?.message ?? setWatch.error)}
-                </Alert>
-              )}
-            </CardContent>
-          </Card>
-        </Grid>
-        <Grid size={{ xs: 12, md: 6 }}>
-          <Card><CardContent>
-            <Typography variant="h6" sx={{ mb: 1 }}>品牌 / 部署</Typography>
-            <Stack spacing={0.5}>
-              <KV k="产品" v="Arch-GPT VPN" />
-              <KV k="内核" v="PanAI-FreeVPN" />
-              <KV k="管理引擎" v="自研后端 · 直管 Xray" hot />
-              <KV k="代理核心" v={enc.core} />
-              <KV k="数据加密" v={enc.crypto} hot={enc.pq} />
-              <KV k="传输安全" v={enc.reality} />
-              <KV k="端口" v={enc.port} />
-              <KV k="节点" v={enc.nodes} />
-            </Stack>
-          </CardContent></Card>
-        </Grid>
-        <Grid size={{ xs: 12, md: 6 }}>
-          <Card><CardContent>
-            <Typography variant="h6" sx={{ mb: 1 }}>订阅 / 接入</Typography>
-            <Stack spacing={0.5}>
-              <KV k="订阅域名" v="sub.vpn-origin.example" />
-              <KV k="Windows 客户端" v="v2rayN（更新 Xray core 后导入订阅）" />
-              <KV k="移动/macOS 客户端" v="V2RayTUN（扫码或剪贴板导入）" />
-              <KV k="节点" v={nodeList} />
-            </Stack>
-            <Alert severity="info" sx={{ mt: 2 }}>
-              在「用户管理」新增成员后,点该用户的<b>复制订阅链接</b>发给对方；Windows 粘到 v2rayN 订阅设置，移动端/macOS 可扫码。
-            </Alert>
-          </CardContent></Card>
-        </Grid>
-        <Grid size={{ xs: 12 }}>
-          <Card><CardContent>
-            <Typography variant="h6" sx={{ mb: 1 }}>后续增强</Typography>
-            <Typography variant="body2" color="text.secondary">
-              自定义订阅模板、节点级主动探活和更细粒度的账号策略仍在规划中；
-              连接画像、IP 黑名单、订阅审计与流量统计已在左侧导航提供。
-            </Typography>
-          </CardContent></Card>
-        </Grid>
-      </Grid>
-    </Box>
+  return (
+    <Stack spacing={2}>
+      <Stack direction="row" sx={{ alignItems: 'center', flexWrap: 'wrap', gap: 1.5 }}>
+        <Box sx={{ flex: '1 1 230px' }}>
+          <Typography variant="h6">Arch-GPT VPN</Typography>
+          <Typography variant="body2" color="text.secondary">
+            PanAI-FreeVPN · {updated ? '策略读取于 ' + updated : '等待策略数据'}
+          </Typography>
+        </Box>
+        <Chip size="small" label={permission} variant="outlined" color={manual ? 'primary' : 'default'} />
+        <Button size="small" variant="outlined" startIcon={<RefreshRoundedIcon />} disabled={refreshing}
+          onClick={refresh}>{refreshing ? '刷新中' : '刷新'}</Button>
+      </Stack>
+      {manual && <Alert severity="info">
+        {me.data?.can_write ? '可手动启停账号及管理来源封禁。' : '当前仅可查看配置。'}
+        外部通知已暂停，面板不会自动断开连接。
+      </Alert>}
+      {(cfg.isLoading || me.isPending) && <LinearProgress />}
+      {(cfg.isError || me.isError || (cfg.isSuccess && !w)) && (
+        <Alert severity="warning">未获取入网策略或管理权限，请刷新后重试。</Alert>
+      )}
+      <Box sx={{ display: 'grid', gap: 2, gridTemplateColumns: { xs: 'minmax(0,1fr)', lg: 'repeat(2,minmax(0,1fr))' } }}>
+        <SettingsCard icon={<SecurityRoundedIcon fontSize="small" />} title="入网策略" to="/devices" link="设备与连接">
+          <KV k="适用范围" v={w?.groups == null ? '未获取' : w.groups + ' 个职能组'} />
+          <KV k="地区" v={[w?.require?.cc, w?.require?.region].filter(Boolean).join(' · ') || '—'} />
+          <KV k="运营商关键词" v={w?.require?.isp_keywords?.join(' / ') || '—'} />
+          <KV k="已配置处置" v={action} />
+          <KV k="断线阈值" v={w?.strikes ? '连续 ' + w.strikes + ' 次' + (w.action === 'alert' ? '（仅告警时不适用）' : '') : '—'} />
+          {editor && <PolicyEditor key={w.action + '-' + w.strikes} action={w.action!} strikes={w.strikes ?? 3} />}
+        </SettingsCard>
+        <SettingsCard icon={<NotificationsRoundedIcon fontSize="small" />} title="告警与通知" to="/audit" link="安全审计">
+          <KV k="告警总开关" v={state(cfg.isSuccess ? cfg.data.enabled : undefined)} />
+          <KV k="入网监测配置" v={state(w?.enabled)} />
+          <KV k="飞书渠道" v={!cfg.isSuccess || cfg.data.feishu_configured == null ? '未获取' : cfg.data.feishu_configured ? '已配置' : '未配置'} />
+          <KV k="外部通知" v={manual ? '受控模式下已暂停' : '送达状态未核验'} hot={manual} />
+          <KV k="通知对象" v={w ? `群内提醒 ${w.at_count ?? '—'} 人 · 私发 ${w.dm_count ?? '—'} 人` : '—'} />
+        </SettingsCard>
+        <SettingsCard icon={<MemoryRoundedIcon fontSize="small" />} title="节点与加密" to="/kernel" link="内核详情">
+          {kernel.isError && <Alert severity="warning">内核信息读取失败，已显示的数据可能过期。</Alert>}
+          <KV k="代理核心" v={enc.core} />
+          <KV k="数据加密" v={enc.crypto} hot={enc.pq} />
+          <KV k="传输安全" v={enc.reality} />
+          <KV k="端口" v={enc.port} />
+          <Stack direction="row" sx={{ alignItems: 'center', flexWrap: 'wrap', gap: .75, mt: 1.5 }}>
+            {nodes.map(n => <Chip key={n.code} label={n.code} size="small" variant="outlined" />)}
+            {!nodes.length && <Typography variant="body2">{traffic.isLoading ? '读取中…' : traffic.isError ? '节点读取失败' : '暂无节点'}</Typography>}
+            <Button component={RouterLink} to="/nodes" size="small" sx={{ ml: 'auto' }}>查看节点</Button>
+          </Stack>
+        </SettingsCard>
+        <SettingsCard icon={<QrCode2RoundedIcon fontSize="small" />} title="订阅与接入" to="/subs" link="订阅治理">
+          <KV k="订阅域名" v="sub.vpn-origin.example" />
+          <KV k="Windows" v="v2rayN · 导入订阅链接" />
+          <KV k="移动端 / macOS" v="V2RayTun · 扫码或从剪贴板导入" />
+          <Typography variant="body2" color="text.secondary" sx={{ mt: 1.5 }}>
+            订阅链接包含访问凭据。请向本人展示二维码，避免将链接发送到群聊。
+          </Typography>
+          <Stack direction="row" sx={{ mt: 1.5, flexWrap: 'wrap', gap: 1 }}>
+            <Button component={RouterLink} to="/users" variant="outlined" size="small">用户管理</Button>
+            <Button component={RouterLink} to="/quota" size="small">每节点配额</Button>
+          </Stack>
+        </SettingsCard>
+      </Box>
+    </Stack>
   );
 }

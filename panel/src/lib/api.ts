@@ -585,7 +585,7 @@ export function useAlertConfig() {
   return useQuery({
     queryKey: ['alert_config'],
     queryFn: async () => (await client().get('/admin/alert_config/')).data as {
-      enabled?: boolean; network_watch?: WatchView; offsite_watch?: WatchView;
+      enabled?: boolean; feishu_configured?: boolean; network_watch?: WatchView; offsite_watch?: WatchView;
     },
     refetchInterval: 60_000,
   });
