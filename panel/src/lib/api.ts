@@ -527,6 +527,7 @@ export function useNodeUsage() {
       month?: string;
       current?: boolean;
       automatic_off?: boolean;
+      observed?: Record<string, { since: number; updated: number; stale: boolean; unmatched: number }>;
     },
     refetchInterval: 120_000,
   });

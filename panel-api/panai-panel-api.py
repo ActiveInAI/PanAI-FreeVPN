@@ -598,6 +598,131 @@ def sub_bindings():
     return {"bindings": out}
 
 
+def _meter_read(node):
+    """Read cumulative counters without resetting them. Reject a restart during sampling."""
+    stamp = "LC_ALL=C TZ=UTC systemctl show xray -p ExecMainStartTimestamp --value"
+    query = shlex.join([CFG["xray_bin"], "api", "statsquery", "-s", CFG["xray_api"],
+                       "-pattern", "user>>>"])
+    command = f"set -e; {stamp}; {query}; echo; {stamp}"
+    argv = ["sh", "-c", command] if node.get("local") else [
+        "ssh", "-i", CFG.get("node_ssh_key", "/root/.ssh/id_ed25519"), "-o", "BatchMode=yes",
+        "-o", "ConnectTimeout=8", "-o", "StrictHostKeyChecking=yes", "root@" + node["address"], command]
+    try:
+        result = subprocess.run(argv, timeout=20, capture_output=True, text=True, check=True)
+        first, *body, last = result.stdout.strip().splitlines()
+        if first != last:
+            return None
+        start = calendar.timegm(time.strptime(first[4:], "%Y-%m-%d %H:%M:%S UTC"))
+        stats = json.loads("\n".join(body))["stat"]
+        totals = {}
+        for item in stats:
+            match = re.fullmatch(r"user>>>(.+?)>>>traffic>>>(uplink|downlink)", item["name"])
+            if match:
+                value = int(item.get("value", 0))
+                if value < 0:
+                    return None
+                email = match[1]
+                totals[email] = totals.get(email, 0) + value
+        return (start, totals) if totals else None
+    except (OSError, subprocess.SubprocessError, ValueError, TypeError, KeyError):
+        return None
+
+
+def _advance_meter(old, sample, now, boundary):
+    """Only count bytes attributable to this month. Retain the last good sample on failure."""
+    same_month = old.get("updated", 0) >= boundary
+    if not sample or not 0 < sample[0] <= now:
+        return dict(old, failed=True) if same_month and old else None
+    start, totals = sample
+    same_process = start == old.get("start")
+    accounts = dict(old["accounts"]) if same_month else {}
+    since = old["since"] if same_month else (start if start >= boundary else now)
+    for key, total in totals.items():
+        prior = accounts.get(key, {})
+        if prior and same_process:
+            previous = prior["last"]
+            delta = total - previous if total >= previous else total
+        elif start >= boundary or (same_process and same_month):
+            delta = total
+        else:
+            delta = 0  # first sample of a process spanning a month boundary
+        accounts[key] = {"last": total, "used": prior.get("used", 0) + delta}
+    return dict(since=since, start=start, updated=now, failed=False, accounts=accounts)
+
+
+def _meter_path():
+    return Path(CFG["roster"]).with_name("node-observed-traffic.json")
+
+
+def _meter_tick():
+    """Observation only. The quota writer and enforcement ledger are independent."""
+    import tempfile
+    if not panai_safe.manual_only() or panai_conn is None:
+        return
+    path = _meter_path()
+    if path.is_symlink():
+        raise ValueError("unsafe meter path")
+    previous = json.loads(path.read_bytes())["samples"] if path.exists() else {}
+    nodes = [n for n in CFG.get("nodes", []) if n.get("code")]
+    if not nodes:
+        return
+    with concurrent.futures.ThreadPoolExecutor(max_workers=min(4, len(nodes))) as pool:
+        results = list(pool.map(_meter_read, nodes))
+    roster = load_roster()
+    if not roster or not panai_safe.manual_only():
+        return
+    index = panai_identity.build_index(roster)
+    skip = tuple(CFG.get("no_traffic_record_groups", ["架构专用", "全栈专用"]) or [])
+    refs = {uid: panai_identity.audit_ref(uid) for uid, meta in roster.items()
+            if not panai_conn.excluded_from_panel_statistics(meta, CFG)
+            and not panai_identity.future_no_record(meta, CFG)
+            and not (meta.get("name") or "").startswith(skip)}
+    visible = set(refs.values())
+    now = int(time.time())
+    month = time.strftime("%Y-%m", time.localtime(now))
+    boundary = int(time.mktime(time.strptime(month, "%Y-%m")))
+    samples = {}
+    for node, result in zip(nodes, results):
+        code = node["code"]
+        sample = None
+        unmatched = 0
+        if result:
+            start, totals = result
+            values = {}
+            for email, value in totals.items():
+                uid = panai_identity.uuid_for(email, index)
+                if uid is None:
+                    unmatched += 1
+                key = refs.get(uid)
+                if key:
+                    values[key] = values.get(key, 0) + value
+            if unmatched < len(totals):
+                sample = start, values
+        item = _advance_meter(previous.get(code, {}), sample, now, boundary)
+        if item:
+            if not item["failed"]:
+                item["unmatched"] = unmatched
+            item["accounts"] = {k: v for k, v in item["accounts"].items() if k in visible}
+            samples[code] = item
+    with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as f:
+        try:
+            json.dump(dict(period=month, samples=samples), f)
+            f.flush()
+            os.fsync(f.fileno())
+            os.replace(f.name, path)
+        finally:
+            Path(f.name).unlink(missing_ok=True)
+
+
+def _meter_loop():
+    while panai_safe.manual_only():
+        try:
+            _meter_tick()
+        except Exception as exc:
+            print("quota observation failed:", type(exc).__name__, flush=True)
+        time.sleep(120)
+
+
 def _quota_store():
     try:
         path = Path(CFG["roster"]).with_name("node-user-traffic.json")
@@ -641,11 +766,22 @@ def node_usage():
     if panai_conn is None:
         raise RuntimeError("quota visibility unavailable")
     store = _quota_store()
-    period = store.get("period")
     month = time.strftime("%Y-%m")
+    samples = {}
+    if panai_safe.manual_only():
+        try:
+            meter = json.loads(_meter_path().read_bytes())
+            if meter["period"] == month:
+                samples = meter["samples"]
+        except (OSError, ValueError, TypeError, KeyError):
+            pass
+    period = month if samples else store.get("period")
     codes = [n["code"] for n in CFG.get("nodes", []) if n.get("code")]
     books = store.get("nodes")
-    current = period == month and isinstance(books, dict) and bool(books)
+    current = bool(samples) or (period == month and isinstance(books, dict) and bool(books))
+    observed = {code: dict(since=v["since"], updated=v["updated"], unmatched=v.get("unmatched", 0),
+                           stale=v["failed"] or time.time() - v["updated"] > 360)
+                for code, v in samples.items() if code in codes}
     roster = load_roster()
     refs = panai_conn.masked_refs(roster)
     skip = tuple(CFG.get("no_traffic_record_groups", ["架构专用", "全栈专用"]) or [])
@@ -658,17 +794,20 @@ def node_usage():
         used = {}
         if current and not name.startswith(skip) and not panai_identity.future_no_record(meta, CFG):
             for code in codes:
-                book = books.get(code)
-                entry = book.get(uid) if isinstance(book, dict) else None
+                if samples:
+                    entry = samples.get(code, {}).get("accounts", {}).get(panai_identity.audit_ref(uid))
+                else:
+                    book = books.get(code)
+                    entry = book.get(uid) if isinstance(book, dict) else None
                 value = entry.get("used") if isinstance(entry, dict) else None
                 if type(value) is int and value >= 0:
-                    used[code] = round(value / 10 ** 9, 3)
+                    used[code] = value / 10 ** 9
         rows.append({"uuid": refs.get(uid, uid), "name": name, **quota, "used_gb": used,
                      "metered_nodes": codes if quota["quota_kind"] == "limited" else [],
                      "blocked": meta.get("nodes_blocked") or []})
     rows.sort(key=lambda r: (-sum(r["used_gb"].values()), r["name"]))
     return {"month": month, "period": period, "current": current, "rows": rows,
-            "nodes": codes, "automatic_off": panai_safe.off()}
+            "nodes": codes, "observed": observed, "automatic_off": panai_safe.off()}
 
 
 def list_users():
@@ -1683,6 +1822,8 @@ def main():
     srv = ThreadingHTTPServer((CFG["listen_host"], CFG["listen_port"]), H)
     if panai_conn is not None:
         panai_conn.start_collector()
+        if panai_safe.manual_only():
+            threading.Thread(target=_meter_loop, name="quota-observer", daemon=True).start()
         print("connection-intelligence collector started")
     print(f"PanAI-FreeVPN panel API on {CFG['listen_host']}:{CFG['listen_port']}")
     srv.serve_forever()
