@@ -1141,6 +1141,19 @@ class VnstatAccountingTests(unittest.TestCase):
              mock.patch.object(panel_api.datetime, "date", _Today):
             return panel_api._vnstat_traffic(node)
 
+    def test_cycle_display_and_direction_totals(self):
+        row = self._run(35, 2, cycle_day=16)
+        self.assertEqual(row["cycle_start"], "2026-09-16")
+        self.assertEqual(row["next_cycle"], "2026-10-16")
+        self.assertEqual((row["rx_gb"], row["tx_gb"], row["used_gb"]), (5, 5, 10))
+
+    def test_next_cycle_uses_configured_day_after_short_month(self):
+        row = self._run(35, 1, cycle_day=31, today=(2026, 3, 2))
+        self.assertEqual(row["cycle_start"], "2026-02-28")
+        self.assertEqual(row["next_cycle"], "2026-03-31")
+        row = self._run(35, 1, cycle_day=3, today=(2026, 12, 5))
+        self.assertEqual(row["next_cycle"], "2027-01-03")
+
     def test_sums_only_the_days_inside_the_billing_cycle(self):
         """今天 9/20、周期 16 号起 → 只该算 9/16–9/20 这 5 天,不是全部 30 天。"""
         got = self._run(days_back=29, per_day_gb=10.0)

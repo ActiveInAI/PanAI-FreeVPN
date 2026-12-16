@@ -5,6 +5,7 @@ import {
   ToggleButton, ToggleButtonGroup, MenuItem, Dialog, DialogActions, DialogContent, DialogTitle, LinearProgress,
 } from '@mui/material';
 import ArrowForwardRoundedIcon from '@mui/icons-material/ArrowForwardRounded';
+import OpenInNewRoundedIcon from '@mui/icons-material/OpenInNewRounded';
 import SecurityRoundedIcon from '@mui/icons-material/SecurityRounded';
 import NotificationsRoundedIcon from '@mui/icons-material/NotificationsRounded';
 import MemoryRoundedIcon from '@mui/icons-material/MemoryRounded';
@@ -62,7 +63,7 @@ const FLAG: Record<string, string> = {
 const flagOf = (code?: string) => FLAG[(code ?? '').slice(0, 3)] ?? '🌐';
 const PROVIDER_LABEL: Record<string, string> = {
   kiwivm: '搬瓦工 · 有厂商 API',
-  kuroit: 'Kuroit · 仅网页控制台',
+  kuroit: 'Kuroit',
 };
 const SOURCE_LABEL: Record<string, string> = {
   kiwivm: '用量来自厂商 API',
@@ -88,7 +89,7 @@ function AutoDeployCard({ jobId, setJobId }: { jobId: string | null; setJobId: (
   const phase = status.data?.status; // queued | running | done | undefined
   const busy = start.isPending || (!!jobId && phase !== 'done');
   const codeOk = NODE_CODE_RE.test(f.node_code.toUpperCase());
-  // Kuroit 没有 API,重装由操作者在网页控制台自己完成,面板只接管 SSH 部署那一半,
+  // 当前 Kuroit 驱动由操作者在网页控制台完成重装，面板接管 SSH 部署，
   // 所以它要的是 IP 与重装后的 root 密码,而不是 VEID / API key。
   const isKuroit = f.provider === 'kuroit';
   const credsOk = isKuroit
@@ -129,7 +130,7 @@ function AutoDeployCard({ jobId, setJobId }: { jobId: string | null; setJobId: (
           <TextField select size="small" label="供应商" sx={{ minWidth: 210 }}
             value={f.provider} onChange={set('provider')}>
             <MenuItem value="kiwivm">搬瓦工 KiwiVM · 有厂商 API</MenuItem>
-            <MenuItem value="kuroit">Kuroit · 仅网页控制台</MenuItem>
+            <MenuItem value="kuroit">Kuroit · 已有主机 SSH 部署</MenuItem>
           </TextField>
           {!isKuroit && (
             <Button
@@ -349,19 +350,43 @@ export function Nodes() {
               {pct == null ? <Box sx={{ height: 7, bgcolor: 'divider', borderRadius: 1 }} /> : <LinearProgress aria-label={t.code + ' 已用流量'} variant="determinate" value={Math.min(100, pct)}
                 color={t.low ? 'warning' : 'primary'} sx={{ height: 7, borderRadius: 1, bgcolor: 'divider' }} />}
               <Typography variant="caption" color="text.secondary">
-                {t.error ? '用量查询失败' : pct == null ? '暂无用量数据' : '已用 ' + Number(pct.toFixed(1)) + '%'}
+                {t.error ? '用量查询失败' : pct == null ? '暂无用量数据' : `已用 ${t.used_gb?.toLocaleString('zh-CN')} GB（${Number(pct.toFixed(1))}%）`}
                 {' · '}{SOURCE_LABEL[t.source ?? 'none'] ?? t.source}
               </Typography>
               <Box sx={{ my: 1.5 }}>
                 <KV k="VLESS 端口" v={ports.join(' / ') || '未获取'} />
                 <KV k="已建立连接" v={String(k?.stats?.established ?? '—')} />
                 <KV k="供应商" v={PROVIDER_LABEL[t.provider ?? ''] ?? t.provider ?? '未标注'} />
+                {t.source === 'vnstat' && t.cycle_start && t.next_cycle && (
+                  <>
+                    <KV k="计量起始" v={t.cycle_start} />
+                    <KV k="下次重置" v={t.next_cycle} />
+                    {t.rx_gb != null && t.tx_gb != null && (
+                      <KV k="接收 / 发送" v={`${t.rx_gb} GB / ${t.tx_gb} GB`} />
+                    )}
+                  </>
+                )}
               </Box>
               <Stack direction="row" sx={{ gap: .75, flexWrap: 'wrap' }}>
                 <Chip size="small" color={t.vless_encryption ? 'primary' : 'warning'} variant="outlined"
                   label={t.vless_encryption ? 'VLESS Encryption' : '加密参数缺失'} />
                 <Chip size="small" variant="outlined" label={t.transport_security?.toUpperCase() || '传输安全未标注'} />
               </Stack>
+              {t.provider === 'kuroit' && (
+                <Box sx={{ mt: 2, pt: 1, borderTop: 1, borderColor: 'divider' }}>
+                  <Typography variant="caption" color="text.secondary">
+                    {t.source === 'vnstat' ? '按节点收发流量估算，账单以厂商为准。' : '节点流量暂不可用，请在厂商控制台核对。'}
+                  </Typography>
+                  <Stack direction="row" sx={{ mt: 1, gap: 1, flexWrap: 'wrap' }}>
+                    <Button href="https://console.webpillar.co.uk/" target="_blank" rel="noopener noreferrer"
+                      size="small" variant="outlined" endIcon={<OpenInNewRoundedIcon />}>Kuroit 控制台</Button>
+                    <Button href="https://my.kuroit.com/clientarea.php" target="_blank" rel="noopener noreferrer"
+                      size="small">客户中心</Button>
+                    <Button href="https://status.kuroit.com/" target="_blank" rel="noopener noreferrer"
+                      size="small">服务状态</Button>
+                  </Stack>
+                </Box>
+              )}
             </CardContent>
           </Card>
         ))}

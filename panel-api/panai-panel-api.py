@@ -1206,6 +1206,7 @@ def _vnstat_traffic(node):
     if not buckets:
         return None
 
+    details = {}
     if not cycle_day:
         cur = buckets[-1]
         period = f"{cur['date']['year']}-{cur['date']['month']:02d}"
@@ -1233,9 +1234,16 @@ def _vnstat_traffic(node):
             if not (created and datetime.date(created["year"], created["month"],
                                               created["day"]) >= start):
                 return None
-        used = sum((b.get("rx", 0) + b.get("tx", 0)) for b in buckets if _d(b) >= start) / 1e9
+        window = [b for b in buckets if _d(b) >= start]
+        rx = sum(b.get("rx", 0) for b in window)
+        tx = sum(b.get("tx", 0) for b in window)
+        used = (rx + tx) / 1e9
+        following = (start.replace(day=1) + datetime.timedelta(days=32)).replace(day=1)
+        next_day = min(int(cycle_day), calendar.monthrange(following.year, following.month)[1])
+        details = {"cycle_start": start.isoformat(), "next_cycle": following.replace(day=next_day).isoformat(),
+                   "rx_gb": round(rx / 1e9, 2), "tx_gb": round(tx / 1e9, 2)}
     return {"used_gb": round(used, 1), "quota_gb": round(float(quota), 1),
-            "remaining_gb": round(float(quota) - used, 1)}
+            "remaining_gb": round(float(quota) - used, 1), **details}
 
 
 def node_traffic():

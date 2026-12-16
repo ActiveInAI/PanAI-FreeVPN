@@ -271,7 +271,7 @@ export default function Devices() {
 
       <Stack direction="row" spacing={2} sx={{ mb: 2, flexWrap: 'wrap', gap: 2 }}>
         <StatCard label="在线用户" value={onlineUsers} hint={`共 ${users.length} 个账号`} />
-        <StatCard label="在线连接 IP" value={onlineIps} hint="同一账号多 IP 即多设备在用" />
+        <StatCard label="在线连接 IP" value={onlineIps} hint="按账号累计，IP 数不等于设备数" />
         <StatCard label="已封禁 IP" value={blockedCount} />
         <StatCard label="数据时间" value={ago(data?.generated)} hint="每 60 秒自动刷新" />
       </Stack>
@@ -300,10 +300,16 @@ export default function Devices() {
             <TableHead>
               <TableRow>
                 <TableCell sx={{ width: 40 }} />
-                <TableCell>用户 / 设备</TableCell>
+                <TableCell>账号</TableCell>
+                <TableCell>设备 / 类型</TableCell>
                 <TableCell>归属人</TableCell>
                 <TableCell>状态</TableCell>
                 <TableCell>在线 IP</TableCell>
+                <TableCell align="right">
+                  <Tooltip title="历史和当前在线的来源 IP 合并去重，不代表设备数量">
+                    <span>历史 IP 数</span>
+                  </Tooltip>
+                </TableCell>
                 <TableCell>所在节点</TableCell>
                 <TableCell>客户端</TableCell>
                 <TableCell align="right">操作</TableCell>
@@ -317,18 +323,19 @@ export default function Devices() {
                   <Fragment key={u.uuid}>
                     <TableRow hover>
                       <TableCell>
-                        <IconButton size="small" onClick={() => setOpen(expanded ? null : u.uuid)}>
+                        <IconButton size="small" aria-expanded={expanded} aria-label={expanded ? '收起连接详情' : '展开连接详情'}
+                          onClick={() => setOpen(expanded ? null : u.uuid)}>
                           {expanded ? <KeyboardArrowDownIcon /> : <KeyboardArrowRightIcon />}
                         </IconButton>
                       </TableCell>
-                      <TableCell>
+                      <TableCell sx={{ whiteSpace: 'nowrap' }}>
                         <Typography sx={{ fontWeight: 600 }}>{u.name}</Typography>
-                        <Typography variant="caption" color="text.secondary">
-                          {u.device || u.kind || '—'} · {u.ip_total} 个历史 IP
-                        </Typography>
+                      </TableCell>
+                      <TableCell sx={{ minWidth: 112 }}>
+                        {u.device || (u.kind === 'device' ? '独立设备' : u.kind === 'shared' ? '共享账号' : '—')}
                         <Box><LocFix fix={u.loc_fix} attempt={u.loc_attempt} /></Box>
                       </TableCell>
-                      <TableCell>{u.owner || '—'}</TableCell>
+                      <TableCell sx={{ whiteSpace: 'nowrap' }}>{u.owner || '—'}</TableCell>
                       <TableCell>
                         {!u.enable
                           ? <Chip size="small" color="warning" label="已停用" />
@@ -341,6 +348,12 @@ export default function Devices() {
                         {u.max_ips > 0 && (
                           <Typography variant="caption" color="text.secondary"> / 上限 {u.max_ips}</Typography>
                         )}
+                      </TableCell>
+                      <TableCell align="right">
+                        <Button size="small" aria-expanded={expanded} aria-label={`查看历史 IP，${u.ip_total ?? '未知'} 个`}
+                          onClick={() => setOpen(expanded ? null : u.uuid)}>
+                          {u.ip_total ?? '—'}
+                        </Button>
                       </TableCell>
                       <TableCell>{u.online_nodes?.join(', ') || '—'}</TableCell>
                       <TableCell>
@@ -400,7 +413,7 @@ export default function Devices() {
                       </TableCell>
                     </TableRow>
                     <TableRow>
-                      <TableCell colSpan={8} sx={{ py: 0, border: 0 }}>
+                      <TableCell colSpan={10} sx={{ py: 0, border: 0 }}>
                         <Collapse in={expanded} unmountOnExit>
                           <Box sx={{ py: 2 }}>
                             <IpTable title="第三方云/代理来源" rows={thirdPartySources(u)}
