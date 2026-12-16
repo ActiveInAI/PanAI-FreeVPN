@@ -178,14 +178,14 @@ export default function Audit() {
           )}
           {tab === 0 && !audit.isLoading && (shownEvents.length
             ? <>
+                <Box sx={{ overflowX: 'auto' }}><AuditTable events={shownEvents} /></Box>
                 {pageCount > 1 && (
-                  <Stack direction="row" spacing={1} sx={{ alignItems: 'center', justifyContent: 'flex-end', flexWrap: 'wrap' }}>
+                  <Stack component="nav" aria-label="审计分页" direction="row" sx={{ mt: 2, gap: 1, alignItems: 'center', justifyContent: 'flex-end', flexWrap: 'wrap' }}>
                     <Typography variant="body2" aria-live="polite">第 {page} / {pageCount} 页 · 共 {filtered.length} 条</Typography>
                     <Button size="small" disabled={page === 1} onClick={() => select(view === 'blocked' ? 'blocked' : 'all', page - 1)}>上一页</Button>
                     <Button size="small" disabled={page === pageCount} onClick={() => select(view === 'blocked' ? 'blocked' : 'all', page + 1)}>下一页</Button>
                   </Stack>
                 )}
-                <Box sx={{ overflowX: 'auto' }}><AuditTable events={shownEvents} /></Box>
               </>
             : <Typography sx={{ p: 3 }} color="text.secondary">
                 {view === 'blocked' ? '暂无拦截记录' : '暂无审计事件'}
