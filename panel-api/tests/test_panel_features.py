@@ -5,12 +5,15 @@ import json
 import os
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
 import time
 import threading
 import unittest
+import warnings
+from contextlib import ExitStack
 from pathlib import Path
 from unittest import mock
 from urllib.parse import parse_qs, urlparse
@@ -24,6 +27,7 @@ import panai_admin  # noqa: E402
 import panai_alert  # noqa: E402
 import panai_conn
 import panai_geo  # noqa: E402
+import panai_ha_state  # noqa: E402
 import panai_identity  # noqa: E402
 import panai_locfix  # noqa: E402
 import panai_node_quota  # noqa: E402
@@ -34,7 +38,11 @@ def load_panel_api():
         "panai_panel_api_under_test", PANEL_API / "panai-panel-api.py")
     module = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = module
-    spec.loader.exec_module(module)
+    # Importing the panel normally loads the host configuration and reconciles HA.
+    with (tempfile.TemporaryDirectory() as tmp,
+          mock.patch.dict(os.environ, PANAI_PANEL_CONFIG=str(Path(tmp) / "config.json")),
+          mock.patch.object(panai_ha_state, "POLICY", Path(tmp) / "ha-state-policy.json")):
+        spec.loader.exec_module(module)
     return module
 
 
@@ -549,40 +557,61 @@ class AdminAndAlertTests(unittest.TestCase):
 
 
 class ClientRoutingTests(unittest.TestCase):
+    def setUp(self):
+        stack = ExitStack()
+        self.addCleanup(stack.close)
+        self.root = Path(stack.enter_context(tempfile.TemporaryDirectory()))
+        self.cfg = self.root / "config.json"
+        self.pin = self.root / "pinned-node.json"
+        stack.enter_context(mock.patch.object(sys, "path", [str(ROOT / "src"), *sys.path]))
+        import panai_nodes
+        import xray_routing
+
+        self.routing = xray_routing
+        stack.enter_context(mock.patch.object(panai_nodes, "CLIENT_CONFIG", self.cfg))
+        stack.enter_context(mock.patch.object(vpn_mode, "NODE_REGISTRY_PATH", self.root / "nodes.json"))
+        # Never let a routing test launch the installed Xray, even if the caller changes.
+        for obj, method in ((subprocess, "Popen"), (socket.socket, "connect")):
+            guard = stack.enter_context(mock.patch.object(obj, method, side_effect=AssertionError(method)))
+            self.addCleanup(guard.assert_not_called)
+        self.run = stack.enter_context(mock.patch.object(subprocess, "run", autospec=True))
+        self.run.side_effect = AssertionError("unexpected command")
+
     def test_tun_bypasses_registered_node_endpoints(self):
-        """新节点登记后必须自动进入 TUN 直连豁免，防止二次代理。"""
-        with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "nodes.json"
-            path.write_text(json.dumps({"nodes": {
-                "NZL-AKL-A1": {"ip": "203.0.113.14"},
-                "INVALID-A1": {"ip": "not-an-ip"},
-            }}), encoding="utf-8")
-            with mock.patch.object(vpn_mode, "NODE_REGISTRY_PATH", path):
-                cfg = vpn_mode.build_config("tun")
-        expected = "203.0.113.14/32"
-        self.assertIn(expected, cfg["inbounds"][0]["route_exclude_address"])
-        self.assertIn(expected, cfg["route"]["rules"][1]["ip_cidr"])
+        """同时验证客户端节点和旧登记表中的端点，避免节点流量被送回隧道。"""
+        self.cfg.write_text(json.dumps({
+            "inbounds": [{"tag": "socks-USA-LAX-A1", "port": 18080}],
+            "outbounds": [{"tag": "USA-LAX-A1", "protocol": "vless",
+                           "settings": {"vnext": [{"address": "192.0.2.8"}]}}],
+        }), encoding="utf-8")
+        vpn_mode.NODE_REGISTRY_PATH.write_text(json.dumps({"nodes": {
+            "NZL-AKL-A1": {"ip": "203.0.113.14"},
+            "IPV6": {"address": "2001:db8::14"},
+            "INVALID-A1": {"ip": "not-an-ip"},
+        }}), encoding="utf-8")
+        expected = {"192.0.2.8/32", "203.0.113.14/32", "2001:db8::14/128"}
+        for mode in ("tun", "privacy"):
+            with self.subTest(mode=mode):
+                cfg = vpn_mode.build_config(mode)
+                tun = next(i for i in cfg["inbounds"] if i["type"] == "tun")
+                excluded = set(tun["route_exclude_address"])
+                direct = set()
+                for rule in cfg["route"]["rules"]:
+                    if rule.get("action") == "sniff" or rule.get("outbound") == "xray-socks":
+                        break
+                    if rule.get("action") == "route" and rule.get("outbound") == "direct":
+                        direct.update(rule.get("ip_cidr", []))
+                for routes in (excluded, direct):
+                    self.assertLessEqual(expected, routes)
+                    self.assertFalse(any("not-an-ip" in cidr for cidr in routes))
 
-
-
-    # ---- 托盘"当前节点"必须问真正管事的那一层(2026-09-08) ----
-    #
-    # 用户报:托盘显示的出口 IP 与当前节点不符。查下来是看错了层 ——
-    # routing 首条规则无条件把 socks-auto 钉到 USA-LAX-A2,balancer 因此
-    # 根本收不到这股流量,而它身上还挂着一个 USA-LAX-A1 的 override 残留。
-    # 托盘按 override 优先,于是显示了一个没有任何流量在走的节点。
-    #
-    # 这一族测试把顺序钉死:无条件 outboundTag 规则在场时,balancer 不得抢答。
-
-    @staticmethod
-    def _tray_ns():
-        src = (ROOT / "src" / "tray.py").read_text(encoding="utf-8")
-        ns = {"__file__": str(ROOT / "src" / "tray.py")}
-        exec(compile(src[:src.index("class ")], "tray", "exec"), ns)
-        return ns
+    def test_tun_refuses_empty_node_inventory(self):
+        self.cfg.write_text("{}", encoding="utf-8")
+        with self.assertRaises(SystemExit):
+            vpn_mode.build_config("tun")
 
     def _route(self, rules):
-        return self._tray_ns()["auto_inbound_route"]({"routing": {"rules": rules}})
+        return self.routing.auto_inbound_route({"routing": {"rules": rules}})
 
     def test_auto_pinned_to_outbound_wins_over_balancer(self):
         """本次故障的真实形状:第一条无条件规则说了算,balancer 不算数。"""
@@ -624,89 +653,117 @@ class ClientRoutingTests(unittest.TestCase):
                           "outboundTag": "USA-LAX-A1"}]),
             (None, None))
 
+    def _tray(self, route):
+        """Import the real tray against a fixture inventory, without starting GTK or workers."""
+        self.cfg.write_text(json.dumps({"routing": {"rules": [
+            {"inboundTag": ["socks-auto", "http-auto"], **route}
+        ]}}), encoding="utf-8")
+        nodes = {"USA-LAX-A1": {"ip": "192.0.2.8"}, "NZL-AKL-A1": {"ip": "203.0.113.14"}}
+        gi = mock.MagicMock()
+        spec = importlib.util.spec_from_file_location("tray_under_test", ROOT / "src" / "tray.py")
+        tray = importlib.util.module_from_spec(spec)
+        with (mock.patch.dict(sys.modules, {"gi": gi, "gi.repository": gi.repository}),
+              mock.patch("panai_nodes.load_nodes", return_value=nodes),
+              warnings.catch_warnings()):
+            spec.loader.exec_module(tray)
+        tray.PIN_PATH = self.pin
+        self.assertEqual(tray.CLIENT_CONFIG, self.cfg)
+        self.tray = tray
+        with (mock.patch.object(tray.ArchITokenVPNTray, "install_theme"),
+              mock.patch.object(tray.ArchITokenVPNTray, "ensure_webrtc_server"),
+              mock.patch.object(tray.ArchITokenVPNTray, "status_pixbuf"),
+              mock.patch.object(tray.threading, "Thread")):
+            return tray.ArchITokenVPNTray()
+
     def test_tray_reports_contradiction_between_node_and_egress(self):
-        """判定出来的节点被实测出口证伪时,菜单正文必须说出来 ——
-        原先只把行标黄,正文照样断言,于是并排摆着两个互相矛盾的事实。
-        """
-        src = (ROOT / "src" / "tray.py").read_text(encoding="utf-8")
-        self.assertIn("与实际出口不符", src)
-        self.assertIn("上面这个判定不可信", src)
+        """选中的节点和实测出口不同，状态标签和菜单都要告警。"""
+        app = self._tray({"outboundTag": "USA-LAX-A1"})
+        app.check_service = mock.Mock(return_value=True)
+        app.get_mode_status = mock.Mock(return_value={"mode": "tun", "tun_active": True})
+        app.get_active_ports = mock.Mock(return_value=(18080, 18081))
+        app.check_port = mock.Mock(return_value=True)
+        app.get_proxy_ip = mock.Mock(return_value=self.tray.NODES["NZL-AKL-A1"]["ip"])
+        app.list_identities = mock.Mock(return_value={})
+        app.append_status_item = mock.Mock()
+        app.append_item = mock.Mock()
+        app.append_submenu = mock.Mock()
+        self.tray.GLib.idle_add.side_effect = lambda callback, *args: callback(*args)
+        with (mock.patch.object(self.tray, "refresh_node_globals"),
+              mock.patch.object(self.tray, "runtime_identity_fp", return_value=None),
+              mock.patch.object(self.tray, "probe_node_exit", return_value=True)):
+            app.update_status()
 
+        self.assertEqual((app.active_node, app.observed_node), ("USA-LAX-A1", "NZL-AKL-A1"))
+        self.assertEqual(app.connection_level, "warn")
+        self.assertIn("不一致", app.connection_text)
+        self.assertIn(app.connection_text, app.indicator.set_label.call_args.args[0])
+        app.append_status_item.assert_any_call("warn", app.connection_text, sensitive=False)
+        labels = [c.args[0] for c in app.append_item.call_args_list]
+        self.assertTrue(any("当前选路" in text and "USA-LAX-A1" in text for text in labels))
+        self.assertTrue(any("实测出口" in text and "NZL-AKL-A1" in text for text in labels))
+        self.run.assert_not_called()
 
-
-    # ---- 热切换必须先确认 balancer 真的管得着(2026-09-08) ----
-    #
-    # `xray api bo` 设 override 一定返回 0,哪怕 balancer 根本收不到流量。
-    # 托盘据此报"已切换出口 →(热切换,已有连接不中断)" —— 出口纹丝不动。
-    # 2026-09-08 在本机查到的 USA-LAX-A1 override 残留就是这么攒出来的:
-    # 有人切过一次 A1,托盘说切好了,流量从头到尾在 A2。
-    # 报告 API 的退出码,不等于报告那件事真的发生了。
-
-    def _hot(self, cfg_path=None):
-        import textwrap
-        src = (ROOT / "src" / "tray.py").read_text(encoding="utf-8")
-        if cfg_path is not None:
-            src = src.replace('"/etc/xray-client/config.json"', repr(str(cfg_path)))
-        ns = {"__file__": str(ROOT / "src" / "tray.py")}
-        exec(compile(src[:src.index("class ")], "tray", "exec"), ns)
-        i = src.index("    def hot_switch(self, code):")
-        j = src.index("    def confirm_restart_switch")
-        exec(compile(textwrap.dedent(src[i:j]), "m", "exec"), ns)
-
-        class F:
-            def __init__(self): self.called = []; self.pinned = []
-            def run_cmd(self, cmd, timeout=None):
-                self.called.append(cmd)
-                return "", 0
-            def persist_pin(self, code):
-                # d4ca7ec 起 hot_switch 成功后把选择落盘(AUTO 记 None);这里只记录不写文件
-                self.pinned.append(code)
-        F.hot_switch = ns["hot_switch"]
-        return F()
-
-    def _write_cfg(self, rules):
-        d = Path(tempfile.mkdtemp())
-        p = d / "config.json"
-        p.write_text(json.dumps({"routing": {"rules": rules}}), encoding="utf-8")
-        return p
+    def _refused(self, code):
+        app = self._tray({"outboundTag": "NZL-AKL-A1"})
+        self.pin.write_text("untouched", encoding="utf-8")
+        ok, message = app.hot_switch(code)
+        self.assertIs(ok, False)
+        self.assertIn("NZL-AKL-A1", message)
+        self.run.assert_not_called()
+        self.assertEqual(self.pin.read_text(encoding="utf-8"), "untouched")
 
     def test_hot_switch_refuses_when_balancer_is_bypassed(self):
-        """自动入口被无条件规则钉死时,热切换改不动出口 ——
-        必须拒绝,而且**不能发出那条无效的 api bo**(发了就会留下残留)。
-        """
-        cfg = self._write_cfg([{"inboundTag": ["socks-auto", "http-auto"],
-                                "outboundTag": "USA-LAX-A2"}])
-        f = self._hot(cfg)
-        ok, msg = f.hot_switch("USA-LAX-A1")
-        self.assertFalse(ok)
-        self.assertEqual(f.called, [], "拒绝了却仍然发了 api bo,残留照样产生")
-        self.assertIn("USA-LAX-A2", msg)
-
-    def test_hot_switch_still_works_when_balancer_governs(self):
-        cfg = self._write_cfg([{"inboundTag": ["socks-auto", "http-auto"],
-                                "balancerTag": "auto"}])
-        f = self._hot(cfg)
-        ok, _ = f.hot_switch("USA-LAX-A1")
-        self.assertTrue(ok)
-        self.assertTrue(any("api bo" in c and "USA-LAX-A1" in c for c in f.called))
-        self.assertEqual(f.pinned, ["USA-LAX-A1"])   # 成功后落盘,守护重启后据此补回
+        self._refused("USA-LAX-A1")
 
     def test_hot_switch_auto_also_refuses_when_bypassed(self):
-        """撤销钉住同样改不动出口,不能报成功。"""
-        cfg = self._write_cfg([{"inboundTag": ["socks-auto"],
-                                "outboundTag": "USA-LAX-A2"}])
-        f = self._hot(cfg)
-        ok, _ = f.hot_switch("AUTO")
-        self.assertFalse(ok)
-        self.assertEqual(f.called, [])
+        self._refused("AUTO")
+
+    def _switch(self, code, report):
+        app = self._tray({"balancerTag": "auto"})
+        self.run.side_effect = [subprocess.CompletedProcess([], 0, ""),
+                                subprocess.CompletedProcess([], 0, report)]
+        ok, _ = app.hot_switch(code)
+        arg = "-r" if code == "AUTO" else code
+        self.assertEqual(self.run.call_args_list, [
+            mock.call(["/usr/local/bin/xray", "api", "bo", "-s=127.0.0.1:10855", "-b=auto", arg],
+                      capture_output=True, text=True, timeout=10),
+            mock.call("/usr/local/bin/xray api bi -s=127.0.0.1:10855 auto", shell=True,
+                      capture_output=True, text=True, timeout=8),
+        ])
+        return ok
+
+    def test_hot_switch_still_works_when_balancer_governs(self):
+        ok = self._switch("USA-LAX-A1", "- Selecting Override:\n  1 USA-LAX-A1")
+        self.assertIs(ok, True)
+        self.assertEqual(json.loads(self.pin.read_bytes()), {"node": "USA-LAX-A1"})
 
     def test_hot_switch_auto_sends_remove_when_governing(self):
-        cfg = self._write_cfg([{"inboundTag": ["socks-auto"], "balancerTag": "auto"}])
-        f = self._hot(cfg)
-        ok, _ = f.hot_switch("AUTO")
-        self.assertTrue(ok)
-        self.assertTrue(any(" -r" in c for c in f.called))
-        self.assertEqual(f.pinned, [None])          # 选自动选路 = 删除钉住记录
+        self.pin.write_text("old pin", encoding="utf-8")
+        ok = self._switch("AUTO", "- Selects:\n  1 NZL-AKL-A1")
+        self.assertIs(ok, True)
+        self.assertFalse(self.pin.exists())
+
+    def test_hot_switch_requires_matching_readback_before_persisting(self):
+        for code, report in (("USA-LAX-A1", "- Selecting Override:\n  1 NZL-AKL-A1"),
+                             ("AUTO", "- Selecting Override:\n  1 USA-LAX-A1"),
+                             ("AUTO", "")):
+            with self.subTest(code=code, report=report):
+                self.pin.write_text("old pin", encoding="utf-8")
+                self.run.reset_mock()
+                self.assertIsNone(self._switch(code, report))
+                self.assertEqual(self.pin.read_text(encoding="utf-8"), "old pin")
+
+    def test_hot_switch_command_failure_preserves_pin(self):
+        app = self._tray({"balancerTag": "auto"})
+        self.pin.write_text("old pin", encoding="utf-8")
+        for outcome, expected in ((subprocess.CompletedProcess([], 1), False),
+                                  (subprocess.TimeoutExpired("xray", 10), None)):
+            with self.subTest(outcome=type(outcome).__name__):
+                self.run.reset_mock()
+                self.run.side_effect = [outcome]
+                self.assertIs(app.hot_switch("AUTO")[0], expected)
+                self.run.assert_called_once()
+                self.assertEqual(self.pin.read_text(encoding="utf-8"), "old pin")
 
 
 class StaticSafetyTests(unittest.TestCase):
