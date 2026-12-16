@@ -5,12 +5,13 @@
 //   订阅拉取审计   谁在什么时间、从哪个 IP、用什么客户端取走了订阅(含被白名单拦截的)
 //   绑定画像与违规 每条订阅的基线国家/客户端,以及偏离基线的拉取(高危=疑似外泄)
 //   IP 黑名单      当前被封禁的地址
-import { useState } from 'react';
+import { useRef, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import {
   Box, Card, CardContent, Typography, Tabs, Tab, Table, TableBody, TableCell,
   TableHead, TableRow, Chip, Stack, LinearProgress, Alert, Button, Tooltip,
   Snackbar, Dialog, DialogTitle, DialogContent, DialogActions, DialogContentText,
-  IconButton,
+  CardActionArea, IconButton,
 } from '@mui/material';
 import AutorenewRoundedIcon from '@mui/icons-material/AutorenewRounded';
 import LockOpenRoundedIcon from '@mui/icons-material/LockOpenRounded';
@@ -24,13 +25,21 @@ function when(ts?: number) {
   return new Date(ts * 1000).toLocaleString('zh-CN', { hour12: false });
 }
 
-function StatCard({ label, value, color }: { label: string; value: React.ReactNode; color?: string }) {
+type View = 'all' | 'blocked' | 'high' | 'bindings' | 'blocks';
+const PAGE_SIZE = 100;
+
+function StatCard({ label, value, color, active, onClick }: {
+  label: string; value: React.ReactNode; color?: string; active: boolean; onClick: () => void;
+}) {
   return (
-    <Card sx={{ flex: 1, minWidth: 150 }}>
-      <CardContent>
-        <Typography variant="body2" color="text.secondary">{label}</Typography>
-        <Typography variant="h4" sx={{ fontWeight: 800, mt: 0.5, color }}>{value}</Typography>
-      </CardContent>
+    <Card sx={{ flex: 1, minWidth: 150, borderColor: active ? 'primary.main' : undefined }}>
+      <CardActionArea onClick={onClick} aria-pressed={active} aria-controls="audit-results"
+        sx={{ height: '100%', textAlign: 'left', bgcolor: active ? 'action.selected' : undefined }}>
+        <CardContent>
+          <Typography variant="body2" color="text.secondary">{label}</Typography>
+          <Typography variant="h4" sx={{ fontWeight: 800, mt: 0.5, color }}>{value}</Typography>
+        </CardContent>
+      </CardActionArea>
     </Card>
   );
 }
@@ -97,8 +106,18 @@ function AuditTable({ events }: { events: AuditEvent[] }) {
 export default function Audit() {
   const canWrite = useCanWrite();
   const canUnblock = useCanWrite('block');
-  const [tab, setTab] = useState(0);
-  const audit = useSubAudit(300);
+  const [params, setParams] = useSearchParams();
+  const view = params.get('view');
+  const tab = view === 'blocks' ? 2 : view === 'bindings' || view === 'high' ? 1 : 0;
+  const results = useRef<HTMLDivElement>(null);
+  const audit = useSubAudit(view === 'all' || view === 'blocked' ? 4000 : 300);
+  function select(next: View, page = 1) {
+    setParams(page > 1 ? { view: next, page: String(page) } : { view: next });
+    const top = results.current?.getBoundingClientRect().top ?? 0;
+    if (top < 72 || top > window.innerHeight - 220) {
+      results.current?.scrollIntoView({ block: 'start' });
+    }
+  }
   const bindings = useSubBindings();
   const conns = useConnections();
   const rotate = useRotateSub();
@@ -109,7 +128,13 @@ export default function Audit() {
   const events = audit.data?.events ?? [];
   const rows = bindings.data?.bindings ?? [];
   const blocks = Object.entries(conns.data?.blocks ?? {});
-  const highRisk = rows.filter((b) => b.worst === 'high').length;
+  const highRisk = rows.filter((b) => b.worst === 'high');
+  const shownRows = view === 'high' ? highRisk : rows;
+  const filtered = view === 'blocked' ? events.filter(e => e.blocked && e.status !== 304) : events;
+  const paged = view === 'all' || view === 'blocked';
+  const pageCount = paged ? Math.max(1, Math.ceil(filtered.length / PAGE_SIZE)) : 1;
+  const page = Math.min(pageCount, Math.max(1, Math.trunc(Number(params.get('page'))) || 1));
+  const shownEvents = paged ? filtered.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE) : filtered;
 
   return (
     <Box>
@@ -125,10 +150,10 @@ export default function Audit() {
       )}
 
       <Stack direction="row" spacing={2} sx={{ mb: 2, flexWrap: 'wrap', gap: 2 }}>
-        <StatCard label="审计事件(累计)" value={audit.data?.total ?? 0} />
-        <StatCard label="被白名单拦截" value={audit.data?.blocked_total ?? 0} color="#ff9800" />
-        <StatCard label="高危违规订阅" value={highRisk} color={highRisk ? '#f44336' : undefined} />
-        <StatCard label="封禁中 IP" value={blocks.length} />
+        <StatCard label="审计事件(累计)" value={audit.data?.total ?? '—'} active={view === 'all'} onClick={() => select('all')} />
+        <StatCard label="被白名单拦截" value={audit.data?.blocked_total ?? '—'} color="#ff9800" active={view === 'blocked'} onClick={() => select('blocked')} />
+        <StatCard label="高危违规订阅" value={bindings.data ? highRisk.length : '—'} color={highRisk.length ? '#f44336' : undefined} active={view === 'high'} onClick={() => select('high')} />
+        <StatCard label="封禁中 IP" value={conns.data ? blocks.length : '—'} active={view === 'blocks'} onClick={() => select('blocks')} />
       </Stack>
 
       <Alert severity="info" sx={{ mb: 2 }}>
@@ -136,18 +161,34 @@ export default function Audit() {
         不能阻止持有链接的人用兼容客户端读取；发现异常后应立即换发，并确认所有副本均已撤销旧地址。
       </Alert>
 
-      <Card>
+      <Card id="audit-results" ref={results} sx={{ scrollMarginTop: '80px' }}>
         <CardContent>
-          <Tabs value={tab} onChange={(_, v) => setTab(v)} sx={{ mb: 2 }}>
-            <Tab label={`订阅拉取审计 (${events.length})`} />
-            <Tab label={`绑定画像与违规 (${rows.length})`} />
-            <Tab label={`IP 黑名单 (${blocks.length})`} />
+          <Tabs value={tab} variant="scrollable" scrollButtons="auto" sx={{ mb: 2 }}>
+            <Tab onClick={() => select('all')} label={`订阅拉取审计 (${events.length})`} />
+            <Tab onClick={() => select('bindings')} label={`绑定画像与违规 (${rows.length})`} />
+            <Tab onClick={() => select('blocks')} label={`IP 黑名单 (${blocks.length})`} />
           </Tabs>
 
-          {tab === 0 && (events.length
-            ? <AuditTable events={events} />
+          {(view === 'blocked' || view === 'high') && (
+            <Stack direction="row" spacing={1} sx={{ mb: 1, alignItems: 'center' }}>
+              <Chip color={view === 'blocked' ? 'warning' : 'error'} variant="outlined"
+                label={view === 'blocked' ? `仅显示拦截 · ${filtered.length} 条` : `仅显示高危 · ${shownRows.length} 个订阅`} />
+              <Button size="small" onClick={() => select(tab === 0 ? 'all' : 'bindings')}>清除筛选</Button>
+            </Stack>
+          )}
+          {tab === 0 && !audit.isLoading && (shownEvents.length
+            ? <>
+                {pageCount > 1 && (
+                  <Stack direction="row" spacing={1} sx={{ alignItems: 'center', justifyContent: 'flex-end', flexWrap: 'wrap' }}>
+                    <Typography variant="body2" aria-live="polite">第 {page} / {pageCount} 页 · 共 {filtered.length} 条</Typography>
+                    <Button size="small" disabled={page === 1} onClick={() => select(view === 'blocked' ? 'blocked' : 'all', page - 1)}>上一页</Button>
+                    <Button size="small" disabled={page === pageCount} onClick={() => select(view === 'blocked' ? 'blocked' : 'all', page + 1)}>下一页</Button>
+                  </Stack>
+                )}
+                <Box sx={{ overflowX: 'auto' }}><AuditTable events={shownEvents} /></Box>
+              </>
             : <Typography sx={{ p: 3 }} color="text.secondary">
-                暂无事件。审计按日志偏移增量采集，客户端通常每 12 小时更新一次订阅。
+                {view === 'blocked' ? '暂无拦截记录' : '暂无审计事件'}
               </Typography>)}
 
           {tab === 1 && (
@@ -164,7 +205,10 @@ export default function Audit() {
                 </TableRow>
               </TableHead>
               <TableBody>
-                {rows.map((b) => {
+                {!shownRows.length && !bindings.isLoading && (
+                  <TableRow><TableCell colSpan={7}>{view === 'high' ? '暂无高危订阅' : '暂无绑定画像'}</TableCell></TableRow>
+                )}
+                {shownRows.map((b) => {
                   const last = b.violations[0];
                   return (
                     <TableRow key={b.uuid} hover
