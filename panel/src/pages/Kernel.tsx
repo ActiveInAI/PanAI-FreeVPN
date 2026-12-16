@@ -90,10 +90,11 @@ export default function Kernel() {
               : <ReportProblemRoundedIcon color={reused ? "error" : "warning"} />}
             <Box sx={{ flex: 1 }}>
               <Typography variant="h6" sx={{ fontWeight: 800 }}>
-                {verified ? '未发现跨节点密钥复用' : reused ? '发现密钥复用，请立即检查' : '密钥独立性待核验'}
+                {verified ? '未发现跨节点密钥复用' : reused ? '发现跨节点密钥复用，请立即检查' : '密钥独立性待核验'}
               </Typography>
               <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5 }}>
-                {verified ? '已采集节点的密钥指纹没有重复。' : reused ? '请核对下方重复的密钥指纹。' : '采集结果不完整，暂时无法确认全部节点。'}
+                {verified ? '不同节点之间未发现相同的加密密钥或 REALITY 私钥指纹。' : reused ? '请核对下方共用密钥指纹的节点。' : '节点或指纹信息不完整，暂时无法确认全部节点。'}
+                {!!a?.local_repeats && ` 有 ${a.local_repeats} 组指纹仅在同一节点的多个入站出现。`}
               </Typography>
               {reused && (
                 <Box sx={{ mt: 1 }}>

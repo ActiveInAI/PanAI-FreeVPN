@@ -217,26 +217,40 @@ def _kernel_view(force=False):
     with concurrent.futures.ThreadPoolExecutor(max_workers=len(nodes) or 1) as ex:
         rows = list(ex.map(_probe, nodes))
 
-    # 密钥独立性:四台的私钥指纹必须两两不同 —— 一台被攻破不等于全部被攻破,
-    # 这里给的是证据,不是承诺。
-    fps, pq = {}, []
+    # 比较不同节点。同一节点的多个入站可以使用同一指纹。
+    fps, repeated, pq = {}, set(), set()
+    complete = bool(rows) and len({r.get("code") for r in rows}) == len(rows)
     for r in rows:
+        code = r.get("code")
+        if not code or not r.get("ok"):
+            complete = False
+            continue
+        seen = set()
         for i in r.get("inbounds") or []:
-            rl = i.get("reality") or {}
-            if rl.get("privateKey_fp"):
-                fps.setdefault(rl["privateKey_fp"], []).append(r["code"])
-            if (i.get("encryption") or {}).get("post_quantum"):
-                pq.append(r["code"])
-            if (i.get("encryption") or {}).get("key_fp"):
-                fps.setdefault(i["encryption"]["key_fp"], []).append(r["code"])
-    shared = {f: c for f, c in fps.items() if len(c) > 1}
+            enc = i.get("encryption") or {}
+            private = (i.get("reality") or {}).get("privateKey_fp")
+            if enc.get("post_quantum"):
+                pq.add(code)
+            if i.get("protocol") == "vless" and not enc.get("key_fp"):
+                complete = False
+            if i.get("security") == "reality" and not private:
+                complete = False
+            for fp in {private, enc.get("key_fp")} - {None, ""}:
+                if fp in seen:
+                    repeated.add(fp)
+                seen.add(fp)
+                fps.setdefault(fp, set()).add(code)
+        if not seen:
+            complete = False
+    shared = {fp: sorted(codes) for fp, codes in fps.items() if len(codes) > 1}
     data = {
         "generated": int(time.time()),
         "nodes": rows,
         "assurance": {
-            "keys_distinct": not shared,
+            "keys_distinct": False if shared else (True if complete else None),
+            "local_repeats": len(repeated.difference(shared)),
             "shared_keys": shared,
-            "post_quantum_nodes": sorted(set(pq)),
+            "post_quantum_nodes": sorted(pq),
             "nodes_total": len(rows),
             "nodes_ok": sum(1 for r in rows if r.get("ok")),
         },

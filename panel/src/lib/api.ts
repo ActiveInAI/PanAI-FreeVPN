@@ -564,7 +564,8 @@ export function useKernel() {
       generated: number;
       nodes: KernelNode[];
       assurance: {
-        keys_distinct: boolean;
+        keys_distinct: boolean | null;
+        local_repeats?: number;
         shared_keys: Record<string, string[]>;
         post_quantum_nodes: string[];
         nodes_total: number; nodes_ok: number;
