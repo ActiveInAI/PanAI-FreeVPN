@@ -14,6 +14,7 @@
 import base64
 import glob
 import gzip
+import hashlib
 import concurrent.futures
 import json
 import shlex
@@ -85,6 +86,44 @@ def _p(name):
 _LOAD_CACHE = {}
 
 
+def audit_ref(uid):
+    return 'pa1_' + hashlib.sha256(uid.encode()).hexdigest()
+
+
+def masked_refs(roster=None):
+    names = CFG.get('masked_subscription_accounts') or []
+    if not names:
+        return {}
+    if roster is None:
+        roster = _load_roster()
+    matches = {uid: meta['name'] for uid, meta in roster.items() if meta.get('name') in names}
+    if not isinstance(names, list) or sorted(matches.values()) != sorted(set(names)):
+        raise ValueError('masked subscription roster missing or ambiguous')
+    return {uid: audit_ref(uid) for uid in matches}
+
+
+def _audit_storage(name, data, writing):
+    """The collector joins by account ID in memory. Persist only audit references."""
+    if name not in ('sub-audit.json', 'conn-history.json', 'sub-binding.json') or not data:
+        return data
+    refs = masked_refs()
+    if not refs:
+        return data
+    mapping = refs if writing else {v: k for k, v in refs.items()}
+    if name != 'sub-audit.json':
+        result = {mapping.get(k, k): v for k, v in data.items()}
+        if len(result) != len(data):
+            raise ValueError('duplicate masked account key')
+        return result
+    events = []
+    for row in data.get('events', []):
+        key = row.get('uuid')
+        if key in mapping:
+            row = dict(row, uuid=mapping[key], sub=refs.get(key, key))
+        events.append(row)
+    return dict(data, events=events)
+
+
 def _load(name, default):
     """按文件 mtime+size 缓存:文件没变就不重复解析。
 
@@ -92,7 +131,7 @@ def _load(name, default):
     实测这一项占 list_users 的 4.7 秒。这里不用定时失效,因为面板里存在
     load→改→save 的写路径,定时缓存会把别人刚写进去的改动读丢。
     """
-    if _state.enabled():return _state.load(name,default)
+    if _state.enabled():return _audit_storage(name, _state.load(name,default), False)
     p = _p(name)
     try:
         st = p.stat()
@@ -106,11 +145,13 @@ def _load(name, default):
         data = json.loads(p.read_text(encoding="utf-8"))
     except Exception:
         return default
+    data = _audit_storage(name, data, False)
     _LOAD_CACHE[name] = (sig, data)
     return data
 
 
 def _save(name, obj):
+    obj = _audit_storage(name, obj, True)
     if _state.enabled():return _state.save(name,obj)
     try:
         d = _store_dir()
@@ -454,12 +495,20 @@ def _nginx_ts(s):
 def _ingest_nginx(text, submap, hist, code="", audit=None, binding=None, geo=None):
     own_node_ips = _own_node_ips()
     skip = _no_record_uuids()
+    refs = masked_refs()
+    allowed = {ref: uid for uid, ref in refs.items() if uid not in skip}
     for line in text.splitlines():
-        m = _RE_NGINX.search(line)
+        masked = line.startswith('PANAI-AUDIT/1 ')
+        m = _RE_NGINX.search(line.removeprefix('PANAI-AUDIT/1 '))
         if not m:
             continue
         sub = m.group("sub")
-        uuids = set(submap.get(sub) or ()) - skip
+        if masked:
+            if sub not in allowed:
+                continue
+            uuids = {allowed[sub]}
+        else:
+            uuids = set(submap.get(sub) or ()) - skip - refs.keys()
         if not uuids:
             continue
         ua = m.group("ua")
@@ -741,6 +790,7 @@ def _alert_sub_violations(binding, audit):
     since = int(audit.get("last_alert_scan") or 0)
     newest = since
     roster = _load_roster()
+    refs = masked_refs(roster)
     events = []
     for uid, rec in (binding or {}).items():
         for v in rec.get("violations", []):
@@ -759,7 +809,7 @@ def _alert_sub_violations(binding, audit):
                 continue                      # 中危(换客户端)只入库不打扰,避免告警疲劳
             name = (roster.get(uid) or {}).get("name", uid[:8])
             events.append(_AL._ev(
-                "sub_leak", uid, name,
+                "sub_leak", refs.get(uid, uid), name,
                 # 正文必须带账号:其余告警都以「账号」开头,这条以前没有,收到的人
                 # 只看到一个境外 IP,得回面板翻审计才知道是谁(2026-09-23 实际发生)。
                 f"账号「{name}」订阅疑似外泄:{'；'.join(texts)};来源 {v.get('ip')}",

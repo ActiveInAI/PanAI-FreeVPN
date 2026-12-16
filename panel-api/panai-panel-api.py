@@ -18,6 +18,7 @@
 #   POST   /admin/bulk_register/   -> 批量登记持有人与设备(只改这两个字段)
 #   GET    /admin/kernel/          -> 四台 Xray 内核事实(配置面+内核计量)
 import calendar
+import hashlib
 import datetime
 import json
 import concurrent.futures
@@ -411,13 +412,17 @@ def _valid_subid(sid):
 def _record_subid_history(uid, old_sid, new_sid, reason="rotate"):
     """订阅轮换留痕:谁、什么时候、从哪个 subid 换到哪个、因为什么。
 
-    只记 subid(本就是要作废的标识),不记任何凭据内容。滚动保留最近 500 条。
+    对启用脱敏审计的账号仅记录不可用于认证的摘要。滚动保留最近 500 条。
     """
     path = Path(CFG.get("state_dir", "/etc/panai-panel")) / "subid-history.json"
     meta=load_roster().get(uid,{})
     if (panai_identity.future_no_record(meta,CFG) or
             any(meta.get('name','').startswith(group) for group in CFG.get('no_traffic_record_groups',[]) or [])):
         return
+    if meta.get('name') in CFG.get('masked_subscription_accounts', []):
+        uid = panai_conn.audit_ref(uid)
+        old_sid, new_sid = [hashlib.sha256(k.encode()).hexdigest() if k else None
+                            for k in (old_sid, new_sid)]
     if _state.enabled():
         hist=_state.load('subid-history.json',[])
         hist.append({'uuid':uid,'old':old_sid,'new':new_sid,'reason':reason,'ts':int(time.time())})
@@ -492,7 +497,9 @@ def sub_audit(limit=200, uuid=None):
         raise RuntimeError("连接画像模块未就绪")
     data = panai_conn._load("sub-audit.json", {"events": []})
     geo = panai_conn._load("geo-cache.json", {})
-    hidden = {uid for uid, meta in load_roster().items()
+    roster = load_roster()
+    refs = panai_conn.masked_refs(roster)
+    hidden = {uid for uid, meta in roster.items()
               if panai_conn.hidden_from_panel(meta, CFG)}
     # 兼容升级前误标为 blocked 的成功响应，保留原始审计文件。
     evs = [dict(e, blocked=False, cache_not_modified=True)
@@ -501,9 +508,8 @@ def sub_audit(limit=200, uuid=None):
            for e in data.get("events", []) if e.get("uuid") not in hidden]
     blocked = sum(1 for e in evs if e.get("blocked"))
     if uuid:
-        evs = [e for e in evs if e.get("uuid") == uuid]
+        evs = [e for e in evs if e.get("uuid") == uuid or refs.get(e.get("uuid")) == uuid]
     evs = evs[-int(limit):][::-1]          # 最近的排前面
-    roster = load_roster()
     for e in evs:
         g = geo.get(e.get("ip")) or {}
         e["city"] = g.get("city")
@@ -517,6 +523,8 @@ def sub_audit(limit=200, uuid=None):
         e["net_type"] = g.get("net_type")
         e["net_label"] = g.get("net_label")
         e["user_name"] = (roster.get(e.get("uuid")) or {}).get("name")
+        if e.get('uuid') in refs:
+            e['sub'] = e['uuid'] = refs[e['uuid']]
     return {"events": evs, "total": sum(e.get("uuid") not in hidden
             for e in data.get("events", [])), "blocked_total": blocked}
 
@@ -527,6 +535,7 @@ def sub_bindings():
         raise RuntimeError("连接画像模块未就绪")
     b = panai_conn._load("sub-binding.json", {})
     roster = load_roster()
+    refs = panai_conn.masked_refs(roster)
     out = []
     for uid, rec in b.items():
         meta = roster.get(uid) or {}
@@ -534,7 +543,7 @@ def sub_bindings():
             continue
         vio = rec.get("violations", [])
         out.append({
-            "uuid": uid, "name": meta.get("name"), "owner": meta.get("owner"),
+            "uuid": refs.get(uid, uid), "name": meta.get("name"), "owner": meta.get("owner"),
             "first_ts": rec.get("first_ts"),
             "countries": rec.get("countries", {}), "apps": rec.get("apps", {}),
             "violations": vio[-10:][::-1],
@@ -1433,10 +1442,16 @@ class H(BaseHTTPRequestHandler):
                 return self._send(200, panai_admin.kick(m.group(1)))
             except Exception as e:
                 return self._send(400, {"detail": str(e)})
-        m = re.match(r"^/admin/rotate_sub/([0-9a-fA-F-]{36})/$", p)
+        m = re.match(r"^/admin/rotate_sub/([0-9a-fA-F-]{36}|pa1_[0-9a-f]{64})/$", p)
         if m:
             try:
-                return self._send(200, rotate_sub(m.group(1)))
+                uid = m.group(1)
+                if uid.startswith('pa1_'):
+                    matches = [k for k, v in panai_conn.masked_refs(load_roster()).items() if v == uid]
+                    if len(matches) != 1:
+                        return self._send(404, {"detail": "账号不存在"})
+                    uid = matches[0]
+                return self._send(200, rotate_sub(uid))
             except Exception as e:
                 return self._send(400, {"detail": str(e)})
         if p == "/admin/alert_test/":
