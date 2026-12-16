@@ -12,7 +12,7 @@ import {
   Box, Card, CardContent, Typography, Tabs, Tab, Table, TableBody, TableCell,
   TableHead, TableRow, Chip, Stack, LinearProgress, Alert, Button, Tooltip,
   Snackbar, Dialog, DialogTitle, DialogContent, DialogActions, DialogContentText,
-  CardActionArea, IconButton,
+  CardActionArea, IconButton, ToggleButton, ToggleButtonGroup,
 } from '@mui/material';
 import AutorenewRoundedIcon from '@mui/icons-material/AutorenewRounded';
 import LockOpenRoundedIcon from '@mui/icons-material/LockOpenRounded';
@@ -111,9 +111,10 @@ export default function Audit() {
   const view = params.get('view');
   const tab = view === 'blocks' ? 2 : view === 'bindings' || view === 'high' ? 1 : 0;
   const results = useRef<HTMLDivElement>(null);
-  const audit = useSubAudit(view === 'all' || view === 'blocked' ? 4000 : 300);
+  const history = params.get('range') === 'all';
+  const audit = useSubAudit(4000);
   function select(next: View, page = 1) {
-    setParams(page > 1 ? { view: next, page: String(page) } : { view: next });
+    setParams({ view: next, ...(history ? { range: 'all' } : {}), ...(page > 1 ? { page: String(page) } : {}) });
     const top = results.current?.getBoundingClientRect().top ?? 0;
     if (top < 72 || top > window.innerHeight - 220) {
       results.current?.scrollIntoView({ block: 'start' });
@@ -126,13 +127,26 @@ export default function Audit() {
   const [toast, setToast] = useState('');
   const [confirm, setConfirm] = useState<Binding | null>(null);
 
-  const events = audit.data?.events ?? [];
-  const rows = bindings.data?.bindings ?? [];
+  const cutoff = Math.floor(Math.max(audit.dataUpdatedAt, bindings.dataUpdatedAt) / 1000) - 30 * 86400;
+  const recent = ({ ts }: { ts: number }) => ts >= cutoff;
+  const allEvents = audit.data?.events ?? [];
+  const events = history ? allEvents : allEvents.filter(recent);
+  const allRows = bindings.data?.bindings ?? [];
+  // 接口只返回最新 10 条违规明细。无法完整判断时保留累计风险并明确提示。
+  const incomplete = !history && allRows.some(b =>
+    b.violation_count > b.violations.length && b.violations.every(recent));
+  const rows: Binding[] = history || incomplete ? allRows : allRows.map(b => {
+    const violations = b.violations.filter(recent);
+    const high = violations.some(v => v.reasons.some(r => r.level === 'high'));
+    return { ...b, violations, violation_count: violations.length,
+      worst: high ? 'high' : violations.length ? 'medium' : null };
+  });
   const blocks = Object.entries(conns.data?.blocks ?? {});
   const highRisk = rows.filter((b) => b.worst === 'high');
   const shownRows = view === 'high' ? highRisk : rows;
-  const filtered = view === 'blocked' ? events.filter(e => e.blocked && e.status !== 304) : events;
-  const paged = view === 'all' || view === 'blocked';
+  const blocked = events.filter(e => e.blocked && e.status !== 304);
+  const filtered = view === 'blocked' ? blocked : events;
+  const paged = tab === 0;
   const pageCount = paged ? Math.max(1, Math.ceil(filtered.length / PAGE_SIZE)) : 1;
   const page = Math.min(pageCount, Math.max(1, Math.trunc(Number(params.get('page'))) || 1));
   const shownEvents = paged ? filtered.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE) : filtered;
@@ -150,9 +164,30 @@ export default function Audit() {
         </Alert>
       )}
 
+      <Stack direction="row" sx={{ mb: 2, alignItems: 'center', flexWrap: 'wrap', gap: 2 }}>
+        <ToggleButtonGroup exclusive size="small" color="primary" aria-label="审计时间范围"
+          value={history ? 'all' : '30d'}
+          onChange={(_, value) => {
+            if (!value) return;
+            const next = new URLSearchParams(params);
+            next.delete('page');
+            if (value === 'all') next.set('range', 'all');
+            else next.delete('range');
+            setParams(next);
+          }}>
+          <ToggleButton value="30d">最近 30 天</ToggleButton>
+          <ToggleButton value="all">全部历史</ToggleButton>
+        </ToggleButtonGroup>
+        <Typography variant="body2" color="text.secondary">
+          时间范围仅筛选审计事件和违规记录，绑定画像与生效中的封禁始终完整显示。
+        </Typography>
+      </Stack>
+      {incomplete && <Alert severity="warning" sx={{ mb: 2 }}>
+        部分订阅的违规明细不完整，高危订阅和违规次数暂按全部历史显示。
+      </Alert>}
       <Stack direction="row" spacing={2} sx={{ mb: 2, flexWrap: 'wrap', gap: 2 }}>
-        <StatCard label="审计事件(累计)" value={audit.data?.total ?? '—'} active={view === 'all'} onClick={() => select('all')} />
-        <StatCard label="被白名单拦截" value={audit.data?.blocked_total ?? '—'} color="#ff9800" active={view === 'blocked'} onClick={() => select('blocked')} />
+        <StatCard label="审计事件" value={audit.data ? events.length : '—'} active={tab === 0 && view !== 'blocked'} onClick={() => select('all')} />
+        <StatCard label="被白名单拦截" value={audit.data ? blocked.length : '—'} color="#ff9800" active={view === 'blocked'} onClick={() => select('blocked')} />
         <StatCard label="高危违规订阅" value={bindings.data ? highRisk.length : '—'} color={highRisk.length ? '#f44336' : undefined} active={view === 'high'} onClick={() => select('high')} />
         <StatCard label="封禁中 IP" value={conns.data ? blocks.length : '—'} active={view === 'blocks'} onClick={() => select('blocks')} />
       </Stack>
@@ -222,7 +257,7 @@ export default function Audit() {
                         {b.violation_count
                           ? <Chip size="small" color={b.worst === 'high' ? 'error' : 'warning'}
                               label={`${b.violation_count} 次`} />
-                          : <Chip size="small" variant="outlined" label="正常" />}
+                          : <Chip size="small" variant="outlined" label={history ? '无违规' : '近 30 天无违规'} />}
                       </TableCell>
                       <TableCell>
                         {last
