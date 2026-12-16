@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import uuid
 from unittest.mock import Mock
 
 sys.path.insert(0,str(Path(__file__).parents[1]/'src'))
@@ -64,7 +65,7 @@ class TrayObservationTests(unittest.TestCase):
         payload={'outbounds':[entry('A',uid),entry('B',uid)]}
         run=Mock(return_value=subprocess.CompletedProcess([],0,json.dumps(payload),''))
         self.assertEqual(o.runtime_identity_fp({'A':{},'B':{}},run),hashlib.sha256(uid.encode()).hexdigest())
-        payload['outbounds'][1]=entry('B','22222222-2222-4222-8222-222222222222')
+        payload['outbounds'][1]=entry('B',str(uuid.uuid4()))
         run.return_value.stdout=json.dumps(payload)
         self.assertIsNone(o.runtime_identity_fp({'A':{},'B':{}},run))
 

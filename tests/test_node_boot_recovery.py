@@ -3,6 +3,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+import uuid
 from unittest.mock import patch
 
 ROOT=Path(__file__).resolve().parents[1];sys.path.insert(0,str(ROOT/'panel-api'))
@@ -11,7 +12,7 @@ import panai_ha_effects as effects
 import panai_node_boot as boot
 ng=state.load_node_protocol();protocol=state.load_protocol();a=protocol.rpc.authority
 UID='11111111-1111-4111-8111-111111111111'
-OLD='22222222-2222-4222-8222-222222222222'
+OLD=str(uuid.uuid4())
 
 
 class Observer:

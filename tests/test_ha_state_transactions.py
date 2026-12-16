@@ -4,6 +4,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+import uuid
 import io
 import os
 from contextlib import redirect_stdout
@@ -302,7 +303,7 @@ class StateTransactionTests(unittest.TestCase):
             spec=importlib.util.spec_from_file_location('monthly_fixture',ROOT/'panel-api/monthly_quota.py')
             module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
         uid='11111111-1111-4111-8111-111111111111'
-        private='22222222-2222-4222-8222-222222222222'
+        private=str(uuid.uuid4())
         cfg={'nodes':[{'code':'USA-LAX-A1','address':'192.0.2.2','local':True}],
              'no_record_names':['private-fixture'],'no_traffic_record_groups':[]}
         (self.data/'config.json').write_text(json.dumps(cfg))

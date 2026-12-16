@@ -20,10 +20,11 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import uuid
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "panel-api/node-scripts/panai-node-user"
-UID = "11111111-2222-3333-4444-555555555555"
+UID = str(uuid.uuid4())
 
 
 def base_config():

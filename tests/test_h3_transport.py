@@ -5,6 +5,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import uuid
 from urllib.parse import urlsplit, parse_qs
 
 ROOT=Path(__file__).parents[1];sys.path.insert(0,str(ROOT/'panel-api'))
@@ -67,9 +68,12 @@ class H3Accounts(unittest.TestCase):
 
     def test_kick_rebinds_both_and_preserves_unrelated_users(self):
         self.executor.user(USER)
-        for users in self.users.values():users['other']='22222222-2222-4222-8222-222222222222'
+        other_uid=str(uuid.uuid4())
+        for users in self.users.values():users['other']=other_uid
         self.assertTrue(self.executor.kick(USER))
-        for users in self.users.values():self.assertEqual(users['fixture'],UID);self.assertIn('other',users)
+        for users in self.users.values():
+            self.assertEqual(users['fixture'],UID)
+            self.assertEqual(users['other'],other_uid)
 
     def test_public_or_untrusted_backend_is_refused(self):
         config=json.loads(self.config.read_text());config['inbounds'][1]['listen']='0.0.0.0'

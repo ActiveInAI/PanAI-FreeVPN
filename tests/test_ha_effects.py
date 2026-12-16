@@ -5,6 +5,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import uuid
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
@@ -13,6 +14,7 @@ import panai_ha_effects as effects
 spec=importlib.util.spec_from_file_location('node_rpc_test',ROOT/'scripts/panel-ha-node-rpc.py')
 rpc=importlib.util.module_from_spec(spec);spec.loader.exec_module(rpc)
 UID='11111111-1111-4111-8111-111111111111'
+OTHER_UID=str(uuid.uuid4())
 USER={'uuid':UID,'alias':'fixture','present':True}
 
 
@@ -43,24 +45,24 @@ class ExecutorTests(unittest.TestCase):
         deleted=dict(USER,present=False);self.assertTrue(self.executor('user',deleted))
         self.assertTrue(self.executor.inspect('user',deleted));self.assertEqual(self.users,{})
     def test_alias_change_removes_only_this_accounts_previous_alias(self):
-        self.executor('user',USER);self.users['unrelated']='22222222-2222-4222-8222-222222222222'
+        self.executor('user',USER);self.users['unrelated']=OTHER_UID
         self.assertTrue(self.executor('user',dict(USER,alias='renamed')))
         self.assertNotIn('fixture',self.users);self.assertEqual(self.users['renamed'],UID)
-        self.assertIn('unrelated',self.users)
+        self.assertEqual(self.users['unrelated'],OTHER_UID)
 
     def test_queryable_runtime_with_missing_or_extra_persistent_accounts_is_not_ready(self):
         self.executor('user',USER);self.assertTrue(self.executor.verify_runtime_configuration())
         self.users.clear()
         with self.assertRaises(RuntimeError):self.executor.verify_runtime_configuration()
-        self.users['fixture']=UID;self.users['unexpected']='22222222-2222-4222-8222-222222222222'
+        self.users['fixture']=UID;self.users['unexpected']=OTHER_UID
         with self.assertRaises(RuntimeError):self.executor.verify_runtime_configuration()
 
     def test_stale_runtime_alias_is_reconciled_even_when_canonical_alias_is_present(self):
         self.executor('user',USER);self.users['stale-alias']=UID
-        self.users['unrelated']='22222222-2222-4222-8222-222222222222'
+        self.users['unrelated']=OTHER_UID
         self.assertFalse(self.executor.inspect_user(USER));start=len(self.calls)
         self.assertTrue(self.executor('user',USER))
-        self.assertEqual(self.users,{'fixture':UID,'unrelated':'22222222-2222-4222-8222-222222222222'})
+        self.assertEqual(self.users,{'fixture':UID,'unrelated':OTHER_UID})
         commands=self.calls[start:]
         removals=[command[-1] for command in commands if command[2]=='rmu']
         self.assertEqual(set(removals),{'fixture','stale-alias'})
@@ -73,11 +75,11 @@ class ExecutorTests(unittest.TestCase):
         self.assertFalse(any(command[2]=='rmu' for command in self.calls[before:]))
 
     def test_disconnect_removes_then_restores_only_the_target_runtime_account(self):
-        self.executor('user',USER);self.users['other']='22222222-2222-4222-8222-222222222222'
+        self.executor('user',USER);self.users['other']=OTHER_UID
         start=len(self.calls);self.assertTrue(self.executor('kick',USER))
         commands=[command[2] for command in self.calls[start:]]
         self.assertLess(commands.index('rmu'),commands.index('adu'))
-        self.assertEqual(self.users['fixture'],UID);self.assertIn('other',self.users)
+        self.assertEqual(self.users['fixture'],UID);self.assertEqual(self.users['other'],OTHER_UID)
         with self.assertRaises(RuntimeError):self.executor.inspect('kick',USER)
     def test_subscription_pair_is_read_back_and_removed_together(self):
         value={'subid':'u12345678','links':'fixture-links','config':'{}','present':True}
