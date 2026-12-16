@@ -25,7 +25,10 @@ export function useEncryptionFacts() {
   const versions = uniq(ok.map((n) => verOf(n.version)));
   const dests = uniq(inb.map((i) => i.reality?.dest));
   const schemes = uniq(inb.map((i) => i.encryption?.scheme));
-  const ports = uniq(inb.map((i) => (i.port ? String(i.port) : undefined)));
+  const ports = uniq(ok.map(n => {
+    const values = new Set(n.inbounds?.filter(i => i.protocol === 'vless' && i.port).map(i => i.port));
+    return [...values].sort((a, b) => Number(a) - Number(b)).join(' / ');
+  }));
   const labels = (nt.data?.nodes ?? []).map((n) => n.label || n.code);
   const pq = inb.length > 0 && inb.every((i) => i.encryption?.post_quantum);
 
@@ -35,7 +38,7 @@ export function useEncryptionFacts() {
     crypto: schemes.length
       ? `${pq ? 'ML-KEM-768 后量子' : '⚠ 非后量子'} (${join(schemes, '')})`
       : '取不到',
-    port: join(ports, '取不到'),
+    port: ports.length > 1 ? '各节点不同，详见节点页' : ports[0] || '未获取',
     nodes: labels.length ? `${labels.join(' · ')}(${labels.length} 个)` : '取不到',
     pq,
   };

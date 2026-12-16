@@ -4,6 +4,7 @@ import {
   Box, Drawer, AppBar, Toolbar, List, ListItemButton, ListItemIcon, ListItemText,
   Typography, IconButton, Avatar, Tooltip, Divider, Chip, Snackbar, Alert,
 } from '@mui/material';
+import MenuRoundedIcon from '@mui/icons-material/MenuRounded';
 import DashboardRoundedIcon from '@mui/icons-material/DashboardRounded';
 import PeopleRoundedIcon from '@mui/icons-material/PeopleRounded';
 import AdminPanelSettingsRoundedIcon from '@mui/icons-material/AdminPanelSettingsRounded';
@@ -39,7 +40,7 @@ function TrafficAlert() {
   );
 }
 
-const WIDTH = 256;
+const WIDTH = 232;
 
 // 导航按职责分组:运营(日常处置)/ 安全(审计与止损)/ 基础设施 / 系统。
 // 分组是为了让值班的人一眼知道去哪一屏,而不是把功能堆在一张长列表里。
@@ -92,7 +93,7 @@ export default function Layout({ children }: { children: React.ReactNode }) {
         <BrandWordmark />
       </Box>
       <Divider sx={{ mb: 1 }} />
-      <List sx={{ px: 1.5, flex: 1 }}>
+      <List sx={{ px: 1.25, flex: 1 }}>
         {groups.map((g) => [
           <ListSubheader key={`h-${g.title}`} disableSticky
             sx={{ bgcolor: 'transparent', color: 'text.secondary', fontSize: '.68rem',
@@ -106,23 +107,23 @@ export default function Layout({ children }: { children: React.ReactNode }) {
               key={n.to}
               component={Link}
               to={n.to}
-              selected={active}
+              selected={active} aria-current={active ? 'page' : undefined}
               onClick={() => setMobileOpen(false)}
               sx={{
-                borderRadius: 3, mb: 0.5, py: 1.1,
+                borderRadius: 1, mb: 0.25, py: 0.65,
                 color: active ? '#1a1205' : 'text.secondary',
                 '&.Mui-selected, &.Mui-selected:hover': {
-                  background: 'linear-gradient(135deg,#f4c542,#ffb347)',
-                  color: '#1a1205', fontWeight: 700,
-                  boxShadow: '0 6px 18px rgba(244,197,66,.35)',
+                  background: 'rgba(244,197,66,.12)',
+                  color: 'primary.main', fontWeight: 700,
+                  boxShadow: 'inset 3px 0 #f4c542',
                 },
                 '&:hover': { background: 'rgba(244,197,66,.10)', color: '#fff' },
               }}
             >
-              <ListItemIcon sx={{ minWidth: 38, color: active ? '#1a1205' : 'primary.main' }}>
+              <ListItemIcon sx={{ minWidth: 34, color: active ? 'primary.main' : 'text.secondary', '& svg': { fontSize: 21 } }}>
                 {n.icon}
               </ListItemIcon>
-              <ListItemText slotProps={{ primary: { sx: { fontWeight: active ? 700 : 500 } } }} primary={n.label} />
+              <ListItemText slotProps={{ primary: { sx: { fontSize: 15, fontWeight: active ? 700 : 500 } } }} primary={n.label} />
             </ListItemButton>
           );
           }),
@@ -140,17 +141,21 @@ export default function Layout({ children }: { children: React.ReactNode }) {
       <TrafficAlert />
       <AppBar position="fixed" sx={{ width: { md: `calc(100% - ${WIDTH}px)` }, ml: { md: `${WIDTH}px` } }}>
         <Toolbar sx={{ gap: 1 }}>
-          <IconButton color="inherit" edge="start" onClick={() => setMobileOpen(!mobileOpen)} sx={{ display: { md: 'none' } }}>
-            <RouterRoundedIcon />
+          <IconButton aria-label="打开导航" color="inherit" edge="start" onClick={() => setMobileOpen(!mobileOpen)} sx={{ display: { md: 'none' } }}>
+            <MenuRoundedIcon />
           </IconButton>
-          <Typography variant="h6" sx={{ flex: 1 }}>
+          <Typography component="h1" variant="h6" noWrap sx={{ flex: 1, fontSize: { xs: 16, sm: 19 } }}>
             {nav.find((n) => (n.to === '/' ? loc.pathname === '/' : loc.pathname.startsWith(n.to)))?.label ?? 'Arch-GPT VPN'}
           </Typography>
+          {me.isSuccess && me.data.can_write && me.data.manual_only &&
+            <Tooltip describeChild title="可手动启停账号、封禁和解封来源。自动处置与部署已关闭。">
+              <Chip size="small" tabIndex={0} color="primary" variant="outlined" label="受控管理" />
+            </Tooltip>}
           <Chip size="small" color={apiFailed ? 'error' : apiReady ? 'success' : 'warning'}
-            variant="outlined" label={apiFailed ? '● 连接异常' : apiReady ? '● 在线' : '● 正在连接'}
+            aria-label="面板连接状态" variant="outlined" label={apiFailed ? '● 连接异常' : apiReady ? '● 在线' : '● 正在连接'}
             sx={{ fontWeight: 600 }} />
           <Tooltip title={me.data?.name ?? 'Admin'}>
-            <Avatar sx={{ bgcolor: 'primary.main', color: '#1a1205', width: 34, height: 34, fontWeight: 800 }}>
+            <Avatar sx={{ display: { xs: 'none', sm: 'flex' }, bgcolor: 'primary.main', color: '#1a1205', width: 34, height: 34, fontWeight: 800 }}>
               {(me.data?.name ?? 'A').slice(0, 1).toUpperCase()}
             </Avatar>
           </Tooltip>
@@ -174,9 +179,9 @@ export default function Layout({ children }: { children: React.ReactNode }) {
         </Drawer>
       </Box>
 
-      <Box component="main" sx={{ flexGrow: 1, width: { md: `calc(100% - ${WIDTH}px)` } }}>
+      <Box component="main" sx={{ minWidth: 0, flexGrow: 1, width: { md: `calc(100% - ${WIDTH}px)` } }}>
         <Toolbar />
-        <Box sx={{ p: { xs: 2, md: 3 } }}>
+        <Box sx={{ p: { xs: 1.5, sm: 2, lg: 3 }, maxWidth: 1920, mx: 'auto' }}>
           {(!me.isSuccess || me.data.can_write !== true) && (
             <Alert severity={me.isError ? 'error' : 'info'} sx={{ mb: 2 }}>
               {me.isError ? '无法核验写入权限，已暂停操作' :
@@ -185,8 +190,6 @@ export default function Layout({ children }: { children: React.ReactNode }) {
                 me.isPending ? '正在核验写入权限…' : '服务端未确认写入权限，当前只读。'}
             </Alert>
           )}
-          {me.isSuccess && me.data.can_write && me.data.manual_only &&
-            <Alert severity="info" sx={{ mb: 2 }}>受控管理已开启。可手动启停账号、封禁和解封来源，自动处置保持关闭。</Alert>}
           {children}
         </Box>
       </Box>

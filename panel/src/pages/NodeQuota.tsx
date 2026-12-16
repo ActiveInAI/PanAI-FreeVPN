@@ -45,7 +45,7 @@ export default function NodeQuota() {
   const { data, isLoading, isError, error } = useNodeUsage();
   const [q, setQ] = useState('');
 
-  const rows = data?.rows ?? [];
+  const rows = useMemo(() => data?.rows ?? [], [data?.rows]);
   const metered: string[] = useMemo(() => {
     const s = new Set<string>();
     (data?.policies ?? []).forEach((p) => (p.nodes ?? []).forEach((n) => s.add(n)));
@@ -83,13 +83,14 @@ export default function NodeQuota() {
       <Card>
         <CardContent>
           <TextField
-            fullWidth size="small" placeholder="搜索账号"
+            fullWidth size="small" type="search" label="搜索账号"
             value={q} onChange={(e) => setQ(e.target.value)}
             slotProps={{ input: { startAdornment: (
               <InputAdornment position="start"><SearchRoundedIcon fontSize="small" /></InputAdornment>
             ) } }}
             sx={{ mb: 2 }}
           />
+          <Box sx={{ overflowX: 'auto' }}>
           <Table size="small">
             <TableHead>
               <TableRow>
@@ -124,6 +125,7 @@ export default function NodeQuota() {
               ))}
             </TableBody>
           </Table>
+          </Box>
           {!isLoading && !filtered.length && (
             <Typography sx={{ p: 3, textAlign: 'center' }} color="text.secondary">
               暂无受配额约束的账号用量记录

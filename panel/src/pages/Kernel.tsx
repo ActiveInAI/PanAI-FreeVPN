@@ -42,7 +42,7 @@ function Section({ title, hint, children }: {
 function Fp({ v }: { v?: string | null }) {
   if (!v) return <Typography variant="caption" color="text.secondary">—</Typography>;
   return (
-    <Tooltip title="私钥的 SHA-256 前 12 位。原值留在节点上,不经面板、不入日志。四台此值必须互不相同。">
+    <Tooltip title="私钥的 SHA-256 前 12 位。原值留在节点上,不经面板、不入日志。各节点应使用独立密钥。">
       <Typography variant="caption" sx={{ fontFamily: 'monospace' }}>{v.replace('sha256:', '')}</Typography>
     </Tooltip>
   );
@@ -50,8 +50,11 @@ function Fp({ v }: { v?: string | null }) {
 
 export default function Kernel() {
   const { data, isLoading, isError, error, refetch, isFetching } = useKernel();
-  const nodes = data?.nodes ?? [];
+  const nodes = useMemo(() => data?.nodes ?? [], [data?.nodes]);
   const a = data?.assurance;
+  const complete = !!a && a.nodes_total > 0 && a.nodes_ok === a.nodes_total;
+  const reused = a?.keys_distinct === false || Object.keys(a?.shared_keys ?? {}).length > 0;
+  const verified = complete && a?.keys_distinct && !reused;
 
   // 四台内核版本是否一致 —— 版本分叉会让"同一套参数在四台行为一致"这个前提失效。
   const versions = useMemo(() => {
@@ -70,7 +73,7 @@ export default function Kernel() {
     <Box>
       <Stack direction="row" sx={{ mb: 1, alignItems: 'center' }}>
         <Typography variant="body2" color="text.secondary" sx={{ flex: 1 }}>
-          数据直接取自四台节点上运行中的 Xray（配置文件 + 内核 StatsService），缓存 60 秒。
+          共 {nodes.length} 个节点 · 数据来自 Xray 配置及 StatsService，每 2 分钟刷新。
         </Typography>
         <Button size="small" startIcon={<RefreshRoundedIcon />} disabled={isFetching}
           onClick={() => refetch()}>
@@ -79,22 +82,20 @@ export default function Kernel() {
       </Stack>
 
       {/* ── 密钥独立性:这一页的核心断言 ───────────────────────────────── */}
-      <Card sx={{ borderLeft: 6, borderColor: a?.keys_distinct ? 'success.main' : 'error.main' }}>
+      <Card sx={{ borderLeft: 6, borderColor: verified ? 'success.main' : reused ? 'error.main' : 'warning.main' }}>
         <CardContent>
           <Stack direction="row" spacing={1.5} sx={{ alignItems: 'flex-start' }}>
-            {a?.keys_distinct
+            {verified
               ? <VerifiedUserRoundedIcon color="success" />
-              : <ReportProblemRoundedIcon color="error" />}
+              : <ReportProblemRoundedIcon color={reused ? "error" : "warning"} />}
             <Box sx={{ flex: 1 }}>
               <Typography variant="h6" sx={{ fontWeight: 800 }}>
-                {a?.keys_distinct ? '密钥独立性：四台互不相同' : '密钥独立性：存在复用，必须立即处置'}
+                {verified ? '未发现跨节点密钥复用' : reused ? '发现密钥复用，请立即检查' : '密钥独立性待核验'}
               </Typography>
               <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5 }}>
-                {a?.keys_distinct
-                  ? '每台节点的 ML-KEM-768 密钥与 REALITY 私钥各自独立，任何一台被攻破都不会波及其余三台。'
-                  : '以下节点共用了同一把密钥，其中一台被攻破即等于全部被攻破：'}
+                {verified ? '已采集节点的密钥指纹没有重复。' : reused ? '请核对下方重复的密钥指纹。' : '采集结果不完整，暂时无法确认全部节点。'}
               </Typography>
-              {!a?.keys_distinct && (
+              {reused && (
                 <Box sx={{ mt: 1 }}>
                   {Object.entries(a?.shared_keys ?? {}).map(([fp, codes]) => (
                     <Alert key={fp} severity="error" sx={{ mt: 0.5 }}>
@@ -104,10 +105,10 @@ export default function Kernel() {
                 </Box>
               )}
               <Stack direction="row" spacing={1} sx={{ mt: 1.5, flexWrap: 'wrap' }} useFlexGap>
-                <Chip size="small" color={a?.nodes_ok === a?.nodes_total ? 'success' : 'warning'}
+                <Chip size="small" color={complete ? 'success' : 'warning'}
                   label={`节点采集 ${a?.nodes_ok ?? 0}/${a?.nodes_total ?? 0}`} />
                 <Chip size="small"
-                  color={(a?.post_quantum_nodes?.length ?? 0) === (a?.nodes_total ?? 0) ? 'success' : 'error'}
+                  color={!complete ? 'warning' : (a?.post_quantum_nodes?.length ?? 0) === (a?.nodes_total ?? 0) ? 'success' : 'error'}
                   label={`后量子 ML-KEM-768：${a?.post_quantum_nodes?.length ?? 0}/${a?.nodes_total ?? 0} 台已启用`} />
                 {versions.length > 1 && (
                   <Chip size="small" color="warning"
@@ -161,7 +162,7 @@ export default function Kernel() {
 
       {/* ── 内核计量 ───────────────────────────────────────────────────── */}
       <Section title="内核计量"
-        hint="流量直接向各节点的 StatsService 取数，不经任何中间账本。在线情况不用内核的 statsUserOnline——实测该计数恒为 0，而同期各节点实际有 20~73 条已建立连接，故改为直接测量。">
+        hint="流量来自各节点的 StatsService，连接数按已建立的连接统计。">
         <Table size="small">
           <TableHead>
             <TableRow>
@@ -182,12 +183,12 @@ export default function Kernel() {
                   <TableCell>{(n.version ?? '').split(' ')[1] ?? '—'}</TableCell>
                   <TableCell>
                     <Chip size="small" color={n.active === 'active' ? 'success' : 'error'}
-                      label={n.active ?? '未知'} />
+                      label={n.active === 'active' ? '运行中' : n.active ?? '未知'} />
                   </TableCell>
                   <TableCell align="right">{fmt(ib.up)}</TableCell>
                   <TableCell align="right">{fmt(ib.down)}</TableCell>
-                  <TableCell align="right">{n.stats?.established ?? 0}</TableCell>
-                  <TableCell align="right">{n.stats?.client_ips ?? 0}</TableCell>
+                  <TableCell align="right">{n.stats?.established ?? '—'}</TableCell>
+                  <TableCell align="right">{n.stats?.client_ips ?? '—'}</TableCell>
                   <TableCell>
                     <Typography variant="caption">{n.started || '—'}</Typography>
                   </TableCell>

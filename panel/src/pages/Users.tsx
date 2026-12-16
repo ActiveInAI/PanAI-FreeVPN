@@ -20,7 +20,7 @@ import BulkRegister from '../components/BulkRegister';
 export default function Users() {
   const canWrite = useCanWrite();
   const canToggle = useCanWrite('account');
-  const { data, isLoading } = useUsers();
+  const { data, isLoading, isError } = useUsers();
   const create = useCreateUser();
   const del = useDeleteUser();
   const update = useUpdateUser();
@@ -38,6 +38,7 @@ export default function Users() {
   }, [qrUser]);
 
   const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState('');
   const [bulkOpen, setBulkOpen] = useState(false);
   const [form, setForm] = useState({ name: '', comment: '', role: 'business', usage_limit_GB: '', package_days: '' });
   const [toast, setToast] = useState<{ msg: string; sev: 'success' | 'error' } | null>(null);
@@ -174,9 +175,10 @@ export default function Users() {
 
   return (
     <Box>
-      <Stack direction="row" sx={{ justifyContent: 'space-between', alignItems: 'center', mb: 2 }}>
-        <Typography variant="h5">用户管理</Typography>
-        <Stack direction="row" spacing={1}>
+      <Stack direction="row" sx={{ justifyContent: 'space-between', alignItems: 'center', mb: 2, flexWrap: 'wrap', gap: 1 }}>
+        <TextField label="搜索用户、角色或备注" size="small" type="search" sx={{ width: { xs: '100%', sm: 300 } }}
+          value={query} onChange={e => setQuery(e.target.value)} />
+        <Stack direction="row" spacing={1} sx={{ flexWrap: 'wrap' }}>
           <Button variant="outlined" startIcon={<AssignmentIndRoundedIcon />}
                   disabled={!canWrite} onClick={() => setBulkOpen(true)}>
             批量登记归属
@@ -186,11 +188,14 @@ export default function Users() {
           </Button>
         </Stack>
       </Stack>
+      {isError && <Alert severity="error" sx={{ mb: 2 }}>读取用户列表失败，请稍后重试。</Alert>}
       <BulkRegister open={bulkOpen} onClose={() => setBulkOpen(false)} users={data ?? []} />
       <Card>
         <DataGrid
-          rows={(data ?? []).map((u) => ({ id: u.uuid, ...u }))}
+          rows={(data ?? []).filter(u => [u.name, u.role, u.comment].some(v =>
+            (v ?? '').toLowerCase().includes(query.trim().toLowerCase()))).map((u) => ({ id: u.uuid, ...u }))}
           columns={cols}
+          localeText={{ noRowsLabel: query.trim() ? '没有匹配的用户' : '暂无用户', columnMenuLabel: '列菜单' }}
           loading={isLoading}
           autoHeight
           pageSizeOptions={[10, 25, 50]}

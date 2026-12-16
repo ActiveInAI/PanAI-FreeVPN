@@ -288,13 +288,14 @@ export default function Devices() {
       <Card>
         <CardContent>
           <TextField
-            fullWidth size="small" placeholder="搜索:名称 / 归属人 / 设备 / IP / 客户端"
+            fullWidth size="small" type="search" label="搜索账号、归属、设备、IP 或客户端"
             value={q} onChange={(e) => { setQ(e.target.value); setPage(0); }}
             slotProps={{ input: { startAdornment: (
               <InputAdornment position="start"><SearchRoundedIcon fontSize="small" /></InputAdornment>
             ) } }}
             sx={{ mb: 2 }}
           />
+          <Box sx={{ overflowX: 'auto' }}>
           <Table size="small">
             <TableHead>
               <TableRow>
@@ -446,11 +447,12 @@ export default function Devices() {
               })}
             </TableBody>
           </Table>
+          </Box>
           <TablePagination component="div" count={filtered.length} page={currentPage}
             rowsPerPage={rowsPerPage} rowsPerPageOptions={[25, 50, 100]}
             onPageChange={(_, next) => setPage(next)}
             onRowsPerPageChange={(e) => { setRowsPerPage(Number(e.target.value)); setPage(0); }}
-            labelRowsPerPage="每页账号"
+            labelRowsPerPage="每页"
             labelDisplayedRows={({ from, to, count }) => `${from}–${to} / ${count}`}
             getItemAriaLabel={(type) => ({ first: '首页', last: '末页', next: '下一页', previous: '上一页' })[type]} />
           {!isLoading && !filtered.length && (

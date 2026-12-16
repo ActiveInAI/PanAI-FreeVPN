@@ -1,14 +1,14 @@
 import { useState } from 'react';
 import {
   Box, Card, CardContent, Typography, Stack, Chip, Grid, Avatar, Button, Alert,
-  TextField, FormControlLabel, Checkbox, Divider, CircularProgress, Link,
-  ToggleButton, ToggleButtonGroup, MenuItem,
+  TextField, FormControlLabel, Checkbox, Divider, CircularProgress,
+  ToggleButton, ToggleButtonGroup, MenuItem, Dialog, DialogActions, DialogContent, DialogTitle, LinearProgress,
 } from '@mui/material';
-import RouterRoundedIcon from '@mui/icons-material/RouterRounded';
-import ShieldRoundedIcon from '@mui/icons-material/ShieldRounded';
+import RefreshRoundedIcon from '@mui/icons-material/RefreshRounded';
+import { Link as RouterLink } from 'react-router-dom';
 import ShoppingCartRoundedIcon from '@mui/icons-material/ShoppingCartRounded';
 import RocketLaunchRoundedIcon from '@mui/icons-material/RocketLaunchRounded';
-import { useCanWrite, useAdmins, useStartDeploy, useDeployStatus, useNodeTraffic,
+import { useKernel, useCanWrite, useAdmins, useStartDeploy, useDeployStatus, useNodeTraffic,
   useAlertConfig, useSetWatch } from '../lib/api';
 import { useEncryptionFacts } from '../lib/facts';
 import { GOLD_GRADIENT } from '../theme';
@@ -18,10 +18,12 @@ const BANDWAGON_AFFILIATE_URL = 'https://bandwagonhost.com/aff.php?aff=81547';
 const NODE_CODE_RE = /^[A-Z]{3}-[A-Z0-9]{3}-A[0-9]+$/;
 
 export function Admins() {
-  const { data } = useAdmins();
+  const { data, isLoading, isError } = useAdmins();
+  if (isLoading) return <LinearProgress />;
+  if (isError) return <Alert severity="error">无法读取管理员列表</Alert>;
+  if (!data?.length) return <Alert severity="info">暂无管理员记录</Alert>;
   return (
     <Box>
-      <Typography variant="h5" sx={{ mb: 2 }}>管理员</Typography>
       <Grid container spacing={2}>
         {(data ?? []).map((a, i) => (
           <Grid size={{ xs: 12, sm: 6, md: 4 }} key={a.uuid ?? i}>
@@ -63,10 +65,9 @@ const SOURCE_LABEL: Record<string, string> = {
   none: '用量未接',
 };
 
-function AutoDeployCard() {
+function AutoDeployCard({ jobId, setJobId }: { jobId: string | null; setJobId: (id: string) => void }) {
   const canWrite = useCanWrite();
   const start = useStartDeploy();
-  const [jobId, setJobId] = useState<string | null>(null);
   const status = useDeployStatus(jobId);
   const [f, setF] = useState({
     node_code: '', label: '', country: '', sni: 'www.apple.com', port: '443',
@@ -74,8 +75,10 @@ function AutoDeployCard() {
   });
   const [confirmed, setConfirmed] = useState(false);
   const [register, setRegister] = useState(true);
-  const set = (k: keyof typeof f) => (e: React.ChangeEvent<HTMLInputElement>) =>
-    setF({ ...f, [k]: e.target.value });
+  const set = (k: keyof typeof f) => (e: React.ChangeEvent<HTMLInputElement>) => {
+    setConfirmed(false);
+    setF({ ...f, ...(k === 'provider' ? { api_key: '', root_password: '', veid: '', ip: '' } : {}), [k]: e.target.value });
+  };
 
   const phase = status.data?.status; // queued | running | done | undefined
   const busy = start.isPending || (!!jobId && phase !== 'done');
@@ -89,6 +92,7 @@ function AutoDeployCard() {
   const canSubmit = canWrite && confirmed && codeOk && credsOk && !busy;
 
   const onSubmit = () => {
+    if (!canSubmit) return;
     start.mutate(
       {
         node_code: f.node_code.toUpperCase(),
@@ -104,21 +108,19 @@ function AutoDeployCard() {
         root_password: f.root_password,
         register,
       },
-      { onSuccess: (job) => setJobId(job.job_id) },
+      { onSuccess: (job) => { setJobId(job.job_id); setConfirmed(false); setF(prev => ({ ...prev, api_key: '', root_password: '' })); } },
     );
   };
 
   return (
-    <Card sx={{ mb: 2 }}>
-      <CardContent>
-        <Typography variant="h6" sx={{ mb: 0.5 }}>自动部署新节点</Typography>
+    <Box sx={{ pt: 1 }}>
         <Typography variant="body2" color="text.secondary" sx={{ mb: 1.5 }}>
           {isKuroit
-            ? 'Kuroit 没有任何 API。请先在其网页控制台把系统重装为 Debian 12，记下重装后的 root 密码，再填入下方 —— 面板只接管 SSH 部署这一半。'
-            : 'KiwiVM 不支持 API 开机，只接管「重装 → 部署」。买机器请走返佣链接，回填 VEID / API key 后一键部署。'}
+            ? '请先在 Kuroit 控制台重装 Debian 12，再使用 SSH 部署。'
+            : '请填写待重装的 KiwiVM 实例信息。确认目标机器后再提交。'}
         </Typography>
 
-        <Stack direction="row" spacing={1} sx={{ mb: 2, alignItems: 'center' }}>
+        <Stack direction="row" spacing={1} sx={{ mb: 2, flexWrap: 'wrap', alignItems: 'center' }}>
           <TextField select size="small" label="供应商" sx={{ minWidth: 210 }}
             value={f.provider} onChange={set('provider')}>
             <MenuItem value="kiwivm">搬瓦工 KiwiVM · 有厂商 API</MenuItem>
@@ -129,14 +131,14 @@ function AutoDeployCard() {
               variant="outlined" startIcon={<ShoppingCartRoundedIcon />}
               href={BANDWAGON_AFFILIATE_URL} target="_blank" rel="noopener"
             >
-              ① 购买搬瓦工 VPS（返佣链接）
+              购买搬瓦工 VPS（返佣链接）
             </Button>
           )}
         </Stack>
 
         <Grid container spacing={1.5}>
           <Grid size={{ xs: 12, sm: 4 }}>
-            <TextField fullWidth size="small" label="② 节点代码" placeholder="USA-LAX-A1"
+            <TextField fullWidth size="small" label="节点代码" placeholder="USA-LAX-A1"
               value={f.node_code} onChange={set('node_code')}
               error={!!f.node_code && !codeOk}
               helperText={!!f.node_code && !codeOk ? '格式：USA-LAX-A1' : ' '} />
@@ -158,27 +160,27 @@ function AutoDeployCard() {
           </Grid>
           {isKuroit ? (
             <>
-              <Grid size={{ xs: 6, sm: 3 }}>
-                <TextField fullWidth size="small" label="③ 服务器 IP" placeholder="203.0.113.10"
+              <Grid size={{ xs: 6, sm: 4 }}>
+                <TextField fullWidth size="small" label="服务器 IP" placeholder="203.0.113.10"
                   value={f.ip} onChange={set('ip')} helperText=" " />
               </Grid>
-              <Grid size={{ xs: 3, sm: 1 }}>
+              <Grid size={{ xs: 6, sm: 2 }}>
                 <TextField fullWidth size="small" label="SSH 端口"
                   value={f.ssh_port} onChange={set('ssh_port')} helperText=" " />
               </Grid>
-              <Grid size={{ xs: 3, sm: 2 }}>
-                <TextField fullWidth size="small" type="password" label="重装后 root 密码"
+              <Grid size={{ xs: 12, sm: 6 }}>
+                <TextField fullWidth size="small" type="password" autoComplete="new-password" label="重装后 root 密码"
                   value={f.root_password} onChange={set('root_password')} helperText=" " />
               </Grid>
             </>
           ) : (
             <>
               <Grid size={{ xs: 6, sm: 3 }}>
-                <TextField fullWidth size="small" label="③ KiwiVM VEID"
+                <TextField fullWidth size="small" label="KiwiVM VEID"
                   value={f.veid} onChange={set('veid')} helperText=" " />
               </Grid>
               <Grid size={{ xs: 6, sm: 3 }}>
-                <TextField fullWidth size="small" type="password" label="③ KiwiVM API key"
+                <TextField fullWidth size="small" type="password" autoComplete="new-password" label="KiwiVM API key"
                   value={f.api_key} onChange={set('api_key')} helperText=" " />
               </Grid>
             </>
@@ -214,9 +216,7 @@ function AutoDeployCard() {
         {start.isError && (
           <Alert severity="error" sx={{ mt: 1.5 }}>
             提交失败：{(start.error as Error)?.message ?? '未知错误'}
-            <Typography variant="caption" sx={{ display: 'block', mt: 0.5 }}>
-              若是 404，说明后端 <code>/deploy/kiwivm</code> 端点尚未在 9009 后端实现。
-            </Typography>
+
           </Alert>
         )}
         {!!jobId && phase !== 'done' && (
@@ -236,75 +236,140 @@ function AutoDeployCard() {
         )}
         <Divider sx={{ mt: 2 }} />
         <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 1 }}>
-          <Link href={BANDWAGON_AFFILIATE_URL} target="_blank" rel="noopener">返佣链接</Link>
-          {' '}aff=81547。凭据仅用于本次部署请求；重装生成的 root 密码为瞬时值，不落库。
+          仅在确认目标机器后填写部署凭据。关闭窗口会清空输入内容。
         </Typography>
-      </CardContent>
-    </Card>
+    </Box>
   );
 }
 
 export function Nodes() {
-  const enc = useEncryptionFacts();
   const traffic = useNodeTraffic();
-  const nodes = traffic.data?.nodes ?? [];
+  const kernel = useKernel();
+  const canDeploy = useCanWrite();
+  const [jobId, setJobId] = useState<string | null>(null);
+  const [deploy, setDeploy] = useState(false);
+  const [addresses, setAddresses] = useState(false);
+  const [attention, setAttention] = useState(false);
+  const busy = traffic.isFetching || kernel.isFetching;
+  const nodes = (traffic.data?.nodes ?? []).map(t => {
+    const matches = kernel.data?.nodes?.filter(k => k.code === t.code) ?? [];
+    const k = !kernel.isError && matches.length === 1 && matches[0].ok !== false ? matches[0] : undefined;
+    const ports = [...new Set((k?.inbounds ?? []).filter(i => i.protocol === 'vless' && i.port).map(i => i.port))];
+    const running = k?.active === 'active';
+    const pct = t.quota_gb && t.quota_gb > 0 && t.used_gb != null
+      ? Math.max(0, t.used_gb / t.quota_gb * 100) : null;
+    const issue = !!t.low || !!t.error || pct == null || t.remaining_gb == null ||
+      !t.vless_encryption || !t.transport_security || !ports.length || !running;
+    return { t, k, ports, running, pct, issue };
+  });
+  const alerts = nodes.filter(n => n.issue);
+  const shown = attention ? alerts : nodes;
+  const loaded = !!traffic.data && !traffic.isError;
+  const summary = [
+    ['已配置节点', loaded ? nodes.length : '—'],
+    ['内核运行中', loaded && !kernel.isLoading && !kernel.isError ? nodes.filter(n => n.running).length : '—'],
+    ['流量预警', loaded ? nodes.filter(n => n.t.low).length : '—'],
+    ['待检查', loaded && !kernel.isLoading ? alerts.length : '—'],
+  ] as const;
+
   return (
     <Box>
-      <Typography variant="h5" sx={{ mb: 1 }}>节点 / 加密</Typography>
-      <Alert severity="info" icon={<ShieldRoundedIcon />} sx={{ mb: 2 }}>
-        节点清单来自服务端配置；本页的“已配置”不等同于在线探活，实时连接请到「设备与连接」查看。
-      </Alert>
-      {traffic.isError && <Alert severity="error" sx={{ mb: 2 }}>节点数据读取失败：{(traffic.error as Error).message}</Alert>}
-      <AutoDeployCard />
-      <Grid container spacing={2}>
-        {nodes.map((t) => {
-          const rem = t.remaining_gb;
-          const low = !!t.low;
-          const pct = t.quota_gb && t.used_gb != null
-            ? Math.min(100, Math.round((t.used_gb / t.quota_gb) * 100)) : null;
-          return (
-          <Grid size={{ xs: 12, sm: 6, md: 4 }} key={t.address}>
-            <Card sx={low ? { border: '1px solid', borderColor: 'warning.main' } : undefined}><CardContent>
-              <Stack direction="row" spacing={2} sx={{ alignItems: 'center', mb: 1 }}>
-                <Avatar variant="rounded" sx={{ background: GOLD_GRADIENT, color: '#1a1205' }}>
-                  <RouterRoundedIcon />
-                </Avatar>
-                <Box>
-                  <Typography sx={{ fontWeight: 700 }}>{flagOf(t.code)} {t.code}</Typography>
-                  <Typography variant="caption" color="text.secondary">
-                    {t.label} · {t.address}:{enc.port}
-                  </Typography>
+      <Stack direction="row" sx={{ mb: 2, gap: 1, alignItems: 'center', flexWrap: 'wrap' }}>
+        <Box sx={{ flex: '1 1 210px' }}>
+          <Typography variant="h6">节点概览</Typography>
+          <Typography variant="body2" color="text.secondary">
+            {traffic.dataUpdatedAt ? '流量读取于 ' + new Date(traffic.dataUpdatedAt).toLocaleTimeString('zh-CN') : '等待读取流量'}
+            {' · '}每 5 分钟刷新
+          </Typography>
+        </Box>
+        <Button variant="outlined" disabled={busy} startIcon={<RefreshRoundedIcon />}
+          onClick={() => { void traffic.refetch(); void kernel.refetch(); }}>{busy ? '刷新中' : '刷新'}</Button>
+        <Button variant="contained" disabled={!canDeploy} startIcon={<RocketLaunchRoundedIcon />}
+          sx={{ display: !canDeploy ? { xs: 'none', sm: 'inline-flex' } : 'inline-flex' }}
+          onClick={() => setDeploy(true)}>{jobId ? '查看部署任务' : '部署新节点'}</Button>
+      </Stack>
+      {!canDeploy && <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
+        当前管理权限不含节点部署。
+      </Typography>}
+      {deploy && canDeploy && <Dialog open fullWidth maxWidth="md" aria-labelledby="deploy-title" onClose={() => setDeploy(false)}>
+        <DialogTitle id="deploy-title">部署新节点</DialogTitle>
+        <DialogContent><AutoDeployCard jobId={jobId} setJobId={setJobId} /></DialogContent>
+        <DialogActions><Button onClick={() => setDeploy(false)}>关闭</Button></DialogActions>
+      </Dialog>}
+      {traffic.isError && <Alert severity="error" sx={{ mb: 2 }}>节点流量读取失败。已有数据可能过期，请重试。</Alert>}
+      {kernel.isError && <Alert severity="warning" sx={{ mb: 2 }}>内核状态读取失败，暂时无法确认运行状态和端口。</Alert>}
+      <Card sx={{ mb: 2, display: 'grid', gridTemplateColumns: { xs: 'repeat(2,1fr)', sm: 'repeat(4,1fr)' } }}>
+        {summary.map(([label, value], i) => (
+          <Box key={label} sx={{ px: 2.5, py: 2, borderLeft: 1, borderColor: 'divider' }}>
+            <Typography variant="body2" color="text.secondary">{label}</Typography>
+            <Typography variant="h4" sx={{ mt: .5, fontVariantNumeric: 'tabular-nums',
+              color: typeof value === 'number' && value > 0 && i > 0 ? (i === 1 ? 'success.main' : 'warning.main') : 'text.primary' }}>
+              {value}
+            </Typography>
+          </Box>
+        ))}
+      </Card>
+      <Stack direction="row" sx={{ mb: 1.5, alignItems: 'center', flexWrap: 'wrap', gap: 1 }}>
+        <ToggleButtonGroup size="small" exclusive value={attention ? 'issues' : 'all'} aria-label="节点筛选"
+          onChange={(_, v) => { if (v) setAttention(v === 'issues'); }}>
+          <ToggleButton value="all">全部节点</ToggleButton>
+          <ToggleButton value="issues">待检查</ToggleButton>
+        </ToggleButtonGroup>
+        <Button size="small" sx={{ ml: 'auto' }} aria-pressed={addresses}
+          onClick={() => setAddresses(!addresses)}>{addresses ? '隐藏地址' : '显示地址'}</Button>
+      </Stack>
+      {busy && <LinearProgress sx={{ mb: 1 }} />}
+      <Box sx={{ display: 'grid', gap: 2, gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 315px), 1fr))' }}>
+        {shown.map(({ t, k, ports, running, pct }) => (
+          <Card component="article" key={t.code} sx={{ borderColor: t.low ? 'warning.main' : 'divider' }}>
+            <CardContent>
+              <Stack direction="row" sx={{ alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
+                <Box sx={{ flex: 1 }}>
+                  <Typography variant="h6">{flagOf(t.code)} {t.code}</Typography>
+                  <Typography variant="body2" color="text.secondary">{t.label}</Typography>
                 </Box>
+                <Chip size="small" variant="outlined" color={running ? 'success' : 'warning'}
+                  label={running ? '内核运行中' : k?.active ? '内核未运行' : kernel.isLoading ? '读取中' : '内核未知'} />
               </Stack>
-              <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap' }}>
-                <Chip size="small" color="info" variant="outlined" label="已配置" />
-                <Chip size="small" color={t.vless_encryption ? 'primary' : 'error'} variant="outlined"
+              {addresses && <Typography variant="body2" sx={{ mt: 1, fontFamily: 'monospace', overflowWrap: 'anywhere' }}>{t.address}</Typography>}
+              <Divider sx={{ my: 2 }} />
+              <Stack direction="row" sx={{ alignItems: 'center', justifyContent: 'space-between' }}>
+                <Typography variant="body2" color="text.secondary">剩余流量</Typography>
+                {t.low && <Chip size="small" color="warning" label="流量预警" />}
+              </Stack>
+              <Typography variant="h5" sx={{ my: .75, fontVariantNumeric: 'tabular-nums' }}>
+                {t.remaining_gb == null ? '—' : t.remaining_gb.toLocaleString('zh-CN') + ' GB'}
+                {t.quota_gb != null && <Typography component="span" variant="body2" color="text.secondary"> / {t.quota_gb.toLocaleString('zh-CN')} GB</Typography>}
+              </Typography>
+              {pct == null ? <Box sx={{ height: 7, bgcolor: 'divider', borderRadius: 1 }} /> : <LinearProgress aria-label={t.code + ' 已用流量'} variant="determinate" value={Math.min(100, pct)}
+                color={t.low ? 'warning' : 'primary'} sx={{ height: 7, borderRadius: 1, bgcolor: 'divider' }} />}
+              <Typography variant="caption" color="text.secondary">
+                {t.error ? '用量查询失败' : pct == null ? '暂无用量数据' : '已用 ' + Number(pct.toFixed(1)) + '%'}
+                {' · '}{SOURCE_LABEL[t.source ?? 'none'] ?? t.source}
+              </Typography>
+              <Box sx={{ my: 1.5 }}>
+                <KV k="VLESS 端口" v={ports.join(' / ') || '未获取'} />
+                <KV k="已建立连接" v={String(k?.stats?.established ?? '—')} />
+                <KV k="供应商" v={PROVIDER_LABEL[t.provider ?? ''] ?? t.provider ?? '未标注'} />
+              </Box>
+              <Stack direction="row" sx={{ gap: .75, flexWrap: 'wrap' }}>
+                <Chip size="small" color={t.vless_encryption ? 'primary' : 'warning'} variant="outlined"
                   label={t.vless_encryption ? 'VLESS Encryption' : '加密参数缺失'} />
-                <Chip size="small" variant="outlined"
-                  label={t.transport_security === 'reality' ? 'REALITY' : '传输安全未标注'} />
-                {rem != null && (
-                  <Chip size="small" color={low ? 'warning' : 'default'}
-                    variant={low ? 'filled' : 'outlined'}
-                    label={`剩余 ${rem}GB${t.quota_gb ? ` / ${t.quota_gb}GB` : ''}${pct != null ? ` · 已用 ${pct}%` : ''}`} />
-                )}
-                {rem == null && <Chip size="small" color="warning" variant="outlined"
-                  label={t.error ? '用量查询失败' : '用量未接'} />}
+                <Chip size="small" variant="outlined" label={t.transport_security?.toUpperCase() || '传输安全未标注'} />
               </Stack>
-              <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap', mt: 1 }}>
-                <Chip size="small" variant="outlined" sx={{ opacity: 0.75 }}
-                  label={PROVIDER_LABEL[t.provider ?? ''] ?? `供应商:${t.provider ?? '未标注'}`} />
-                <Chip size="small" variant="outlined" sx={{ opacity: 0.75 }}
-                  label={SOURCE_LABEL[t.source ?? 'none'] ?? t.source} />
-              </Stack>
-            </CardContent></Card>
-          </Grid>
-        );})}
-        {!traffic.isLoading && !traffic.isError && !nodes.length && (
-          <Grid size={12}>
-            <Alert severity="warning">服务端没有返回任何节点配置。</Alert>
-          </Grid>
-        )}
-      </Grid>
+            </CardContent>
+          </Card>
+        ))}
+      </Box>
+      {loaded && !busy && !shown.length && <Alert severity="info">{nodes.length ? '暂无待检查节点' : '尚未配置节点'}</Alert>}
+      <Stack direction="row" sx={{ mt: 2, flexWrap: 'wrap', alignItems: 'center', gap: 1 }}>
+        <Typography variant="body2" color="text.secondary" sx={{ flex: '1 1 240px' }}>
+          内核状态来自服务进程，线路可用性需另行验证。
+        </Typography>
+        <Button component={RouterLink} to="/devices">设备与连接</Button>
+        <Button component={RouterLink} to="/quota">每节点配额</Button>
+        <Button component={RouterLink} to="/kernel">内核详情</Button>
+      </Stack>
     </Box>
   );
 }
@@ -329,15 +394,13 @@ export function Settings() {
   const w = cfg.data?.network_watch;
   return (
     <Box>
-      <Typography variant="h5" sx={{ mb: 2 }}>设置</Typography>
       <Grid container spacing={2}>
         <Grid size={{ xs: 12 }}>
           <Card sx={{ borderLeft: 6, borderColor: w?.action === 'kick' ? 'error.main' : 'warning.main' }}>
             <CardContent>
               <Typography variant="h6" sx={{ mb: 0.5 }}>入网策略 · 违规处置</Typography>
               <Typography variant="body2" color="text.secondary" sx={{ mb: 1.5 }}>
-                作用范围与判据是策略本身，只能在服务端配置里改；这里只调
-                <strong>抓到之后怎么处置</strong>——运营节奏该随时可调，谁受约束不该在下拉框里被改掉。
+                此处可调整违规处置方式与触发次数。适用范围和判定条件由服务端配置。
               </Typography>
               <Stack direction="row" spacing={1} sx={{ mb: 2, flexWrap: 'wrap' }} useFlexGap>
                 <Chip size="small" label={`作用范围 ${w?.groups ?? '—'} 个职能组`} />

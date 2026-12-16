@@ -228,6 +228,7 @@ export default function Audit() {
               </Typography>)}
 
           {tab === 1 && (
+            <Box sx={{ overflowX: 'auto' }}>
             <Table size="small">
               <TableHead>
                 <TableRow>
@@ -281,9 +282,11 @@ export default function Audit() {
                 })}
               </TableBody>
             </Table>
+            </Box>
           )}
 
           {tab === 2 && (
+            <Box sx={{ overflowX: 'auto' }}>
             <Table size="small">
               <TableHead>
                 <TableRow>
@@ -314,6 +317,7 @@ export default function Audit() {
                 )}
               </TableBody>
             </Table>
+            </Box>
           )}
         </CardContent>
       </Card>

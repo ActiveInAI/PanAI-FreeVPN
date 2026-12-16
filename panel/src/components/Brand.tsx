@@ -42,8 +42,8 @@ export function BrandWordmark({ collapsed = false }: { collapsed?: boolean }) {
           >
             Arch-GPT VPN
           </Typography>
-          <Typography sx={{ fontSize: '.62rem', color: 'text.secondary', letterSpacing: '.18em' }}>
-            SECURE · FAST · QUANTUM
+          <Typography sx={{ fontSize: '.64rem', color: 'text.secondary', letterSpacing: '.08em' }}>
+            网络管理控制台
           </Typography>
         </Box>
       )}

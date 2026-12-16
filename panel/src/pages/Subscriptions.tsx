@@ -95,13 +95,14 @@ export default function Subscriptions() {
       <Card>
         <CardContent>
           <TextField
-            fullWidth size="small" placeholder="搜索用户"
+            fullWidth size="small" type="search" label="搜索用户、角色或备注"
             value={q} onChange={(e) => setQ(e.target.value)}
             slotProps={{ input: { startAdornment: (
               <InputAdornment position="start"><SearchRoundedIcon fontSize="small" /></InputAdornment>
             ) } }}
             sx={{ mb: 2 }}
           />
+          <Box sx={{ overflowX: 'auto' }}>
           <Table size="small">
             <TableHead>
               <TableRow>
@@ -159,6 +160,7 @@ export default function Subscriptions() {
               ))}
             </TableBody>
           </Table>
+          </Box>
         </CardContent>
       </Card>
 
