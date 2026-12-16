@@ -12,7 +12,7 @@ spec = importlib.util.spec_from_file_location('rpc_authority', Path(__file__).wi
 authority = importlib.util.module_from_spec(spec);spec.loader.exec_module(authority)
 MAX_HEADER = 4096
 MAX_PAYLOAD = 256 * 1024 * 1024
-CALLERS = {'LAX': '93.179.112.188', 'IAD': '45.11.230.84', 'AKL':'194.5.147.41'}
+CALLERS = {'LAX': '192.0.2.231', 'IAD': '192.0.2.232', 'AKL':'192.0.2.233'}
 WRITERS = ('LAX', 'IAD')
 COMMAND = 'panai-ha-rpc-v1'
 

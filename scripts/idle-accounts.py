@@ -21,10 +21,10 @@
 
 import argparse, hashlib, json, subprocess, sys
 
-NODES = [("USA-LAX-A1", "93.179.112.188", "id_ed25519"),
-         ("NZL-AKL-A1", "194.5.147.41", "freevpn_admin"),
-         ("USA-IAD-A1", "45.11.230.84", "freevpn_admin")]
-PANEL = "93.179.112.188"
+NODES = [("USA-LAX-A1", "192.0.2.231", "id_ed25519"),
+         ("NZL-AKL-A1", "192.0.2.233", "freevpn_admin"),
+         ("USA-IAD-A1", "192.0.2.232", "freevpn_admin")]
+PANEL = "192.0.2.231"
 HOME = "/home/insome"
 
 # 远端取数。注意 -pattern 的值经 argv 传给 xray,**不经 shell** ——

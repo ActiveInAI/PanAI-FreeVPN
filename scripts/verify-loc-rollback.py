@@ -11,9 +11,9 @@ import shlex
 import subprocess
 import sys
 
-NODES = [('A1', '93.179.112.188', 10828), ('NZL', '194.5.147.41', 10848), ('IAD', '45.11.230.84', 10858),
-         ('NZ', '194.5.147.41', 10848)]
-DOMAIN = 'sub.ko.tw.cn'
+NODES = [('A1', '192.0.2.231', 10828), ('NZL', '192.0.2.233', 10848), ('IAD', '192.0.2.232', 10858),
+         ('NZ', '192.0.2.233', 10848)]
+DOMAIN = 'sub.vpn-origin.example'
 TEST_ACCOUNT = '服务器专用-006'
 
 

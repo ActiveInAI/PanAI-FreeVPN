@@ -106,8 +106,8 @@ from tray_observation import (
 
 # 面板宿主机。它恰好也是 USA-LAX-A1,但这是**两个概念**:节点清单是推导出来的,
 # 面板地址是固定的运维入口。混在一起写死,就分不清哪个 IP 该随节点增减而变。
-PANEL_HOST = "93.179.112.188"
-PANEL_URL = f"https://{PANEL_HOST}:8443/"
+PANEL_HOST = "192.0.2.231"
+PANEL_URL = "https://vpn.arch-gpt.com/"
 
 
 def load_nodes():
@@ -174,6 +174,7 @@ class ArchITokenVPNTray:
         self.identity_alert = False
         self.node_reachable = {}        # code -> bool/None，节点专用代理的真实出口核验
         self.webrtc_server = None
+        self.settings_window = None
         self.dot_pixbufs = {}
         self.install_theme()
         self.ensure_webrtc_server()
@@ -691,12 +692,15 @@ class ArchITokenVPNTray:
         return pixbuf
 
     def rebuild_menu(self):
+        if self.settings_window is not None:
+            self.settings_window.refresh(NODES)
         for child in self.menu.get_children():
             self.menu.remove(child)
 
         can_switch = self.active_operation is None
         self.append_item('<b>Arch-GPT-VPN 控制台</b>', markup=True)
         self.append_status_item(self.connection_level, self.connection_text, sensitive=False)
+        self.append_item("打开设置…", self.open_settings)
         route_sources = {
             "pinned": "均衡器已固定", "auto": "均衡器自动选择",
             "config-pin": "自动入口配置已固定", "config": "按本机配置推断",
@@ -1404,8 +1408,20 @@ class ArchITokenVPNTray:
     def open_config(self, widget):
         subprocess.Popen(["gnome-terminal", "--", "bash", "-c", "sudo nano /etc/xray-client/config.json; read -p '按回车关闭...'"])
     
+    def open_settings(self, widget):
+        if self.settings_window is None:
+            from tray_settings import SettingsWindow
+            self.settings_window = SettingsWindow(self, NODES)
+            self.settings_window.connect("destroy", self._settings_closed)
+        self.settings_window.refresh(NODES)
+        self.settings_window.show_all()
+        self.settings_window.present()
+
+    def _settings_closed(self, window):
+        if self.settings_window is window:
+            self.settings_window = None
+
     def open_panel_web(self, widget):
-        # 新的统一管理面板(Arch-GPT-VPN,节点 93,取代已退役的本机 8770)
         subprocess.Popen(["xdg-open", PANEL_URL])
 
     def open_log(self, widget):

@@ -1,4 +1,4 @@
-"""Point the node-certificate (sub.ko.tw.cn) challenge location away from the offline primary. argv: local | via-iad"""
+"""Point the node-certificate (sub.vpn-origin.example) challenge location away from the offline primary. argv: local | via-iad"""
 import datetime, re, shutil, subprocess, sys
 from pathlib import Path
 mode = sys.argv[1]
@@ -10,7 +10,7 @@ if len(block.findall(text)) != 1:
 if mode == 'local':
     new = block.sub('location ^~ /.well-known/acme-challenge/ { root /var/www/archgpt-acme; default_type text/plain; limit_except GET { deny all; } }', text)
 elif mode == 'via-iad':
-    new = block.sub(lambda m: m.group(0).replace('http://93.179.112.188', 'http://45.11.230.84'), text)
+    new = block.sub(lambda m: m.group(0).replace('http://192.0.2.231', 'http://192.0.2.232'), text)
 else:
     raise SystemExit('REFUSED: unknown mode')
 backup = Path('/root/archgpt-cert-migration-nodecert-' + datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dT%H%M%SZ'))

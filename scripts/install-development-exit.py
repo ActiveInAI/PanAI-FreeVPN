@@ -42,9 +42,9 @@ NFT_FILE = ETC / 'rate.nft'
 UNITS = Path('/etc/systemd/system')
 RATE_UNIT = 'panai-development-rate.service'
 EXIT_UNIT = 'panai-development-exit.service'
-NODES = {'USA-LAX-A1': ('93.179.112.188', 'ideal-machine-1.localdomain', 'panai-lax'),   # LAX kept its provider hostname
-         'NZL-AKL-A1': ('194.5.147.41', 'nzl-akl-a1.ko.tw.cn', 'panai-akl'),
-         'USA-IAD-A1': ('45.11.230.84', 'usa-iad-a1.ko.tw.cn', 'panai-iad')}
+NODES = {'USA-LAX-A1': ('192.0.2.231', 'ideal-machine-1.localdomain', 'panai-lax'),   # LAX kept its provider hostname
+         'NZL-AKL-A1': ('192.0.2.233', 'nzl-akl-a1.vpn-origin.example', 'panai-akl'),
+         'USA-IAD-A1': ('192.0.2.232', 'usa-iad-a1.vpn-origin.example', 'panai-iad')}
 TABLE = 'panai_development_rate'
 PIN_TOOL = Path('/usr/local/lib/panai-firewall-pin/pin-firewall.py')
 
@@ -220,7 +220,7 @@ def prepare(args):
         settings = {'schema': 1, 'node': node, 'anchor_unix': args.anchor, 'enabled': [], 'api': '127.0.0.1:10085',
                     'xray': '/usr/local/bin/xray', 'xray_config': '/usr/local/etc/xray/config.json', 'marks': True,
                     'local_exit': {}, 'addresses': addresses,
-                    'relay': {'port': args.port, 'tls': True, 'server_name': 'sub.ko.tw.cn',
+                    'relay': {'port': args.port, 'tls': True, 'server_name': 'sub.vpn-origin.example',
                               'certificate': '/run/credentials/xray.service/panai-h3-cert',
                               'key': '/run/credentials/xray.service/panai-h3-key',
                               'ids': {str(n): str(uuid.uuid4()) for n in range(1, 17)}}}

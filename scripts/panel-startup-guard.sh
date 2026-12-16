@@ -6,7 +6,7 @@ if [ -e /root/a1-standby/PRIMARY_FENCED ] || [ -L /root/a1-standby/PRIMARY_FENCE
     echo "主面板已登记停写，跳过启动；标记不自动过期。" >&2
     exit 1
 fi
-A2=45.11.230.84
+A2=192.0.2.232
 K="-F /dev/null -i /root/.ssh/id_ed25519 -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=6 -o BatchMode=yes"
 ssh $K root@$A2 'test -d /root/a1-standby && test -r /root/a1-standby && test -x /root/a1-standby || exit 2; test -e /root/a1-standby/ACTIVE || test -L /root/a1-standby/ACTIVE' 2>/dev/null
 rc=$?

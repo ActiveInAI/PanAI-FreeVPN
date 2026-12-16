@@ -10,7 +10,7 @@ c=importlib.util.module_from_spec(spec);spec.loader.exec_module(c)
 
 def native():
     return {'tag':'USA-IAD-A1','proxySettings':{'_TypedMessage_':'xray.proxy.vless.outbound.Config',
-        'vnext':{'address':'45.11.230.84','port':443,'user':{'account':{
+        'vnext':{'address':'192.0.2.232','port':443,'user':{'account':{
             '_TypedMessage_':'xray.proxy.vless.Account','id':'11111111-1111-4111-8111-111111111111',
             'encryption':'fixture-public-key','seconds':1}}}},
         'senderSettings':{'_TypedMessage_':'xray.app.proxyman.SenderConfig','streamSettings':{
@@ -26,7 +26,7 @@ class ClientTransportTests(unittest.TestCase):
         self.assertEqual(before,native())
         self.assertEqual(new['settings'],old['settings'])
         peer=new['settings']['vnext'][0]
-        self.assertEqual(peer['address'],'45.11.230.84')
+        self.assertEqual(peer['address'],'192.0.2.232')
         self.assertEqual(peer['users'][0]['id'],'11111111-1111-4111-8111-111111111111')
         self.assertEqual(peer['users'][0]['encryption'],'mlkem768x25519plus.native.0rtt.fixture-public-key')
 
@@ -45,12 +45,12 @@ class ClientTransportTests(unittest.TestCase):
 
     def test_lax_uses_its_canonical_endpoint_and_preserves_account(self):
         item=native();item['tag']='USA-LAX-A1'
-        item['proxySettings']['vnext']['address']='93.179.112.188'
+        item['proxySettings']['vnext']['address']='192.0.2.231'
         legacy=c.profile(item);h3=c.profile(item,h3=True)
         self.assertEqual(h3['settings'],legacy['settings'])
-        self.assertEqual(h3['settings']['vnext'][0]['address'],'93.179.112.188')
+        self.assertEqual(h3['settings']['vnext'][0]['address'],'192.0.2.231')
         self.assertEqual(h3['streamSettings'],c.h3_stream())
-        item['proxySettings']['vnext']['address']='45.11.230.84'
+        item['proxySettings']['vnext']['address']='192.0.2.232'
         with self.assertRaises(ValueError):c.profile(item,h3=True)
         item=native();item['senderSettings']['streamSettings']['securitySettings'][0]['spiderY'][0]=1
         with self.assertRaises(ValueError):c.profile(item)

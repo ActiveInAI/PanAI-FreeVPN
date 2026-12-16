@@ -2,7 +2,7 @@
 # PanAI-FreeVPN — 定位签到(GNSS)的两条入口
 # Copyright (C) 2021 PanAI
 #
-# 装在 **A1**(面板所在机):把这两段并入订阅站 sub.ko.tw.cn:2096 那个
+# 装在 **A1**(面板所在机):把这两段并入订阅站 sub.vpn-origin.example:2096 那个
 # server 块。面板只监听 127.0.0.1:9009,所以必须由 nginx 反代进来。
 #
 # ── 为什么必须是 HTTPS ───────────────────────────────────────────────
@@ -31,7 +31,7 @@
 # 必须从真实外网 IP 测(本机可用 `curl --interface enP7s7` 直连旁路)。
 #
 # ── ⚠ 本文件只装 A1,其余节点用 deploy-locfix-peer.py ────────────────
-# sub.ko.tw.cn **轮询解析到全部节点**,客户点开链接会落到随机一台,而
+# sub.vpn-origin.example **轮询解析到全部节点**,客户点开链接会落到随机一台,而
 # 面板只有 A1 有 —— 只配 A1 的话成功率只有 1/N(上线当天实测 1/4)。
 # 其余每台都要把 /loc/ 透明反代回 A1:
 #
@@ -39,10 +39,10 @@
 #     ssh root@<peer> 'python3 /tmp/deploy-locfix-peer.py && nginx -t && systemctl reload nginx'
 #
 # 该脚本幂等(已配置则跳过),并且会顺带加上面那条白名单豁免。
-# 反代里**必须写 A1 的字面 IP**,写 sub.ko.tw.cn 会有概率转回自己形成回环。
+# 反代里**必须写 A1 的字面 IP**,写 sub.vpn-origin.example 会有概率转回自己形成回环。
 #
 # ── 装完必须验的四件事(别只看 nginx -t 通过)────────────────────────
-#   1. curl -sI https://sub.ko.tw.cn:2096/loc/<32位token>   → 200,不是 404/502
+#   1. curl -sI https://sub.vpn-origin.example:2096/loc/<32位token>   → 200,不是 404/502
 #   2. 手机浏览器真打开一次,看得到精度读数在往下走(界面改动要看界面)
 #   3. 故意用一个伪造 token → 页面应显示"链接已失效",而不是 500
 #   4. **422 必须能原样回到浏览器**。未达标时面板回 422 且 body 带

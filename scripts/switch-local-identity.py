@@ -31,8 +31,8 @@ if not TO:
                      "  root 的 SSH 身份,与 insome 的 known_hosts/密钥不是一套。")
 PORTS = {"USA-LAX-A1": 10828, "NZL-AKL-A1": 10848, "USA-IAD-A1": 10858,
          "NZL-AKL-A1": 10848}
-EXPECT = {"USA-LAX-A1": "93.179.112.188", "NZL-AKL-A1": "194.5.147.41", "USA-IAD-A1": "45.11.230.84",
-          "NZL-AKL-A1": "194.5.147.41"}
+EXPECT = {"USA-LAX-A1": "192.0.2.231", "NZL-AKL-A1": "192.0.2.233", "USA-IAD-A1": "192.0.2.232",
+          "NZL-AKL-A1": "192.0.2.233"}
 
 
 def sh(cmd, **kw):

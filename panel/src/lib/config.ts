@@ -1,7 +1,7 @@
 // Panel connection config (persisted locally). The panel talks to the
 // Hiddify v2 admin API: <apiBase>/admin/...  with header Hiddify-API-Key.
 export interface PanelConfig {
-  apiBase: string; // e.g. https://93.179.112.188/IIzXdBdOxU4uNYn00LmJ/api/v2
+  apiBase: string; // Same-origin /api/v2
   apiKey: string; // admin uuid
 }
 

@@ -1374,8 +1374,8 @@ class SelfCheckTests(unittest.TestCase):
     # 网卡,判据必须**弃权**而不是变绿。只验"能通过"会得到一个什么都不检查
     # 也能通过的假绿灯,这正是本项目 2026-08-22 那批缺陷的共同形状。
 
-    _EPS = {"93.179.112.188",
-            "104.194.83.102", "194.5.147.41"}
+    _EPS = {"192.0.2.231",
+            "192.0.2.234", "192.0.2.233"}
 
     def _route_verdict(self, fake_dev):
         m = self._sc()
@@ -1396,9 +1396,9 @@ class SelfCheckTests(unittest.TestCase):
         m = self._sc()
         tun, ctrl = m.TUN_IFACE, m.ROUTE_PROBE_CONTROLS
         _, (ok, detail) = self._route_verdict(
-            lambda ip: tun if (ip in ctrl or ip == "194.5.147.41") else "eth0")
+            lambda ip: tun if (ip in ctrl or ip == "192.0.2.233") else "eth0")
         self.assertIs(ok, False)
-        self.assertIn("194.5.147.41", detail)
+        self.assertIn("192.0.2.233", detail)
 
     def test_tun_exclusion_by_route_fails_when_all_captured(self):
         m = self._sc()

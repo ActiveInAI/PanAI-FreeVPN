@@ -93,7 +93,7 @@ def main():
     args = parser.parse_args()
     if os.geteuid() != 0:
         raise RuntimeError('Local administrative startup identity required')
-    if run(['hostname']).decode().strip() != 'usa-iad-a1.ko.tw.cn':
+    if run(['hostname']).decode().strip() != 'usa-iad-a1.vpn-origin.example':
         raise RuntimeError('IAD host identity mismatch')
     info = ROOT.lstat()
     if not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o077:

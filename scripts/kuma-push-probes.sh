@@ -89,9 +89,9 @@ monitor_read() {
     *) return 64 ;;
   esac
   case "$target" in
-    93.179.112.188) [ "$operation" = wg ] || return 64 ;;
-    45.11.230.84)
-      args+=(-o "ProxyCommand=ssh -F $HOME/.ssh/config -o BatchMode=yes -o ConnectTimeout=6 -o StrictHostKeyChecking=yes -W %h:%p root@93.179.112.188") ;;
+    192.0.2.231) [ "$operation" = wg ] || return 64 ;;
+    192.0.2.232)
+      args+=(-o "ProxyCommand=ssh -F $HOME/.ssh/config -o BatchMode=yes -o ConnectTimeout=6 -o StrictHostKeyChecking=yes -W %h:%p root@192.0.2.231") ;;
     *) return 64 ;;
   esac
   timeout 12 ssh "${args[@]}" "root@$target" "$command" </dev/null
@@ -99,7 +99,7 @@ monitor_read() {
 
 check_wgssh() {
   local vps=$1 ts now
-  if [ "$vps" = 93.179.112.188 ] || [ "$vps" = 45.11.230.84 ]; then
+  if [ "$vps" = 192.0.2.231 ] || [ "$vps" = 192.0.2.232 ]; then
     local attempt raw errors ssh_rc age started elapsed reason
     raw=$(mktemp "$ST/wg-query.XXXXXX") || { probe_msg=wg_observer_setup_failed; return 1; }
     errors=$(mktemp "$ST/wg-error.XXXXXX") || { rm -f "$raw"; probe_msg=wg_observer_setup_failed; return 1; }
@@ -142,7 +142,7 @@ check_wgssh() {
 check_relaylog() {
   local vps=$1 path=$2 window=$3 maxnew=$4 tok=$5
   local sf="$ST/relaylog-$tok" cnt now old_cnt previous_cnt new_lines errors ssh_rc
-  if [ "$vps" != 45.11.230.84 ] || [ "$path" != /var/log/nginx/archgpt-iad-relay.log ] ||
+  if [ "$vps" != 192.0.2.232 ] || [ "$path" != /var/log/nginx/archgpt-iad-relay.log ] ||
      ! [[ "$window" =~ ^[0-9]+$ && "$maxnew" =~ ^[0-9]+$ ]]; then
     probe_msg=relay_observer_invalid_target; return 1
   fi
@@ -245,7 +245,7 @@ probe_target() {
       ping -c2 -W2 "${check#ping:}" >/dev/null 2>&1; ok=$? ;;
     resolve\|*)
       IFS='|' read -r _ host ip url <<<"$check"
-      if [ "$host" = arch-gpt.com ] && [ "$ip" = 45.11.230.84 ]; then
+      if [ "$host" = arch-gpt.com ] && [ "$ip" = 192.0.2.232 ]; then
         report_failure=1; kw=''; check_iad_website
       else
         code=$(curl -sk --noproxy '*' --resolve "$host:443:$ip" -m 10 -o /dev/null -w '%{http_code}' "$url")
@@ -256,7 +256,7 @@ probe_target() {
       if [ "$host" = api.arch-gpt.com ] && [ "$url" = https://api.arch-gpt.com/healthz ]; then
         report_failure=1
         check_api_healthz
-      elif { [ "$host" = app.arch-gpt.com ] || [ "$host" = ai.arch-gpt.com ]; } && [ "$ip" = 45.11.230.84 ]; then
+      elif { [ "$host" = app.arch-gpt.com ] || [ "$host" = ai.arch-gpt.com ]; } && [ "$ip" = 192.0.2.232 ]; then
         report_failure=1; check_iad_website
       else
         body=$(curl -sk --noproxy '*' --resolve "$host:443:$ip" -m 10 "$url")
@@ -268,7 +268,7 @@ probe_target() {
       [[ "$body" == *"$kw"* ]]; ok=$? ;;
     wgssh\|*)
       IFS='|' read -r _ vps <<<"$check"
-      if [ "$vps" = 93.179.112.188 ] || [ "$vps" = 45.11.230.84 ]; then report_failure=1; fi
+      if [ "$vps" = 192.0.2.231 ] || [ "$vps" = 192.0.2.232 ]; then report_failure=1; fi
       check_wgssh "$vps"; ok=$? ;;
     relaylog\|*)
       IFS='|' read -r _ vps path window maxnew <<<"$check"

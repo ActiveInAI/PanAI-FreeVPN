@@ -60,7 +60,7 @@ def main():
     probe = "import pathlib,subprocess; r=subprocess.run(['crontab','-l'],capture_output=True,text=True,check=True); assert not pathlib.Path('/root/a1-standby/ACTIVE').exists(); assert not any('panai-monitor.py' in s for s in r.stdout.splitlines() if s.strip() and not s.lstrip().startswith('#'))"
     import shlex
     subprocess.run(['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10',
-                    'root@45.11.230.84', 'python3 -c '+shlex.quote(probe)],
+                    'root@192.0.2.232', 'python3 -c '+shlex.quote(probe)],
                    check=True, capture_output=True, timeout=20)
     subprocess.run(['nginx', '-t'], check=True, capture_output=True, timeout=20)
     backup = Path(tempfile.mkdtemp(prefix='panai-loc-rollback-', dir='/root'))

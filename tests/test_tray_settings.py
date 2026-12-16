@@ -51,9 +51,11 @@ class MenuItem:
 
 @unittest.skipUnless(gi, "requires installed GTK3 bindings")
 class TrayMenuTests(unittest.TestCase):
-    def test_tray_exposes_actions_without_opening_a_settings_window(self):
+    def test_tray_preserves_shortcuts_and_reuses_settings_window(self):
         with patch.object(sys, "path", [str(Path(__file__).parents[1] / "src"), *sys.path]):
-            import tray
+            with patch("panai_nodes.load_nodes", return_value={}):
+                import tray
+            import tray_settings
 
         gtk = Mock(Menu=MenuItem, MenuItem=MenuItem, Label=MenuItem, SeparatorMenuItem=MenuItem)
         gtk.ImageMenuItem.new_with_label.side_effect = MenuItem
@@ -80,7 +82,20 @@ class TrayMenuTests(unittest.TestCase):
             def item(prefix, parent=app.menu):
                 return next(i for i in parent.children if i.label.startswith(prefix))
 
-            self.assertFalse(any(i.label.startswith("打开设置") for i in app.menu.children))
+            with patch.object(tray_settings, "SettingsWindow") as window:
+                item("打开设置").activate()
+                item("打开设置").activate()
+                window.assert_called_once_with(app, nodes)
+                self.assertEqual(window.return_value.present.call_count, 2)
+                app.begin_operation("测试")
+                window.return_value.refresh.assert_called_with(nodes)
+                app.finish_operation()
+                window.return_value.connect.call_args.args[1](window.return_value)
+                item("打开设置").activate()
+                self.assertEqual(window.call_count, 2)
+            with patch.object(tray.subprocess, 'Popen') as opener:
+                item("打开管理面板").activate()
+                opener.assert_called_once_with(["xdg-open", "https://vpn.arch-gpt.com/"])
             akl = item("NZL-AKL-A1")
             akl.activate()
             app.select_node.assert_called_once_with(akl, "NZL-AKL-A1")

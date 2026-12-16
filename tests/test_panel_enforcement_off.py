@@ -365,6 +365,15 @@ class NodeAccountTests(Switch):
         self.assertEqual(local[:3], ['/usr/local/bin/panai-node-user', 'add', UID])
         self.assertEqual(remote[0], 'ssh');self.assertIn('root@192.0.2.12', remote)
 
+    def test_partial_node_failure_does_not_report_a_completed_disable_or_delete(self):
+        api.save_roster({UID: self.meta})
+        with patch.object(api, '_sync_user_to_nodes', return_value=(1,2)):
+            with self.assertRaises(RuntimeError):
+                api.update_user(UID, {'enable':False})
+            with self.assertRaises(RuntimeError):
+                api.del_user(UID)
+        self.assertTrue(api.load_roster()[UID]['enable'])
+
     def test_enforcing_subscription_is_written_locally_and_pushed_to_peers(self):
         api.write_sub(UID, self.meta)
         self.assertTrue((self.sub / 'u0123456789abcdef').is_file())
@@ -460,6 +469,28 @@ class HttpTests(Switch):
         self.assertEqual(self.request('POST', f'/admin/kick/{UID}/', key='wrong-key'), (401, {'detail': 'unauthorized'}))
         self.assertEqual(self.request('DELETE', f'/admin/user/{UID}/', key=''), (401, {'detail': 'unauthorized'}))
         self.admin.kick.assert_not_called();self.business['del_user'].assert_not_called()
+
+    def test_session_permission_tracks_protection_without_relogin(self):
+        for enabled in (True, False, True):
+            if enabled:
+                self.marker.unlink(missing_ok=True)
+            else:
+                self.off()
+            code, me = self.request('GET', '/admin/me/')
+            self.assertEqual(code, 200)
+            self.assertNotIn('key', me)
+            self.assertIs(me['can_write'], enabled)
+            self.assertEqual(me['write_block'], None if enabled else 'protected')
+
+    def test_read_only_admin_cannot_mutate_even_when_enforcement_enabled(self):
+        with patch.object(api, 'admin_records', return_value=[{'key':'fixture-key','mode':'viewer'}]):
+            self.assertFalse(self.request('GET','/admin/me/')[1]['can_write'])
+            for method, path in WRITE_ROUTES:
+                if path.startswith('/loc/'):
+                    continue
+                self.assertEqual(self.request(method, path)[0], 403)
+            for target in self.business_mocks():
+                target.assert_not_called()
 
 
 class StartupTests(Switch):

@@ -16,7 +16,7 @@ import {
 } from '@mui/material';
 import DownloadRoundedIcon from '@mui/icons-material/DownloadRounded';
 import UploadFileRoundedIcon from '@mui/icons-material/UploadFileRounded';
-import { useBulkRegister, type ApiUser, type BulkResult, type BulkRow } from '../lib/api';
+import { useCanWrite, useBulkRegister, type ApiUser, type BulkResult, type BulkRow } from '../lib/api';
 
 type Parsed = BulkRow & { line: number; status: 'ok' | 'same' | 'missing' | 'empty' };
 
@@ -96,6 +96,7 @@ export default function BulkRegister({ open, onClose, users }: {
   const [result, setResult] = useState<BulkResult | null>(null);
   const [err, setErr] = useState('');
   const bulk = useBulkRegister();
+  const canWrite = useCanWrite();
 
   const rows = useMemo(() => parseRows(text, users), [text, users]);
   const ok = rows.filter((r) => r.status === 'ok');
@@ -208,7 +209,7 @@ export default function BulkRegister({ open, onClose, users }: {
       <DialogActions>
         <Button onClick={close}>关闭</Button>
         <Button variant="contained" startIcon={<UploadFileRoundedIcon />}
-                disabled={!ok.length || bulk.isPending} onClick={submit}>
+                disabled={!canWrite || !ok.length || bulk.isPending} onClick={submit}>
           {bulk.isPending ? '提交中…' : `提交 ${ok.length} 条`}
         </Button>
       </DialogActions>

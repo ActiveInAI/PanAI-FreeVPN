@@ -163,6 +163,30 @@ class AuthorityTests(unittest.TestCase):
         def unexpected(*args):raise AssertionError('fence must not replay')
         self.assertEqual(self.store.complete_handover('d' * 32, unexpected), dict(first, historical_receipt=True))
 
+    def test_two_way_transfer_after_interruption_keeps_one_writer_and_exact_snapshot(self):
+        self.commit()
+        for i, (src, dst) in enumerate([('LAX', 'IAD'), ('IAD', 'LAX')], start=1):
+            op = ('d' if i == 1 else 'e') * 32
+            prior = self.store.snapshot()
+            self.store.begin_handover(op, src, dst, i, i)
+            self.store = a.Authority(self.root)
+            self.assertEqual(self.store.status()['phase'], 'fencing_pending')
+            for holder in (src, dst):
+                with self.assertRaises(RuntimeError):
+                    self.commit(operation='f'*32, revision=i, holder=holder, epoch=i)
+            with self.assertRaises(RuntimeError):
+                self.store.complete_handover(op, lambda *_: False)
+            proof = (op, src, i, i, a.ha.digest(prior['raw']))
+            result = self.store.complete_handover(op, lambda *args: args == proof)
+            self.assertEqual((result['holder'], result['epoch']), (dst, i+1))
+            self.store = a.Authority(self.root)
+            self.assertEqual(prior['raw'], self.store.snapshot()['raw'])
+            with self.assertRaises(RuntimeError):
+                self.commit(operation='f'*32, revision=i, holder=src, epoch=i)
+            self.commit(operation=('1' if i == 1 else '2')*32, revision=i,
+                        holder=dst, epoch=i+1, value=i+1)
+        self.assertEqual(self.store.status()['revision'], 3)
+
     def test_unknown_fencing_outcome_retains_pending_transaction(self):
         self.store.begin_handover('d' * 32, 'LAX', 'IAD', 1, 0)
         def timeout(*args):raise TimeoutError('fixture')

@@ -35,7 +35,7 @@ ADDR = {'USA-LAX-A1': '127.0.0.3', 'NZL-AKL-A1': '127.0.0.2', 'USA-IAD-A1': '127
 def settings(node='USA-IAD-A1', enabled=(3,), **over):
     value = {'schema': 1, 'node': node, 'anchor_unix': 1_700_000_000, 'enabled': list(enabled),
              'api': '127.0.0.1:10085', 'xray': XRAY, 'xray_config': '/nonexistent', 'marks': True, 'local_exit': {},
-             'addresses': {'USA-LAX-A1': '93.179.112.188', 'NZL-AKL-A1': '194.5.147.41', 'USA-IAD-A1': '45.11.230.84'},
+             'addresses': {'USA-LAX-A1': '192.0.2.231', 'NZL-AKL-A1': '192.0.2.233', 'USA-IAD-A1': '192.0.2.232'},
              'relay': {'port': 28443, 'tls': True, 'server_name': 'relay.example', 'certificate': '/c', 'key': '/k',
                        'ids': {str(n): str(uuid.UUID(int=n)) for n in range(1, 17)}}}
     value.update(over)
@@ -43,6 +43,23 @@ def settings(node='USA-IAD-A1', enabled=(3,), **over):
 
 
 class Builders(unittest.TestCase):
+    def test_bulk_install_uses_bounded_rpc_and_cleans_up_on_uncertain_result(self):
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as directory:
+            client = ctl.Api(settings(), directory)
+            for command in ('ado', 'adrules'):
+                with patch.object(ctl.subprocess, 'run', side_effect=subprocess.TimeoutExpired(command, 45)) as run:
+                    with self.assertRaises(subprocess.TimeoutExpired):
+                        client.call(command, payload={'fixture': []})
+                    run.assert_called_once()
+                    self.assertIn('-timeout=30', run.call_args.args[0])
+                    self.assertEqual(run.call_args.kwargs['timeout'], 45)
+                    self.assertEqual(list(Path(directory).iterdir()), [])
+            with patch.object(ctl.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, b'')) as run:
+                client.call('bi', 'fixture')
+                self.assertNotIn('-timeout=30', run.call_args.args[0])
+                self.assertEqual(run.call_args.kwargs['timeout'], 15)
+
     def test_pause_cycle_is_exclusive_to_the_three_development_accounts(self):
         ctl.validate_settings(settings(enabled=(1, 2, 3), pause_cycle=True))
         with self.assertRaises(ValueError):
@@ -103,13 +120,13 @@ class Builders(unittest.TestCase):
 
     def test_relay_port_is_fenced_to_sibling_addresses_only(self):
         iad = ctl.nft_text(settings('USA-IAD-A1'))
-        self.assertIn('elements = { 194.5.147.41, 93.179.112.188 }', iad)
-        self.assertNotIn('45.11.230.84', iad)
+        self.assertIn('elements = { ' + ', '.join(sorted(['192.0.2.233', '192.0.2.231'])) + ' }', iad)
+        self.assertNotIn('192.0.2.232', iad)
         self.assertIn('tcp dport 28443 ip saddr != @relay_peers drop', iad)
         self.assertIn('meta nfproto ipv6 tcp dport 28443 drop', iad)
         akl = ctl.nft_text(settings('NZL-AKL-A1'))
-        self.assertIn('elements = { 45.11.230.84, 93.179.112.188 }', akl)
-        self.assertNotIn('194.5.147.41', akl)
+        self.assertIn('elements = { ' + ', '.join(sorted(['192.0.2.232', '192.0.2.231'])) + ' }', akl)
+        self.assertNotIn('192.0.2.233', akl)
 
     def test_local_exit_is_marked_freedom_and_remote_exit_is_marked_relay(self):
         conf = settings('USA-IAD-A1')
@@ -118,7 +135,7 @@ class Builders(unittest.TestCase):
                                  'streamSettings': {'sockopt': {'mark': 0x504E1007}}})
         remote = ctl.exit_outbound(conf, 7, 'NZL-AKL-A1')
         hop = remote['settings']['vnext'][0]
-        self.assertEqual((hop['address'], hop['port']), ('194.5.147.41', 28443))
+        self.assertEqual((hop['address'], hop['port']), ('192.0.2.233', 28443))
         self.assertEqual(hop['users'], [{'id': conf['relay']['ids']['7'], 'encryption': 'none'}])
         self.assertEqual(remote['streamSettings']['sockopt'], {'mark': 0x504E1007})
         self.assertEqual(remote['streamSettings']['security'], 'tls')
@@ -244,9 +261,10 @@ def wait_port(port, host='127.0.0.1'):
 @unittest.skipUnless(os.path.exists(XRAY), 'xray binary not installed')
 class LoopbackFixture(unittest.TestCase):
     """IAD-sim (entry) and AKL-sim (sibling exit) on loopback; LAX relay port is closed."""
-    PORTS = {'iad_in': 39201, 'iad_api': 39202, 'akl_in': 39211, 'akl_api': 39212, 'echo': 39240,
-             'dev3': 39231, 'other': 39232, 'dev5': 39233}
-    RELAY = {'USA-IAD-A1': 39203, 'NZL-AKL-A1': 39213, 'USA-LAX-A1': 39223}
+    # Keep fixture listeners outside Linux's default ephemeral range.
+    PORTS = {'iad_in': 21201, 'iad_api': 21202, 'akl_in': 21211, 'akl_api': 21212,
+             'dev3': 21231, 'other': 21232, 'dev5': 21233}
+    RELAY = {'USA-IAD-A1': 21203, 'NZL-AKL-A1': 21213, 'USA-LAX-A1': 21223}
 
     @classmethod
     def setUpClass(cls):
@@ -255,7 +273,8 @@ class LoopbackFixture(unittest.TestCase):
         cls.ids = {n: str(uuid.uuid4()) for n in range(1, 17)}
         cls.other_id = str(uuid.uuid4())
         relay_ids = {str(n): str(uuid.uuid4()) for n in range(1, 17)}
-        cls.echo = ThreadingHTTPServer(('127.0.0.1', cls.PORTS['echo']), Echo)
+        cls.echo = ThreadingHTTPServer(('127.0.0.1', 0), Echo)
+        cls.PORTS = dict(cls.PORTS, echo=cls.echo.server_port)
         threading.Thread(target=cls.echo.serve_forever, daemon=True).start()
         clients = [{'id': cls.ids[n], 'email': '开发专用-%03d' % n} for n in range(1, 17)] + [{'id': cls.other_id, 'email': '其他专用-001'}]
         clients += [{'id': str(uuid.uuid4()), 'email': f'限量测试-{n:03d}'} for n in range(102, 258)]

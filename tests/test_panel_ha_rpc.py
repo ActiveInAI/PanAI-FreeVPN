@@ -68,18 +68,18 @@ class RPCTests(Fixture, unittest.TestCase):
         with self.assertRaises(RuntimeError):self.serve(frame('handover_checkpoint',handover_operation_id='d'*32),caller='AKL')
 
     def test_forced_command_source_identity_is_required(self):
-        env = {'SSH_ORIGINAL_COMMAND':r.COMMAND, 'SSH_CONNECTION':'93.179.112.188 12345 '+AUTHORITY+' 22'}
+        env = {'SSH_ORIGINAL_COMMAND':r.COMMAND, 'SSH_CONNECTION':'192.0.2.231 12345 '+AUTHORITY+' 22'}
         self.assertEqual(r.authenticated_caller('LAX', env, AUTHORITY), 'LAX')
-        for altered in [env | {'SSH_ORIGINAL_COMMAND':'sh'}, env | {'SSH_CONNECTION':'45.11.230.84 12345 '+AUTHORITY+' 22'}, {},
-                        env | {'SSH_CONNECTION':'93.179.112.188 0 '+AUTHORITY+' 22'},
-                        env | {'SSH_CONNECTION':'93.179.112.188 12345 192.0.2.54 22'}]:
+        for altered in [env | {'SSH_ORIGINAL_COMMAND':'sh'}, env | {'SSH_CONNECTION':'192.0.2.232 12345 '+AUTHORITY+' 22'}, {},
+                        env | {'SSH_CONNECTION':'192.0.2.231 0 '+AUTHORITY+' 22'},
+                        env | {'SSH_CONNECTION':'192.0.2.231 12345 192.0.2.54 22'}]:
             with self.assertRaises((RuntimeError, ValueError)):r.authenticated_caller('LAX', altered, AUTHORITY)
 
     def test_forced_command_without_a_configured_independent_authority_is_refused(self):
-        for authority in (None, '', 'authority.example', '192.0.2.053', 53, '93.179.112.188', '45.11.230.84'):
-            env = {'SSH_ORIGINAL_COMMAND':r.COMMAND, 'SSH_CONNECTION':'93.179.112.188 12345 '+str(authority)+' 22'}
+        for authority in (None, '', 'authority.example', '192.0.2.053', 53, '192.0.2.231', '192.0.2.232'):
+            env = {'SSH_ORIGINAL_COMMAND':r.COMMAND, 'SSH_CONNECTION':'192.0.2.231 12345 '+str(authority)+' 22'}
             with self.assertRaises(RuntimeError):r.authenticated_caller('LAX', env, authority)
-        env = {'SSH_ORIGINAL_COMMAND':r.COMMAND, 'SSH_CONNECTION':'93.179.112.188 12345 '+AUTHORITY+' 22'}
+        env = {'SSH_ORIGINAL_COMMAND':r.COMMAND, 'SSH_CONNECTION':'192.0.2.231 12345 '+AUTHORITY+' 22'}
         with self.assertRaises(RuntimeError):r.authenticated_caller('LAX', env)
 
     def test_commit_identity_comes_from_transport_and_cannot_be_claimed_in_body(self):
@@ -231,7 +231,7 @@ class ClientTests(Fixture, unittest.TestCase):
         with self.assertRaises(RuntimeError):c.Client(self.config, runner=self.runner)
         self.key.chmod(0o600)
         cfg = json.loads(self.config.read_text())
-        for host in ('93.179.112.188', '45.11.230.84', '', None, 'authority.example', '192.0.2.053'):
+        for host in ('192.0.2.231', '192.0.2.232', '', None, 'authority.example', '192.0.2.053'):
             cfg['host'] = host;self.config.write_text(json.dumps(cfg))
             with self.assertRaises(RuntimeError):c.Client(self.config, runner=self.runner)
         cfg['host'] = AUTHORITY;self.config.write_text(json.dumps(cfg))

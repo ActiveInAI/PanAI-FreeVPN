@@ -37,10 +37,10 @@ from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 
 HOME = "/home/insome"
-PANEL = "93.179.112.188"
-NODES = [("USA-LAX-A1", "93.179.112.188", "id_ed25519"),
-         ("NZL-AKL-A1", "194.5.147.41", "freevpn_admin"),
-         ("USA-IAD-A1", "45.11.230.84", "freevpn_admin")]
+PANEL = "192.0.2.231"
+NODES = [("USA-LAX-A1", "192.0.2.231", "id_ed25519"),
+         ("NZL-AKL-A1", "192.0.2.233", "freevpn_admin"),
+         ("USA-IAD-A1", "192.0.2.232", "freevpn_admin")]
 
 # 节点侧:流式扫一遍,只回统计结果。逐账号聚合目的地、时段、来源 IP。
 PROBE = r'''

@@ -24,7 +24,12 @@ email 是 Xray 的统计主键:``user>>><email>>>traffic>>>uplink``,
 **绝不返回一个看似合理的默认值**。
 """
 
+import hashlib
 import re
+
+
+def audit_ref(uid):
+    return 'pa1_' + hashlib.sha256(uid.encode()).hexdigest()
 
 UUID_RE = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}"
                      r"-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")

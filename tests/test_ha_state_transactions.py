@@ -427,6 +427,29 @@ class StateTransactionTests(unittest.TestCase):
         self.assertEqual(self.value('subid-history.json')[-1]['old'],old)
         self.assertTrue(result['sync']['old_revoked'])
 
+    def test_masked_subscription_handover_schedules_redaction_before_revoke(self):
+        import hashlib
+        api=self.panel_fixture()
+        observed=[]
+        def execute(holder,epoch,intent):
+            if intent['kind']=='subscription':observed.append(intent['payload'])
+            return True
+        self.backend.effect_runner=execute
+        with state.using_backend(self.backend):
+            user=api.add_user({'name':'fixture-audit'})
+            old=self.value('roster.json')[user['uuid']]['subid']
+            observed.clear()
+            with patch.dict(api.CFG,masked_subscription_accounts=['fixture-audit']):
+                result=api.rotate_sub(user['uuid'])
+        self.assertTrue(result['sync']['old_revoked'])
+        self.assertEqual([x['present'] for x in observed],[True,False])
+        self.assertEqual(observed[0]['audit_previous_sha256'],hashlib.sha256(old.encode()).hexdigest())
+        self.assertEqual(observed[1]['subid'],old)
+        receipt=self.value('subid-history.json')[-1]
+        self.assertTrue(receipt['uuid'].startswith('pa1_'))
+        for value in (old,observed[0]['subid'],user['uuid']):
+            self.assertFalse(value in json.dumps([receipt,result]))
+
     def alert_fixture(self):
         cfg={'roster':str(self.data/'roster.json'),'no_traffic_record_groups':[],'no_record_names':[],
              'alerts':{'feishu':{'app_id':'fixture','app_secret':'fixture','chat_id':'fixture-chat'}}}

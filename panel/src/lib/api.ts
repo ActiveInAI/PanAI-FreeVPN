@@ -1,8 +1,19 @@
-import axios from 'axios';
+import axios, { type AxiosInstance } from 'axios';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { loadConfig, clearConfig } from './config';
 
-function client() {
+function guardWrites(c: AxiosInstance) {
+  c.interceptors.request.use(async request => {
+    if (!['get', 'head', 'options'].includes(request.method?.toLowerCase() ?? 'get')) {
+      const { data } = await client().get<AdminUser>('/admin/me/');
+      if (data.can_write !== true) throw new Error('当前面板为只读，操作未提交');
+    }
+    return request;
+  });
+  return c;
+}
+
+function client(): AxiosInstance {
   const cfg = loadConfig();
   const c = axios.create({
     baseURL: cfg?.apiBase ?? '',
@@ -26,7 +37,7 @@ function client() {
       return Promise.reject(err);
     },
   );
-  return c;
+  return guardWrites(c);
 }
 
 // ---- Types (subset of Hiddify v2, fields we use) ----
@@ -57,6 +68,8 @@ export interface ApiUser {
 }
 
 export interface AdminUser {
+  can_write?: boolean;
+  write_block?: 'protected' | 'role' | null;
   uuid?: string;
   name: string;
   mode?: string;
@@ -90,7 +103,14 @@ export function useMe() {
   return useQuery({
     queryKey: ['me'],
     queryFn: async () => (await client().get('/admin/me/')).data as AdminUser,
+    refetchInterval: 15000,
+    refetchOnWindowFocus: 'always',
   });
+}
+
+export function useCanWrite() {
+  const me = useMe();
+  return me.isSuccess && me.data.can_write === true;
 }
 
 export function useUsers() {
@@ -231,11 +251,11 @@ export interface DeployStatus {
 
 function deployClient() {
   const cfg = loadConfig();
-  return axios.create({
+  return guardWrites(axios.create({
     baseURL: window.location.origin, // 同源；反代 /deploy → 后端 9009
     headers: { 'Hiddify-API-Key': cfg?.apiKey ?? '', Accept: 'application/json' },
     timeout: 20_000, // 异步：POST 立即返 job_id，无需长连接
-  });
+  }));
 }
 
 // 发起部署：POST 立即入队，返回 job_id（202）。
@@ -452,10 +472,10 @@ export function useSubBindings() {
   });
 }
 
-/** 一键换发订阅:旧链接在四台机器上同步失效,泄露即刻止损。 */
+/** 脱敏账号换发后通过授权的用户列表重新读取订阅。 */
 export interface RotateResult {
-  uuid: string; name?: string; subid: string;
-  urls: { links?: string; xray_config?: string }; rotated_at: number;
+  uuid: string; name?: string; subid?: string;
+  urls?: { links?: string; xray_config?: string }; rotated_at: number;
   sync: { targets: number; old_revoked: boolean; failed_nodes: string[] };
 }
 

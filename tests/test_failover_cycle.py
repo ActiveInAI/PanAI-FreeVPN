@@ -40,7 +40,7 @@ class CycleStartTests(unittest.TestCase):
 
 
 class VnstatCycleTests(unittest.TestCase):
-    NODE = {"provider": "kuroit", "vnstat": {"host": "45.11.230.84", "iface": "ens3",
+    NODE = {"provider": "kuroit", "vnstat": {"host": "192.0.2.232", "iface": "ens3",
                                              "quota_gb": 5120, "ssh_key": "/k", "cycle_day": 16}}
 
     def _run(self, node, payload, today=_t(2026, 9, 23)):
@@ -56,7 +56,7 @@ class VnstatCycleTests(unittest.TestCase):
     def test_matches_vendor_console_binary_units(self):
         """Kuroit 控制台 2026-11-17 实读:入 711.85 GB、出 745.51 GB、合计 1.42 TB / 3072 GB = 47.4%。
         同一时刻 vnstat 为 711.61 / 745.30 GiB —— 控制台的 GB 是二进制。"""
-        node = {"vnstat": {"host": "194.5.147.41", "iface": "ens3", "quota_gb": 3072, "cycle_day": 3}}
+        node = {"vnstat": {"host": "192.0.2.233", "iface": "ens3", "quota_gb": 3072, "cycle_day": 3}}
         payload = {"interfaces": [{"traffic": {"day": [
             {"date": {"year": 2026, "month": 11, "day": 2}, "rx": 50 * GIB, "tx": 50 * GIB},   # 上一期,不算
             {"date": {"year": 2026, "month": 11, "day": 3}, "rx": int(711.85 * GIB), "tx": int(745.51 * GIB)}]}}]}

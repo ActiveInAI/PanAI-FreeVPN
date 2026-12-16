@@ -43,38 +43,38 @@ else printf 200; fi
             return {key:(home/key).read_text() if (home/key).exists() else '' for key in ('push','ssh-args','curl-args')}|{'log':result.stdout,'samples':(state/('relaylog-'+TOKEN)).read_text() if (state/('relaylog-'+TOKEN)).exists() else ''}
 
     def test_iad_management_hops_are_strict_and_lax_is_direct(self):
-        iad=self.exercise('wgssh|45.11.230.84');args=iad['ssh-args']
-        self.assertIn('ProxyCommand=ssh',args);self.assertIn('root@93.179.112.188',args);self.assertIn('root@45.11.230.84',args)
+        iad=self.exercise('wgssh|192.0.2.232');args=iad['ssh-args']
+        self.assertIn('ProxyCommand=ssh',args);self.assertIn('root@192.0.2.231',args);self.assertIn('root@192.0.2.232',args)
         self.assertEqual(args.count('StrictHostKeyChecking=yes'),2);self.assertIn('status=up',iad['push'])
-        lax=self.exercise('wgssh|93.179.112.188');self.assertNotIn('ProxyCommand',lax['ssh-args'])
+        lax=self.exercise('wgssh|192.0.2.231');self.assertNotIn('ProxyCommand',lax['ssh-args'])
 
     def test_relay_failures_do_not_become_zero_samples(self):
         for scenario,reason in [('auth','auth_failed'),('transport','transport_failed'),('missing','command_failed'),('invalid','invalid_data')]:
             with self.subTest(scenario=scenario):
-                r=self.exercise('relaylog|45.11.230.84|/var/log/nginx/archgpt-iad-relay.log|300|5',scenario)
+                r=self.exercise('relaylog|192.0.2.232|/var/log/nginx/archgpt-iad-relay.log|300|5',scenario)
                 self.assertIn('status=down',r['push']);self.assertIn('relay_observer_'+reason,r['push']);self.assertEqual(r['samples'],'')
 
     def test_relay_unknown_path_is_not_executed(self):
-        r=self.exercise('relaylog|45.11.230.84|/tmp/unreviewed|300|5')
+        r=self.exercise('relaylog|192.0.2.232|/tmp/unreviewed|300|5')
         self.assertEqual(r['ssh-args'],'');self.assertIn('relay_observer_invalid_target',r['push'])
 
     def test_relay_threshold_remains_failure(self):
-        r=self.exercise('relaylog|45.11.230.84|/var/log/nginx/archgpt-iad-relay.log|300|5','exceeded',[(100,0)])
+        r=self.exercise('relaylog|192.0.2.232|/var/log/nginx/archgpt-iad-relay.log|300|5','exceeded',[(100,0)])
         self.assertIn('relay_threshold_exceeded',r['push'])
 
     def test_rotation_compares_previous_sample_not_window_oldest(self):
-        r=self.exercise('relaylog|45.11.230.84|/var/log/nginx/archgpt-iad-relay.log|300|5','rotation',[(100,0),(50,100)])
+        r=self.exercise('relaylog|192.0.2.232|/var/log/nginx/archgpt-iad-relay.log|300|5','rotation',[(100,0),(50,100)])
         self.assertIn('relay_observer_counter_reset',r['push']);self.assertEqual(len(r['samples'].splitlines()),1)
 
     def test_three_websites_keep_iad_and_report_failed_connect(self):
-        for check in ('resolve|arch-gpt.com|45.11.230.84|https://arch-gpt.com/',
-                      'resolvekw|app.arch-gpt.com|45.11.230.84|https://app.arch-gpt.com/|筑智 Arch-GPT',
-                      'resolvekw|ai.arch-gpt.com|45.11.230.84|https://ai.arch-gpt.com/api/auth/status|"success":true'):
+        for check in ('resolve|arch-gpt.com|192.0.2.232|https://arch-gpt.com/',
+                      'resolvekw|app.arch-gpt.com|192.0.2.232|https://app.arch-gpt.com/|筑智 Arch-GPT',
+                      'resolvekw|ai.arch-gpt.com|192.0.2.232|https://ai.arch-gpt.com/api/auth/status|"success":true'):
             with self.subTest(check=check):
-                r=self.exercise(check,'timeout');self.assertIn('status=down',r['push']);self.assertIn('rc28_http000',r['push']);self.assertIn(':443:45.11.230.84',r['curl-args']);self.assertNotIn('93.179.112.188',r['curl-args']);self.assertNotIn('-sk',r['curl-args'])
+                r=self.exercise(check,'timeout');self.assertIn('status=down',r['push']);self.assertIn('rc28_http000',r['push']);self.assertIn(':443:192.0.2.232',r['curl-args']);self.assertNotIn('192.0.2.231',r['curl-args']);self.assertNotIn('-sk',r['curl-args'])
 
     def test_bad_http_and_wrong_url_or_empty_keyword_cannot_pass(self):
-        base='resolvekw|app.arch-gpt.com|45.11.230.84|https://app.arch-gpt.com/|筑智 Arch-GPT'
+        base='resolvekw|app.arch-gpt.com|192.0.2.232|https://app.arch-gpt.com/|筑智 Arch-GPT'
         self.assertIn('status=down',self.exercise(base,'bad_http')['push'])
         for check in (base.replace('https://app.arch-gpt.com/','https://other.invalid/'),base.rsplit('|',1)[0]+'|'):
             r=self.exercise(check);self.assertEqual(r['curl-args'],'');self.assertIn('site_probe_invalid_target',r['push'])

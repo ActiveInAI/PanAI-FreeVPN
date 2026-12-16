@@ -176,7 +176,17 @@ export default function Layout({ children }: { children: React.ReactNode }) {
 
       <Box component="main" sx={{ flexGrow: 1, width: { md: `calc(100% - ${WIDTH}px)` } }}>
         <Toolbar />
-        <Box sx={{ p: { xs: 2, md: 3 } }}>{children}</Box>
+        <Box sx={{ p: { xs: 2, md: 3 } }}>
+          {(!me.isSuccess || me.data.can_write !== true) && (
+            <Alert severity={me.isError ? 'error' : 'info'} sx={{ mb: 2 }}>
+              {me.isError ? '无法核验写入权限，已暂停操作' :
+                me.data?.write_block === 'protected' ? '只读保护已开启。可以查看数据，账号与网络处置已暂停。' :
+                me.data?.write_block === 'role' ? '当前管理员只有查看权限。' :
+                me.isPending ? '正在核验写入权限…' : '服务端未确认写入权限，当前只读。'}
+            </Alert>
+          )}
+          {children}
+        </Box>
       </Box>
     </Box>
   );

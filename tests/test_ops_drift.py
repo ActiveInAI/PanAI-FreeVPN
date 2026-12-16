@@ -21,7 +21,7 @@ class DriftTests(unittest.TestCase):
             response = SimpleNamespace(returncode=0, stdout=json.dumps(result))
             with patch.object(module, 'ROOT', root), patch.object(module.subprocess, 'run', return_value=response):
                 # 跟着代码里的 MONITOR_HOST 走,不写死 IP。
-                # 原来写的是 '104.194.83.102' —— 2026-09-17 值守机迁走之后,
+                # 原来写的是 '192.0.2.234' —— 2026-09-17 值守机迁走之后,
                 # 这条测试测的是一台**不再是值守机**的主机,于是"值守没排程
                 # 必须变红"那条判据根本不会被触发,测试自己变成了假绿灯。
                 return module.check(module.MONITOR_HOST, {'/remote.py': 'source.py'})

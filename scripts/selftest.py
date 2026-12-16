@@ -43,14 +43,14 @@ import sys
 import time
 from collections import Counter
 
-PANEL = "93.179.112.188"
-SUB_DOMAIN = "sub.ko.tw.cn"      # L 层验 ACME 挑战时按此域名指名到各 IP
-BACKUP_NODE = "45.11.230.84"     # O 层在这台上解包演练(冷备落地机=值守机)
+PANEL = "192.0.2.231"
+SUB_DOMAIN = "sub.vpn-origin.example"      # L 层验 ACME 挑战时按此域名指名到各 IP
+BACKUP_NODE = "192.0.2.232"     # O 层在这台上解包演练(冷备落地机=值守机)
 # 2026-09-17:原落地机 USA-LAX-A2 不再续订,冷备连续失败两天才被发现。
 NODES = [
-    ("USA-LAX-A1", "93.179.112.188", "id_ed25519", 10828),
-    ("NZL-AKL-A1", "194.5.147.41", "freevpn_admin", 10848),
-    ("USA-IAD-A1", "45.11.230.84", "freevpn_admin", 10858),
+    ("USA-LAX-A1", "192.0.2.231", "id_ed25519", 10828),
+    ("NZL-AKL-A1", "192.0.2.233", "freevpn_admin", 10848),
+    ("USA-IAD-A1", "192.0.2.232", "freevpn_admin", 10858),
 ]
 # 按当前用户解析,不写死 /home/insome —— 2026-09-24 定的决令是笔记本(WSL2,
 # 用户 arch-gpt--notebook001)要具备与 spark02 同等的运维能力,而写死的家目录
@@ -659,13 +659,13 @@ def main():
             "import os,sys,json;os.environ.setdefault('PANAI_GEO_DIR','/opt/panai-panel/geodata');"
             "sys.path.insert(0,'/opt/panai-panel');import panai_geo as G;"
             "print(json.dumps({i:G.lookup(i) for i in "
-            "['114.114.114.114','202.96.128.86','93.179.112.188','42.194.240.167']},ensure_ascii=False))")
+            "['114.114.114.114','202.96.128.86','192.0.2.231','42.194.240.167']},ensure_ascii=False))")
         r = panel(f'python3 -c "{probe}"', timeout=120)
         try:
             g = json.loads(r.stdout)
             for ip, cc, reg, asn in (("114.114.114.114", "CN", "Jiangsu", None),
                                      ("202.96.128.86", "CN", "Guangdong", "AS4134"),
-                                     ("93.179.112.188", "US", None, "AS25820"),
+                                     ("192.0.2.231", "US", None, "AS25820"),
                                      ("42.194.240.167", "CN", "Guangdong", "AS45090")):
                 d = g.get(ip) or {}
                 ok = (d.get("cc") == cc and (not reg or d.get("region") == reg)
@@ -1071,7 +1071,7 @@ def main():
 
             # 值守脚本的装机版 vs 仓库版。这批文件直到 2026-09-24 都不在版本控制里,
             # 后果是 A2 退订后没人去改它们:告警正文仍自称 A2、仍把人指向
-            # 已退订的 104.194.83.102。哪台是值守机会变,所以不写死 ——
+            # 已退订的 192.0.2.234。哪台是值守机会变,所以不写死 ——
             # 文件在哪台就比哪台,不在就跳过。
             standby = {"/opt/panai-monitor.py": "server/standby/panai-monitor.py",
                        "/root/a1-standby/takeover.sh": "server/standby/takeover.sh",

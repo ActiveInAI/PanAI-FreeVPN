@@ -14,7 +14,7 @@ import {
 } from '@mui/material';
 import AutorenewRoundedIcon from '@mui/icons-material/AutorenewRounded';
 import LockOpenRoundedIcon from '@mui/icons-material/LockOpenRounded';
-import {
+import { useCanWrite,
   useSubAudit, useSubBindings, useRotateSub, useConnections, useUnblockIp,
   type AuditEvent, type Binding,
 } from '../lib/api';
@@ -95,6 +95,7 @@ function AuditTable({ events }: { events: AuditEvent[] }) {
 }
 
 export default function Audit() {
+  const canWrite = useCanWrite();
   const [tab, setTab] = useState(0);
   const audit = useSubAudit(300);
   const bindings = useSubBindings();
@@ -191,7 +192,7 @@ export default function Audit() {
                         <Tooltip title="换发订阅并撤销全部已配置副本的旧地址">
                           <Button size="small" startIcon={<AutorenewRoundedIcon />}
                             color={b.worst === 'high' ? 'error' : 'inherit'}
-                            onClick={() => setConfirm(b)}>换发</Button>
+                            disabled={!canWrite} onClick={() => setConfirm(b)}>换发</Button>
                         </Tooltip>
                       </TableCell>
                     </TableRow>
@@ -220,7 +221,7 @@ export default function Audit() {
                     <TableCell align="right">
                       <Tooltip title="解除封禁">
                         <IconButton size="small"
-                          onClick={() => unblock.mutate(ip, { onSuccess: () => setToast(`已解封 ${ip}`) })}>
+                          disabled={!canWrite} onClick={() => unblock.mutate(ip, { onSuccess: () => setToast(`已解封 ${ip}`) })}>
                           <LockOpenRoundedIcon fontSize="small" />
                         </IconButton>
                       </Tooltip>
@@ -249,7 +250,7 @@ export default function Audit() {
         </DialogContent>
         <DialogActions>
           <Button onClick={() => setConfirm(null)}>取消</Button>
-          <Button variant="contained" color="error"
+          <Button disabled={!canWrite || rotate.isPending} variant="contained" color="error"
             onClick={() => {
               if (!confirm) return;
               rotate.mutate(confirm.uuid, {

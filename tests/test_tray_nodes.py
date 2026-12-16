@@ -44,13 +44,13 @@ def write(obj):
 
 class DeriveFromClientConfig(unittest.TestCase):
     def test_every_vless_outbound_with_a_socks_port_becomes_a_node(self):
-        p = write(client_config([("USA-LAX-A1", "93.179.112.188", 10828, 10829),
-                                 ("NZL-AKL-A1", "194.5.147.41", 10848, 10849)]))
+        p = write(client_config([("USA-LAX-A1", "192.0.2.231", 10828, 10829),
+                                 ("NZL-AKL-A1", "192.0.2.233", 10848, 10849)]))
         got = panai_nodes.nodes_from_client_config(p)
         self.assertEqual(sorted(got), ["NZL-AKL-A1", "USA-LAX-A1"])
         self.assertEqual(got["USA-LAX-A1"]["socks"], 10828)
         self.assertEqual(got["USA-LAX-A1"]["http"], 10829)
-        self.assertEqual(got["USA-LAX-A1"]["ip"], "93.179.112.188")
+        self.assertEqual(got["USA-LAX-A1"]["ip"], "192.0.2.231")
         self.assertEqual(got["USA-LAX-A1"]["outbound"], "USA-LAX-A1")
 
     def test_both_tag_cases_coexist_as_in_the_real_config(self):
@@ -63,8 +63,8 @@ class DeriveFromClientConfig(unittest.TestCase):
         第一版这条只造了小写一种 —— 把匹配改成敏感之后它照样通过(查找侧仍在
         .lower(),小写自然对得上)。只覆盖了不会出事的那个方向,等于没覆盖。
         """
-        cfg = client_config([("USA-LAX-A1", "93.179.112.188", 10828, 10829),
-                             ("usa-iad-a1", "45.11.230.84", 10858, 10859)])
+        cfg = client_config([("USA-LAX-A1", "192.0.2.231", 10828, 10829),
+                             ("usa-iad-a1", "192.0.2.232", 10858, 10859)])
         got = panai_nodes.nodes_from_client_config(write(cfg))
         self.assertEqual(sorted(got), ["USA-IAD-A1", "USA-LAX-A1"])
         self.assertEqual(got["USA-IAD-A1"]["socks"], 10858)
@@ -72,20 +72,20 @@ class DeriveFromClientConfig(unittest.TestCase):
 
     def test_outbound_without_dedicated_socks_is_skipped(self):
         """没有专用口就驱动不了,不该摆一个点了没反应的条目。"""
-        cfg = client_config([("USA-LAX-A1", "93.179.112.188", 10828, 10829)],
+        cfg = client_config([("USA-LAX-A1", "192.0.2.231", 10828, 10829)],
                             extra_outbounds=[{"tag": "NZL-AKL-A1", "protocol": "vless",
-                                              "settings": {"vnext": [{"address": "194.5.147.41"}]}}])
+                                              "settings": {"vnext": [{"address": "192.0.2.233"}]}}])
         self.assertEqual(sorted(panai_nodes.nodes_from_client_config(write(cfg))),
                          ["USA-LAX-A1"])
 
     def test_non_node_outbounds_are_ignored(self):
         got = panai_nodes.nodes_from_client_config(
-            write(client_config([("USA-LAX-A1", "93.179.112.188", 10828, 10829)])))
+            write(client_config([("USA-LAX-A1", "192.0.2.231", 10828, 10829)])))
         self.assertEqual(sorted(got), ["USA-LAX-A1"])
 
     def test_legacy_abbreviated_tag_is_ignored(self):
         """proxy-la 这类旧缩写命名早已迁移,不该再被当成节点。"""
-        cfg = client_config([("USA-LAX-A1", "93.179.112.188", 10828, 10829)],
+        cfg = client_config([("USA-LAX-A1", "192.0.2.231", 10828, 10829)],
                             extra_outbounds=[{"tag": "proxy-la", "protocol": "vless",
                                               "settings": {"vnext": [{"address": "1.2.3.4"}]}}])
         cfg["inbounds"].append({"tag": "socks-proxy-la", "port": 10888, "protocol": "socks"})
@@ -108,7 +108,7 @@ class DeriveFromClientConfig(unittest.TestCase):
 
     def test_registry_can_only_override_cosmetics(self):
         """nodes.json 降级为纯显示覆盖:能改名字,不能凭空造出一台节点。"""
-        cfg = write(client_config([("USA-LAX-A1", "93.179.112.188", 10828, 10829)]))
+        cfg = write(client_config([("USA-LAX-A1", "192.0.2.231", 10828, 10829)]))
         reg = write({"nodes": {"USA-LAX-A1": {"label": "自定义名", "note": "备注"},
                                "JPN-NRT-A1": {"label": "凭空捏造", "ip": "1.2.3.4",
                                               "socks": 10868}}})
@@ -116,7 +116,7 @@ class DeriveFromClientConfig(unittest.TestCase):
         self.assertEqual(sorted(got), ["USA-LAX-A1"], "覆盖档不得新增节点")
         self.assertEqual(got["USA-LAX-A1"]["label"], "自定义名")
         self.assertEqual(got["USA-LAX-A1"]["note"], "备注")
-        self.assertEqual(got["USA-LAX-A1"]["ip"], "93.179.112.188",
+        self.assertEqual(got["USA-LAX-A1"]["ip"], "192.0.2.231",
                          "覆盖档里的 ip 不得生效")
 
 
@@ -150,15 +150,15 @@ class NoDuplicateImplementations(unittest.TestCase):
 
     def test_tray_has_no_hardcoded_nodes(self):
         code = self.code_of("src/tray.py")
-        for ip in ("104.194.83.102", "194.5.147.41", "45.11.230.84"):
+        for ip in ("192.0.2.234", "192.0.2.233", "192.0.2.232"):
             self.assertNotIn(ip, code, f"tray.py 仍写死节点 IP {ip}")
-        self.assertEqual(code.count("93.179.112.188"), 1,
+        self.assertEqual(code.count("192.0.2.231"), 1,
                          "面板地址只该在 PANEL_HOST 常量里出现一次")
 
     def test_diagnose_has_no_hardcoded_nodes(self):
         code = self.code_of("src/vpn-diagnose.py")
-        for ip in ("93.179.112.188", "104.194.83.102",
-                   "194.5.147.41", "45.11.230.84",
+        for ip in ("192.0.2.231", "192.0.2.234",
+                   "192.0.2.233", "192.0.2.232",
                    "203.0.113.10", "198.51.100.20"):   # 后两个是脱敏用的假 IP
             self.assertNotIn(ip, code, f"vpn-diagnose.py 仍写死节点 IP {ip}")
 

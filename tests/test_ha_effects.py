@@ -125,9 +125,9 @@ class NodeRpcTests(unittest.TestCase):
                      'kind':'user','target':'USA-IAD-A1','payload':USER}
         self.frame={'schema':1,'action':'apply','holder':'LAX','epoch':1,'intent':self.intent}
     def test_forced_command_checks_both_connection_endpoints(self):
-        env={'SSH_ORIGINAL_COMMAND':rpc.COMMAND,'SSH_CONNECTION':'93.179.112.188 1000 45.11.230.84 22'}
+        env={'SSH_ORIGINAL_COMMAND':rpc.COMMAND,'SSH_CONNECTION':'192.0.2.231 1000 192.0.2.232 22'}
         rpc.authenticate('LAX','USA-IAD-A1',env)
-        for change in ({'SSH_ORIGINAL_COMMAND':'sh'},{'SSH_CONNECTION':'192.0.2.1 1000 45.11.230.84 22'},{'SSH_CONNECTION':'93.179.112.188 1000 192.0.2.1 22'}):
+        for change in ({'SSH_ORIGINAL_COMMAND':'sh'},{'SSH_CONNECTION':'192.0.2.1 1000 192.0.2.232 22'},{'SSH_CONNECTION':'192.0.2.231 1000 192.0.2.1 22'}):
             with self.assertRaises(RuntimeError):rpc.authenticate('LAX','USA-IAD-A1',dict(env,**change))
     def test_declarative_rpc_cannot_advance_epoch_or_accept_another_target(self):
         for change in ({'action':'advance'},{'holder':'IAD'},{'intent':dict(self.intent,target='USA-LAX-A1')}):

@@ -17,7 +17,7 @@ import subprocess
 import sys
 import time
 
-NODE = "45.11.230.84"   # 2026-09-17:原用 A2,已退订
+NODE = "192.0.2.232"   # 2026-09-17:原用 A2,已退订
 import os
 ME = os.environ.get("PANAI_DRILL_IP", "")   # 被限速的源 IP,必须显式给
 PORT = "10838"

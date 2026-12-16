@@ -133,7 +133,7 @@ class Metering(unittest.TestCase):
                     settings(plan_bytes=0), settings(interface='eth0;x'), dict(settings(), extra=1), settings(schema=2),
                     settings(unlimited_pause_fraction=0.7), settings(unlimited_pause_fraction=1.0), settings(unlimited_pause_fraction=1),
                     settings(unlimited_groups=[]), settings(unlimited_groups=['管理专用', '管理专用']), settings(inbounds=[]),
-                    settings(inbounds=['-tag=x']), settings(api='0.0.0.0:10085'), settings(api='93.179.112.188:10085'),
+                    settings(inbounds=['-tag=x']), settings(api='0.0.0.0:10085'), settings(api='192.0.2.231:10085'),
                     settings(xray='xray'), settings(unit='xray')):
             self.assertRaises(ValueError, guard.validate_settings, bad)
         for bad in (state(used_bytes=-1), state(reset_day=0), state(used_bytes=1.5), dict(state(), extra=1)):
@@ -308,8 +308,8 @@ def wait_port(port):
 @unittest.skipUnless(os.path.exists(XRAY), 'xray binary not installed')
 class RealXray(unittest.TestCase):
     """A loopback node with the production inbound shape (post-quantum VLESS, two inbounds) and one client per account."""
-    PORTS = {'vless-in': 39301, 'vless-h3': 39302, 'api': 39303, 'echo': 39304}
-    WHO = {'全栈专用-001': 39311, '财务专用-001': 39312, '开发专用-003': 39313}
+    PORTS = {'vless-in': 21301, 'vless-h3': 21302, 'api': 21303}
+    WHO = {'全栈专用-001': 21311, '财务专用-001': 21312, '开发专用-003': 21313}
 
     @classmethod
     def setUpClass(cls):
@@ -334,7 +334,8 @@ class RealXray(unittest.TestCase):
                       'address': '127.0.0.1', 'port': cls.PORTS['vless-h3' if name == '开发专用-003' else 'vless-in'],
                       'users': [{'id': ids[name], 'encryption': keys['encryption']}]}]}} for name in cls.WHO],
                   'routing': {'rules': [{'type': 'field', 'inboundTag': [name], 'outboundTag': name} for name in cls.WHO]}}
-        cls.echo = ThreadingHTTPServer(('127.0.0.1', cls.PORTS['echo']), Echo)
+        cls.echo = ThreadingHTTPServer(('127.0.0.1', 0), Echo)
+        cls.PORTS = dict(cls.PORTS, echo=cls.echo.server_port)
         threading.Thread(target=cls.echo.serve_forever, daemon=True).start()
         cls.procs, cls.handles = [], []
         for name, value in (('node', config), ('client', client)):

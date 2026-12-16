@@ -22,7 +22,7 @@ spec = importlib.util.spec_from_file_location('provider_control', Path(__file__)
 ha = importlib.util.module_from_spec(spec);spec.loader.exec_module(ha)
 BASE = 'https://api.64clouds.com/v1/'
 SOURCE = 'LAX'
-ADDRESS = '93.179.112.188'
+ADDRESS = '192.0.2.231'
 USER_AGENT = ('Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 '
               '(KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36')
 

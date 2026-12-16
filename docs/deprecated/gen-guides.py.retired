@@ -26,7 +26,7 @@ import sys
 from pathlib import Path
 
 DOCS = Path(__file__).resolve().parent.parent / "docs"
-PANEL = "93.179.112.188"
+PANEL = "192.0.2.231"
 TARGETS = ["PanAI-FreeVPN-安全运维与隐私保护指南-管理员版.safe.html",
            "PanAI-FreeVPN-团队安全接入指南-全平台用户版.safe.html"]
 

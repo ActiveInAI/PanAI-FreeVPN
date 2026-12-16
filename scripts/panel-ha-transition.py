@@ -70,9 +70,9 @@ class NativeBackend:
         self.control=ha.Controller();self.root=self.control.root
         self.cfg=json.loads((self.control.data/'config.json').read_text())
         local=[n['address'] for n in self.cfg['nodes'] if n.get('local')]
-        if len(local)!=1 or local[0] not in ('93.179.112.188','45.11.230.84'):
+        if len(local)!=1 or local[0] not in ('192.0.2.231','192.0.2.232'):
             raise RuntimeError('canonical HA host identity not verified')
-        self.address=local[0];self.peer='45.11.230.84' if self.address=='93.179.112.188' else '93.179.112.188'
+        self.address=local[0];self.peer='192.0.2.232' if self.address=='192.0.2.231' else '192.0.2.231'
         self.key=self.cfg.get('node_ssh_key','/root/.ssh/id_ed25519');self.expected=None
 
     @contextmanager
@@ -104,7 +104,7 @@ class NativeBackend:
     def inspect_local(self):
         self.control.verified_policy()
         business={k:self.cfg.get(k) for k in ['nodes','panel_hidden_groups','no_traffic_record_groups','no_record_names',
-                   'no_location_record_groups','node_quota_policies','network_watch','roles',
+                   'no_location_record_groups','masked_subscription_accounts','node_quota_policies','network_watch','roles',
                    'default_role','never_auto_disable_groups','quota_policy','traffic_alert_gb',
                    'alerts','sub_base','version','admin_key','admins']}
         business['nodes']=[{k:v for k,v in n.items() if k!='local'} for n in business['nodes']]
@@ -112,7 +112,7 @@ class NativeBackend:
 
     def preflight(self,direction,mode):
         if direction=='failback' and mode=='automatic':raise RuntimeError('automatic failback is not permitted')
-        if (direction=='takeover')!=(self.address=='45.11.230.84'):raise RuntimeError('wrong destination role')
+        if (direction=='takeover')!=(self.address=='192.0.2.232'):raise RuntimeError('wrong destination role')
         if self.control.state()!=ha.STOPPED:raise RuntimeError('destination is not stopped')
         peer=self.remote('inspect','0'*32)
         if peer['local_nodes']!=[self.peer]:raise RuntimeError('peer canonical role not verified')

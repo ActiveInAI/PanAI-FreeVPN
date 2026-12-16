@@ -96,6 +96,20 @@ PanAI-FreeVPN Client 已作为独立 GPL 项目发布：
 
 完整部署流程见 [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)。
 
+## 私有部署清单
+
+源码中的节点地址为文档专用示例，测试和源码扫描在此版本上进行。部署前在仓库外准备
+仅属主可读写的 JSON 文件，包含四个独立 IPv4 字段 `lax`、`iad`、`akl`、`legacy`
+及节点域名后缀 `domain`。旧地址仅用于识别历史配置。不要将清单放入仓库、构建日志或发行附件。
+
+```bash
+python3 -IB scripts/render_private_release.py "$INVENTORY" "$NEW_PRIVATE_DIR"
+```
+
+该命令读取已提交版本，在新目录内渲染部署副本和文件校验清单。安装客户端、构建私有面板、
+运行部署工具时使用该副本。先执行只读预检，涉及生产权限或 HA 实切时须获得相应授权。
+面板从 `/admin/me/` 获取写入权限；权限未知、保护开启或只读角色均保留浏览能力并禁止修改。
+
 ## 发布前安全检查
 
 ```bash

@@ -57,13 +57,13 @@ DEFAULTS = {
     "inbound_tag": "vless-in",             # 主 VLESS inbound 的 tag
     "roster": "/etc/panai-panel/roster.json",
     "sub_dir": "/var/www/sub",             # 订阅文件目录(可选)
-    "sub_base": "https://sub.ko.tw.cn:2096",  # 订阅基址(短链=扫码内容)
-    "sub_peers": ["194.5.147.41", "45.11.230.84"],  # 订阅冗余:写/删时同步到这几台
+    "sub_base": "https://sub.vpn-origin.example:2096",  # 订阅基址(短链=扫码内容)
+    "sub_peers": ["192.0.2.233", "192.0.2.232"],  # 订阅冗余:写/删时同步到这几台
     "sub_ssh_key": "/root/.ssh/id_ed25519",   # 推送订阅用的 SSH 私钥
     # 本节点(CA)VLESS Reality + mlkem768 链接参数:
     "node": {
         "label": "Arch-GPT-VPN-USA-LAX-A1",
-        "address": "93.179.112.188",
+        "address": "192.0.2.231",
         "port": 443,
         "sni": "www.apple.com",
         "pbk": "f5hW1vsWbFbq0Oyw28o0Ee4KIexFXAsULJD2hkNXK24",
@@ -283,16 +283,16 @@ def _sync_user_to_node(uid, code, op, meta=None):
             return True
         try:
             if n.get("local"):
-                subprocess.run([helper, op, uid, _alias(uid, meta)], capture_output=True, text=True, timeout=20)
+                r = subprocess.run([helper, op, uid, _alias(uid, meta)], capture_output=True, text=True, timeout=20)
             else:
-                subprocess.run(
-                    ["ssh", "-i", key, "-o", "StrictHostKeyChecking=no",
+                r = subprocess.run(
+                    ["ssh", "-i", key, "-o", "StrictHostKeyChecking=yes",
                      "-o", "BatchMode=yes", "-o", "ConnectTimeout=8",
                      f"root@{n['address']}", f"{helper} {op} {uid} {shlex.quote(_alias(uid, meta))}"],
                     capture_output=True, text=True, timeout=30)
-        except Exception:
-            pass
-        return True
+        except (OSError, subprocess.TimeoutExpired):
+            return False
+        return r.returncode == 0 and (r.stdout or "").strip().split()[:1] == ["OK"]
     return False
 
 
@@ -313,11 +313,11 @@ def _sync_user_to_nodes(uid, op, meta=None):
                 r = subprocess.run([helper, op, uid, _alias(uid, meta)], capture_output=True, text=True, timeout=20)
             else:
                 r = subprocess.run(
-                    ["ssh", "-i", key, "-o", "StrictHostKeyChecking=no",
+                    ["ssh", "-i", key, "-o", "StrictHostKeyChecking=yes",
                      "-o", "ConnectTimeout=8", "-o", "BatchMode=yes",
                      f"root@{n['address']}", f"{helper} {op} {uid} {shlex.quote(_alias(uid, meta))}"],
                     capture_output=True, text=True, timeout=25)
-            if "OK" in (r.stdout or ""):
+            if r.returncode == 0 and (r.stdout or "").strip().split()[:1] == ["OK"]:
                 ok += 1
         except Exception:
             pass
@@ -420,7 +420,7 @@ def _record_subid_history(uid, old_sid, new_sid, reason="rotate"):
             any(meta.get('name','').startswith(group) for group in CFG.get('no_traffic_record_groups',[]) or [])):
         return
     if meta.get('name') in CFG.get('masked_subscription_accounts', []):
-        uid = panai_conn.audit_ref(uid)
+        uid = panai_identity.audit_ref(uid)
         old_sid, new_sid = [hashlib.sha256(k.encode()).hexdigest() if k else None
                             for k in (old_sid, new_sid)]
     if _state.enabled():
@@ -461,6 +461,38 @@ def rotate_sub(uid):
         raise ValueError("未知用户")
     old = meta.get("subid")
     meta["subid"] = "u" + secrets.token_hex(8)
+    if meta.get("name") in CFG.get("masked_subscription_accounts", []):
+        if panai_safe.off():
+            panai_safe.refuse('masked subscription rotation')
+        import panai_audit_rotation
+        links, full = render_sub(uid, meta)
+        def commit():
+            current = load_roster()
+            if (current.get(uid) or {}).get('subid') != old:
+                raise RuntimeError('subscription changed during preparation')
+            current[uid]['subid'] = meta['subid']
+            save_roster(current)
+            _record_subid_history(uid, old, meta['subid'])
+        if _state.enabled():
+            nodes = all_nodes()
+            if not nodes or not old or not full or any(_state.node_is_offline(n['code']) for n in nodes):
+                raise _state.StateBlocked('masked rotation requires all replicas')
+            commit()
+            for n in nodes:
+                _state.effect('subscription', n['code'], {
+                    'subid': meta['subid'], 'links': links, 'config': full, 'present': True,
+                    'audit_previous_sha256': hashlib.sha256(old.encode()).hexdigest()})
+            remove_sub(old)
+            targets = len(nodes)
+        else:
+            try:
+                targets = panai_audit_rotation.publish(
+                    dict(uid=uid, old=old, new=meta['subid'], links=links, config=full), CFG, commit)
+            except Exception:
+                raise RuntimeError('脱敏换发未确认，须核对各副本状态，禁止自动重试') from None
+        return {"uuid": panai_identity.audit_ref(uid), "name": meta["name"],
+                "sync": {"targets": targets, "old_revoked": True, "failed_nodes": []},
+                "rotated_at": int(time.time())}
     save_roster(roster)
     _record_subid_history(uid, old, meta["subid"])   # 轮换留痕,供事后审计
     write_sub(uid, meta)          # 新文件 + 同步对端
@@ -714,26 +746,29 @@ def update_user(uid, body):
             meta["nodes_blocked"] = codes
         else:
             meta.pop("nodes_blocked", None)
-    roster[uid] = meta
-    save_roster(roster)
     # 停用/改额度时先清理旧落点，再按最新节点策略恢复；普通资料更新只补缺。
     placement_changed = (previous.get("enable", True) != meta.get("enable", True)
                          or previous.get("usage_limit_GB", 0) != meta.get("usage_limit_GB", 0)
                          or previous.get("nodes") != meta.get("nodes")
                          or previous.get("nodes_blocked") != meta.get("nodes_blocked"))
     if not meta.get("enable", True):
-        _sync_user_to_nodes(uid, "del",previous)          # 停用:全节点摘除,本意如此
+        synced, expected = _sync_user_to_nodes(uid, "del", previous)
     elif placement_changed:
         # 差量同步:只动真正变化的节点,避免"先全删再全加"造成的可感知断线
         before = {n.get("code") for n in nodes_for_user(CFG, previous)}
         after = {n.get("code") for n in nodes_for_user(CFG, meta)}
         for code in sorted(before - after):
-            _sync_user_to_node(uid, code, "del",previous)
+            if not _sync_user_to_node(uid, code, "del", previous):
+                raise RuntimeError('节点移除未确认，需核对实际状态')
         # add 是幂等的,无条件执行:差量只能反映"配置算出来的落点变化",
         # 反映不了"节点上实际缺了这个用户"(例如作用域放开前只下发过两个节点)。
-        _sync_user_to_nodes(uid, "add", meta)
+        synced, expected = _sync_user_to_nodes(uid, "add", meta)
     else:
-        _sync_user_to_nodes(uid, "add", meta)
+        synced, expected = _sync_user_to_nodes(uid, "add", meta)
+    if synced != expected:
+        raise RuntimeError('节点同步不完整，名册未更新，需核对实际状态')
+    roster[uid] = meta
+    save_roster(roster)
     if (role_changed or previous.get("nodes") != meta.get("nodes")
             or previous.get("nodes_blocked") != meta.get("nodes_blocked")):
         write_sub(uid, meta)               # 角色或节点白名单变了,订阅要重写
@@ -743,7 +778,9 @@ def update_user(uid, body):
 @_state.atomic
 def del_user(uid):
     roster = load_roster()
-    _sync_user_to_nodes(uid, "del",roster.get(uid))      # 全部节点一起删
+    synced, expected = _sync_user_to_nodes(uid, "del", roster.get(uid))
+    if not expected or synced != expected:
+        raise RuntimeError('删除未在所有节点确认，保留名册')
     meta = roster.pop(uid, None)
     save_roster(roster)
     if meta and meta.get("subid"):
@@ -1147,6 +1184,14 @@ def bulk_register(rows):
             "total": len(rows or []), "changed": len(done)}
 
 
+def write_block(admin):
+    if panai_safe.off():
+        return 'protected'
+    if admin.get('mode', 'super_admin') not in ('super_admin', 'admin'):
+        return 'role'
+    return None
+
+
 def _ha_request(function):
     @wraps(function)
     def call(self,*args,**kwargs):
@@ -1161,6 +1206,12 @@ def _ha_request(function):
                     CFG=load_cfg()
                     for module in (panai_admin,panai_alert,panai_conn,panai_locfix):
                         if module is not None:module.init(CFG)
+                if function.__name__ != 'do_GET' and self._path() not in ('/loc/report/', '/loc/auto/'):
+                    admin = self._admin()
+                    if admin is None:
+                        return self._send(401, {'detail': 'unauthorized'})
+                    if write_block(admin):
+                        return self._send(403, {'detail': '当前面板或账号为只读'})
                 return function(self,*args,**kwargs)
             if function.__name__=='do_GET':
                 with _state.read_view(status=role_status):return dispatch()
@@ -1245,6 +1296,8 @@ class H(BaseHTTPRequestHandler):
         if p == "/admin/me/":
             admin = dict(self._admin())
             admin.pop("key", None)
+            admin["write_block"] = write_block(admin)
+            admin["can_write"] = admin["write_block"] is None
             return self._send(200, admin)
         if p == "/admin/admin_user/":
             return self._send(200, [

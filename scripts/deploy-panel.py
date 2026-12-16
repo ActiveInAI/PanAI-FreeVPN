@@ -9,15 +9,17 @@ import argparse
 import base64
 import hashlib
 import json
+import os
+import re
 from pathlib import Path
 import shlex
 import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
-HOST = "93.179.112.188"
+HOST = "192.0.2.231"
 # 2026-09-17:原值守机 USA-LAX-A2 退订,双主值守迁到 USA-IAD-A1。
-MONITOR_HOST = "45.11.230.84"
+MONITOR_HOST = "192.0.2.232"
 # 从 HOST 这一侧复核 MONITOR_HOST 是否真的不在。地址来自 MONITOR_HOST,不写字面量。
 STANDBY_PROBE = r'''
 import json,socket,sys
@@ -196,12 +198,29 @@ if __name__ == '__main__':
 
 
 def request(action):
-    names = subprocess.check_output(
-        ['git', 'ls-files', 'panel-api/*.py'], cwd=ROOT, text=True).splitlines()
+    if HOST.startswith('192.0.2.'):
+        raise ValueError('render the private deployment inventory before connecting')
+    manifest = ROOT/'.private-release.json'
+    if manifest.is_file():
+        if manifest.is_symlink() or manifest.stat().st_uid != os.getuid() or manifest.stat().st_mode & 0o077:
+            raise ValueError('unsafe deployment manifest')
+        profile = json.loads(manifest.read_bytes())
+        revision = profile['revision']
+        if not re.fullmatch('[0-9a-f]{40}', revision):
+            raise ValueError('invalid deployment revision')
+        for name, expected in profile['files'].items():
+            p = ROOT/name
+            if not p.resolve().is_relative_to(ROOT) or p.is_symlink() or hashlib.sha256(p.read_bytes()).hexdigest() != expected:
+                raise ValueError('rendered source differs from release manifest')
+        names = [n for n in profile['files'] if n.endswith('.py')]
+    else:
+        names = subprocess.check_output(
+            ['git', 'ls-files', 'panel-api/*.py'], cwd=ROOT, text=True).splitlines()
+        revision = subprocess.check_output(['git','rev-parse','HEAD'], cwd=ROOT, text=True).strip()
     names = [n for n in names if Path(n).parent == Path('panel-api')]
     if not names:
         raise ValueError('no tracked panel files')
-    if action != 'check':
+    if action != 'check' and not manifest.is_file():
         dirty = subprocess.check_output(
             ['git', 'status', '--porcelain', '--', *names, 'panel/src', 'panel/index.html',
              'panel/package.json', 'panel/bun.lock'], cwd=ROOT, text=True)
@@ -217,7 +236,7 @@ def request(action):
         if p.is_file():
             files['dist/'+p.relative_to(dist).as_posix()] = base64.b64encode(p.read_bytes()).decode()
     return {'action': action,
-            'revision': subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip(),
+            'revision': revision,
             'files': files}
 
 

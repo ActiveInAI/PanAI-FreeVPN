@@ -42,7 +42,7 @@ def decision(state,healthy,active,now,grace=180):
 
 def primary_healthy():
     for _ in range(3):
-        p=subprocess.run(['curl','--fail','--noproxy','*','--resolve','vpn.arch-gpt.com:443:93.179.112.188',
+        p=subprocess.run(['curl','--fail','--noproxy','*','--resolve','vpn.arch-gpt.com:443:192.0.2.231',
              '--connect-timeout','4','--max-time','8','-sS','https://vpn.arch-gpt.com/healthz'],capture_output=True,timeout=10)
         if p.returncode==0:
             try:

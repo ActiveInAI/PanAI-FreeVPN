@@ -34,8 +34,8 @@ sys.dont_write_bytecode = True
 CONF = Path('/etc/nginx/conf.d')
 WEBROOT = Path('/var/www/archgpt-acme')
 CHALLENGE = WEBROOT / '.well-known' / 'acme-challenge'
-HERE_IP = '45.11.230.84'
-OLD_PRIMARY = '93.179.112.188'
+HERE_IP = '192.0.2.232'
+OLD_PRIMARY = '192.0.2.231'
 HOOK = Path('/etc/letsencrypt/renewal-hooks/deploy/archgpt-site-cert-install')
 # certbot lineage name -> directory nginx reads (flat fullchain.pem / privkey.pem)
 LINEAGES = {
@@ -54,7 +54,7 @@ RELEASES = {
 }
 # The other web entry. It forwards every challenge to this node and serves the same
 # names from PEER_ROOT/<lineage>/{fullchain,privkey}.pem, which the renewal hook fills.
-PEERS = [['USA-LAX-A1', '93.179.112.188', '/root/.ssh/panai-panel-nodes']]
+PEERS = [['USA-LAX-A1', '192.0.2.231', '/root/.ssh/panai-panel-nodes']]
 PEER_ROOT = '/etc/nginx/archgpt-site-cert'
 PEER_REMOTE = r'''set -eu
 umask 077
@@ -344,7 +344,7 @@ def install_hook(args):
 def main():
     if os.geteuid() != 0:
         die('root required')
-    if run(['hostname']).stdout.decode().strip() != 'usa-iad-a1.ko.tw.cn':
+    if run(['hostname']).stdout.decode().strip() != 'usa-iad-a1.vpn-origin.example':
         die('this tool is for the IAD web entry')
     parser = argparse.ArgumentParser()
     parser.add_argument('action', choices=('status', 'prepare', 'selftest', 'dry-run', 'issue', 'install-hook'))

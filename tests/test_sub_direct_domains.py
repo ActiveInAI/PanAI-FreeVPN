@@ -9,9 +9,9 @@ S = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(S)
 
 NODES = [
-    {"code": "USA-LAX-A1", "address": "93.179.112.188", "port": 443, "sni": "www.apple.com",
+    {"code": "USA-LAX-A1", "address": "192.0.2.231", "port": 443, "sni": "www.apple.com",
      "pbk": "pk", "sid": "sid", "encryption": "mlkem768x25519plus.native.0rtt.x"},
-    {"code": "USA-IAD-A1", "address": "45.11.230.84", "port": 443, "sni": "www.apple.com",
+    {"code": "USA-IAD-A1", "address": "192.0.2.232", "port": 443, "sni": "www.apple.com",
      "pbk": "pk", "sid": "sid", "encryption": "mlkem768x25519plus.native.0rtt.y"},
 ]
 
@@ -56,7 +56,7 @@ class DirectDomainRuleTests(unittest.TestCase):
     def test_domain_rule_precedes_node_ip_rule_and_balancer(self):
         rules = self.rules()
         i_dom = next(i for i, r in enumerate(rules) if "domain:in.arch-gpt.com" in (r.get("domain") or []))
-        i_ip = next(i for i, r in enumerate(rules) if "93.179.112.188" in (r.get("ip") or []))
+        i_ip = next(i for i, r in enumerate(rules) if "192.0.2.231" in (r.get("ip") or []))
         i_bal = next(i for i, r in enumerate(rules) if r.get("balancerTag") == S.BALANCER_TAG)
         self.assertLess(i_dom, i_ip)
         self.assertLess(i_dom, i_bal)

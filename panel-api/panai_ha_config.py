@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 import panai_ha_state as state
 
-BUSINESS=('nodes','panel_hidden_groups','panel_statistics_excluded_names','no_traffic_record_groups',
+BUSINESS=('nodes','panel_hidden_groups','panel_statistics_excluded_names','no_traffic_record_groups','masked_subscription_accounts',
           'no_record_names','no_location_record_groups','node_quota_policies','network_watch','roles',
           'default_role','never_auto_disable_groups','quota_policy','traffic_alert_gb','alerts','sub_base',
           'version','admin_key','admins')

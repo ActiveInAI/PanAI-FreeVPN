@@ -276,7 +276,7 @@ python3 scripts/deploy-panel.py --apply
 
 ## 10. A1 挂了 / 收到「双主风险」告警（A2 值守与回切）
 > **2026-09-17:USA-LAX-A2 不再续订,以下这套 A1 双主值守随它一起消失。**
-> 本节步骤指向的 `104.194.83.102` 已不可达,暂不要照做。
+> 本节步骤指向的 `192.0.2.234` 已不可达,暂不要照做。
 > 目前 **A1 没有热备**:面板机挂掉只能靠冷备(每小时打包到 NZL)人工重建。
 > 要恢复热备,需在某台现役节点上重新部署 `server/standby/`,
 > 并同步改 `scripts/deploy-panel.py` 的 `MONITOR_HOST`。
@@ -290,7 +290,7 @@ python3 scripts/deploy-panel.py --apply
 
 **机制。** A2 上 cron 每 5 分钟跑 `/opt/panai-monitor.py`：
 
-- 探 A1 面板 `https://93.179.112.188:8443/healthz`（免认证 200）；
+- 探 A1 面板 `https://192.0.2.231:8443/healthz`（免认证 200）；
 - 兜底探 `tcp/443`。
 
 注意 `tcp/443` 兜底从 A2 出发**必然失败** —— A1 的 `panai_gate` 防火墙
@@ -320,18 +320,18 @@ A1 恢复但 ACTIVE 仍在 → 每 5 分钟黄警提醒人工回切（设计上�
 
 ```bash
 # ① 先暂停 A2 看门狗，避免与回切竞态（曾实测撞车造成二次误接管）
-ssh root@104.194.83.102 "crontab -l | sed 's|^\(.*panai-monitor.*\)$|#PAUSED \1|' | crontab -"
+ssh root@192.0.2.234 "crontab -l | sed 's|^\(.*panai-monitor.*\)$|#PAUSED \1|' | crontab -"
 
 # ② 比对两侧 roster 是否分叉（接管期 takeover 会用冷备覆盖 A2 数据）
-ssh root@93.179.112.188  'md5sum /etc/panai-panel/roster.json'
-ssh root@104.194.83.102 'md5sum /etc/panai-panel/roster.json'
+ssh root@192.0.2.231  'md5sum /etc/panai-panel/roster.json'
+ssh root@192.0.2.234 'md5sum /etc/panai-panel/roster.json'
 # 一致才放心让回切回灌；不一致先人工比对
 
 # ③ 在 A1 上执行（自动：回灌 roster/计费 → A2 退位停面板清 ACTIVE → A1 复主）
-ssh root@93.179.112.188 'bash /root/a1-standby/failback.sh'
+ssh root@192.0.2.231 'bash /root/a1-standby/failback.sh'
 
 # ④ 恢复 A2 看门狗并手动验一轮
-ssh root@104.194.83.102 "crontab -l | sed 's|^#PAUSED ||' | crontab - && python3 /opt/panai-monitor.py"
+ssh root@192.0.2.234 "crontab -l | sed 's|^#PAUSED ||' | crontab - && python3 /opt/panai-monitor.py"
 # 期望输出 A1存活=True A2接管中=False
 ```
 

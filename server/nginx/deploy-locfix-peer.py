@@ -1,12 +1,12 @@
 """在非 A1 节点上把 /loc/ 反代回 A1。
 
-sub.ko.tw.cn 轮询解析到全部节点,客户点开位置验证链接会落到随机一台。
+sub.vpn-origin.example 轮询解析到全部节点,客户点开位置验证链接会落到随机一台。
 面板只在 A1,所以其余节点必须把 /loc/ 透明转回 A1,否则成功率只有 1/N。
 """
 import pathlib
 import sys
 
-A1 = "93.179.112.188"
+A1 = "192.0.2.231"
 SUB = pathlib.Path("/etc/nginx/conf.d/panai-sub.conf")
 GUARD = pathlib.Path("/etc/nginx/conf.d/panai-sub-guard.conf")
 
@@ -47,11 +47,11 @@ elif anchor in s:
     block = anchor + """
 
   # ── 位置验证(GNSS 签到):本机没有面板,透明转回 A1 ──────────────────
-  # **必须写字面 IP,不能写 sub.ko.tw.cn** —— 那个域名轮询解析到全部节点,
+  # **必须写字面 IP,不能写 sub.vpn-origin.example** —— 那个域名轮询解析到全部节点,
   # 写域名会有一定概率转回自己,形成无限回环。
   location /loc/ {
     proxy_pass https://%(a1)s:2096;
-    proxy_set_header Host              sub.ko.tw.cn;   # 与 A1 证书/server_name 匹配
+    proxy_set_header Host              sub.vpn-origin.example;   # 与 A1 证书/server_name 匹配
     # XFF 链会变成「客户IP, 本节点IP」,A1 的面板取第一段,拿到的仍是客户真实 IP
     proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
     proxy_set_header X-Forwarded-Proto $scheme;
@@ -59,7 +59,7 @@ elif anchor in s:
 
     # 回源是公网,证书要真的验 —— A1 用的是 Let's Encrypt 正式证书
     proxy_ssl_server_name on;
-    proxy_ssl_name sub.ko.tw.cn;
+    proxy_ssl_name sub.vpn-origin.example;
     proxy_ssl_verify on;
     proxy_ssl_trusted_certificate /etc/ssl/certs/ca-certificates.crt;
     proxy_ssl_verify_depth 3;

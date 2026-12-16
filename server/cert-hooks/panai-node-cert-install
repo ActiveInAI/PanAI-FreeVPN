@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Deploy hook: install a renewed node certificate (sub.ko.tw.cn) on this node, then on each sibling.
+"""Deploy hook: install a renewed node certificate (sub.vpn-origin.example) on this node, then on each sibling.
 
 Installing the files makes each node's own watcher restart Xray to load them, so
 a sibling is updated only after the node before it has Xray running again:
@@ -7,10 +7,10 @@ never two nodes at once.
 Prints stages only; never key material.
 """
 import os, subprocess, sys, time
-LINEAGE = 'sub.ko.tw.cn'
+LINEAGE = 'sub.vpn-origin.example'
 TARGET = '/etc/panai-cert'
-SIBLINGS = [('NZL-AKL-A1', '194.5.147.41', '/root/.ssh/panai-panel-nodes'),
-            ('USA-LAX-A1', '93.179.112.188', '/root/.ssh/panai-panel-nodes')]
+SIBLINGS = [('NZL-AKL-A1', '192.0.2.233', '/root/.ssh/panai-panel-nodes'),
+            ('USA-LAX-A1', '192.0.2.231', '/root/.ssh/panai-panel-nodes')]
 
 lineage = os.environ.get('RENEWED_LINEAGE', '')
 if os.path.basename(lineage) != LINEAGE:

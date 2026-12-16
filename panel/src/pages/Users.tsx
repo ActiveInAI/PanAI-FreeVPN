@@ -12,12 +12,13 @@ import QrCode2RoundedIcon from '@mui/icons-material/QrCode2Rounded';
 import BlockRoundedIcon from '@mui/icons-material/BlockRounded';
 import CheckCircleRoundedIcon from '@mui/icons-material/CheckCircleRounded';
 import QRCode from 'qrcode';
-import {
+import { useCanWrite,
   useUsers, useCreateUser, useDeleteUser, useUpdateUser, type ApiUser,
 } from '../lib/api';
 import BulkRegister from '../components/BulkRegister';
 
 export default function Users() {
+  const canWrite = useCanWrite();
   const { data, isLoading } = useUsers();
   const create = useCreateUser();
   const del = useDeleteUser();
@@ -156,12 +157,12 @@ export default function Users() {
               disabled={!(p.row.sub_url || p.row.subscription)}><ContentCopyRoundedIcon fontSize="small" /></IconButton></span>
           </Tooltip>
           <Tooltip title={p.row.enable ? '停用' : '启用'}>
-            <IconButton size="small" onClick={() => toggle(p.row)}>
+            <IconButton size="small" disabled={!canWrite || update.isPending} onClick={() => toggle(p.row)}>
               {p.row.enable ? <BlockRoundedIcon fontSize="small" /> : <CheckCircleRoundedIcon fontSize="small" color="success" />}
             </IconButton>
           </Tooltip>
           <Tooltip title="删除">
-            <IconButton size="small" color="error" onClick={() => remove(p.row)}>
+            <IconButton size="small" color="error" disabled={!canWrite || del.isPending} onClick={() => remove(p.row)}>
               <DeleteRoundedIcon fontSize="small" />
             </IconButton>
           </Tooltip>
@@ -176,10 +177,10 @@ export default function Users() {
         <Typography variant="h5">用户管理</Typography>
         <Stack direction="row" spacing={1}>
           <Button variant="outlined" startIcon={<AssignmentIndRoundedIcon />}
-                  onClick={() => setBulkOpen(true)}>
+                  disabled={!canWrite} onClick={() => setBulkOpen(true)}>
             批量登记归属
           </Button>
-          <Button variant="contained" startIcon={<PersonAddRoundedIcon />} onClick={() => setOpen(true)}>
+          <Button variant="contained" startIcon={<PersonAddRoundedIcon />} disabled={!canWrite} onClick={() => setOpen(true)}>
             新增用户
           </Button>
         </Stack>
@@ -206,7 +207,7 @@ export default function Users() {
               placeholder="如 alice-laptop（留空自动生成）" />
             <TextField label="角色" select fullWidth
               value={form.role} onChange={(e) => setForm({ ...form, role: e.target.value })}
-              helperText="四个节点对所有账号开放,角色不再决定节点;能连哪些节点由额度与节点白名单决定">
+              helperText="可用节点取决于当前配额和节点白名单。">
               <MenuItem value="business">业务 / 新用户</MenuItem>
               <MenuItem value="dev">开发</MenuItem>
             </TextField>
@@ -222,7 +223,7 @@ export default function Users() {
         </DialogContent>
         <DialogActions sx={{ px: 3, pb: 2 }}>
           <Button onClick={() => setOpen(false)}>取消</Button>
-          <Button variant="contained" onClick={submit} disabled={create.isPending}>
+          <Button variant="contained" onClick={submit} disabled={!canWrite || create.isPending}>
             {create.isPending ? '创建中…' : '创建'}
           </Button>
         </DialogActions>

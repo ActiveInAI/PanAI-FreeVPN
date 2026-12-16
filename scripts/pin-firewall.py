@@ -37,7 +37,7 @@ import tempfile
 from pathlib import Path
 
 sys.dont_write_bytecode = True
-NODES = {'usa-iad-a1.ko.tw.cn': 'panai-iad', 'nzl-akl-a1.ko.tw.cn': 'panai-akl', 'ideal-machine-1.localdomain': 'panai-lax'}   # LAX kept its provider hostname
+NODES = {'usa-iad-a1.vpn-origin.example': 'panai-iad', 'nzl-akl-a1.vpn-origin.example': 'panai-akl', 'ideal-machine-1.localdomain': 'panai-lax'}   # LAX kept its provider hostname
 STORE = Path('/etc/panai-firewall-pin')
 SNAPSHOT = STORE / 'pinned.json'
 LIB = Path('/usr/local/lib/panai-firewall-pin/pin-firewall.py')

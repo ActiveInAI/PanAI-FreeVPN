@@ -7,6 +7,10 @@
 # Software Foundation, either version 3 of the License, or (at your option) any
 # later version. See <https://www.gnu.org/licenses/agpl-3.0.html>.
 set -euo pipefail
+if grep -q '^PANEL_HOST = "192\.0\.2\.' src/tray.py; then
+  echo '请先使用 scripts/render_private_release.py 生成私有部署目录。' >&2
+  exit 1
+fi
 APP_DIR="${HOME}/.local/share/panai-freevpn"
 BIN_DIR="${HOME}/.local/bin"
 DESKTOP_DIR="${HOME}/.local/share/applications"

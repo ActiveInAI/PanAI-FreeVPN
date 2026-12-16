@@ -21,7 +21,7 @@ import PauseRoundedIcon from '@mui/icons-material/PauseRounded';
 import SearchRoundedIcon from '@mui/icons-material/SearchRounded';
 import InfoOutlinedIcon from '@mui/icons-material/InfoOutlined';
 import MyLocationRoundedIcon from '@mui/icons-material/MyLocationRounded';
-import {
+import { useCanWrite,
   useConnections, useKick, useSetEnable, useBlockIp, useUnblockIp, useLocInvite,
   type ConnUser, type ConnIp,
 } from '../lib/api';
@@ -156,6 +156,7 @@ function IpTable({ rows, title, onBlock, onUnblock }: {
   rows: ConnIp[]; title: string;
   onBlock: (ip: string) => void; onUnblock: (ip: string) => void;
 }) {
+  const canWrite = useCanWrite();
   if (!rows.length) return null;
   // 行多时给表体一个滚动区、钉住表头。**行本身一条不截** —— 截断过的表和
   // 表头那句「61 个历史 IP」互相矛盾,而界面上没有任何东西说它被截了。
@@ -197,13 +198,13 @@ function IpTable({ rows, title, onBlock, onUnblock }: {
               <TableCell align="right">
                 {r.blocked ? (
                   <Tooltip title="解除封禁">
-                    <IconButton size="small" onClick={() => onUnblock(r.ip)}>
+                    <IconButton size="small" disabled={!canWrite} onClick={() => onUnblock(r.ip)}>
                       <LockOpenRoundedIcon fontSize="small" />
                     </IconButton>
                   </Tooltip>
                 ) : (
                   <Tooltip title="封禁此 IP">
-                    <IconButton size="small" color="error" onClick={() => onBlock(r.ip)}>
+                    <IconButton size="small" color="error" disabled={!canWrite} onClick={() => onBlock(r.ip)}>
                       <BlockRoundedIcon fontSize="small" />
                     </IconButton>
                   </Tooltip>
@@ -219,6 +220,7 @@ function IpTable({ rows, title, onBlock, onUnblock }: {
 }
 
 export default function Devices() {
+  const canWrite = useCanWrite();
   const { data, isLoading, isError, error } = useConnections();
   const kick = useKick();
   const locInvite = useLocInvite();
@@ -349,7 +351,7 @@ export default function Devices() {
                       </TableCell>
                       <TableCell align="right">
                         <Tooltip title="签发一次性定位链接(本人打开并授权后,面板才有 ±10m 真实坐标)">
-                          <IconButton size="small" onClick={() => locInvite.mutate(u.uuid, {
+                          <IconButton size="small" disabled={!canWrite} onClick={() => locInvite.mutate(u.uuid, {
                             onSuccess: (d) => d.url
                               ? setLocLink({ name: u.name, url: d.url, ttl: d.ttl })
                               : setToast('未配置 sub_base,无法生成链接'),
@@ -360,7 +362,7 @@ export default function Devices() {
                         </Tooltip>
                         <Tooltip title="一键下线(断开当前全部连接)">
                           <span>
-                            <IconButton size="small" disabled={!u.online}
+                            <IconButton size="small" disabled={!canWrite || !u.online}
                               onClick={() => act('一键下线',
                                 `将断开【${u.name}】当前全部连接。账号仍可重新连接，如需彻底阻断请改用“停用”。`,
                                 () => kick.mutate(u.uuid, {
@@ -374,7 +376,7 @@ export default function Devices() {
                         {u.enable ? (
                           <Tooltip title="停用(禁止再连接)">
                             <IconButton size="small" color="warning"
-                              onClick={() => act('停用账号',
+                              disabled={!canWrite} onClick={() => act('停用账号',
                                 `【${u.name}】将无法再建立任何连接，直到你恢复它。`,
                                 () => setEnable.mutate({ uuid: u.uuid, enable: false },
                                   { onSuccess: () => setToast(`已停用:${u.name}`),
@@ -385,7 +387,7 @@ export default function Devices() {
                         ) : (
                           <Tooltip title="恢复上线">
                             <IconButton size="small" color="success"
-                              onClick={() => setEnable.mutate({ uuid: u.uuid, enable: true },
+                              disabled={!canWrite} onClick={() => setEnable.mutate({ uuid: u.uuid, enable: true },
                                 { onSuccess: () => setToast(`已恢复:${u.name}`),
                                   onError: (e) => setToast(`恢复失败:${(e as Error).message}`) })}>
                               <PlayArrowRoundedIcon fontSize="small" />
@@ -461,7 +463,7 @@ export default function Devices() {
         <DialogActions>
           <Button onClick={() => setConfirm(null)}>取消</Button>
           <Button variant="contained" color="warning"
-            onClick={() => { confirm?.run(); setConfirm(null); }}>确认执行</Button>
+            disabled={!canWrite} onClick={() => { confirm?.run(); setConfirm(null); }}>确认执行</Button>
         </DialogActions>
       </Dialog>
 

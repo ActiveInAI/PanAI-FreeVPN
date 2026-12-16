@@ -24,9 +24,9 @@ SPEC = importlib.util.spec_from_file_location("panai_admin", ROOT / "panel-api/p
 ADM = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(ADM)
 
-NODE4 = ("93.179.112.188", "194.5.147.41")
-PLAIN = {"code": "NZL-AKL-A1", "address": "194.5.147.41"}
-WEB = {"code": "USA-LAX-A1", "address": "93.179.112.188", "web_host": True}
+NODE4 = ("192.0.2.231", "192.0.2.233")
+PLAIN = {"code": "NZL-AKL-A1", "address": "192.0.2.233"}
+WEB = {"code": "USA-LAX-A1", "address": "192.0.2.231", "web_host": True}
 
 
 def joined(node, node4=NODE4, node6=()):
@@ -44,7 +44,7 @@ class StructureScriptTests(unittest.TestCase):
         s = joined(PLAIN)
         self.assertIn("nft flush set inet panai_gate node4", s)
         self.assertIn("nft add element inet panai_gate node4 "
-                      "{ 93.179.112.188, 194.5.147.41 }", s)
+                      "{ 192.0.2.231, 192.0.2.233 }", s)
 
     def test_web_host_drops_the_kernel_node_rules(self):
         """web_host 由 nginx stream 层按来源:SNI 执行同一策略,内核那两条要删掉。"""
@@ -220,7 +220,7 @@ class DeployMainTests(unittest.TestCase):
     def digest(self):
         import hashlib
         return hashlib.sha256(
-            self.m.render(ADM, PLAIN, ("194.5.147.41",), ()).encode()).hexdigest()
+            self.m.render(ADM, PLAIN, ("192.0.2.233",), ()).encode()).hexdigest()
 
     def runner(self, *, run_rc=0, post_digest=None, enabled="enabled"):
         """构造一个只在**一个**维度上出问题的假节点。
@@ -334,7 +334,7 @@ class DeployMainTests(unittest.TestCase):
             sys.argv = old_argv
             if old_mod is not None: sys.modules["panai_admin"] = old_mod
             else: sys.modules.pop("panai_admin", None)
-        want = m.render(ADM, PLAIN, ("194.5.147.41",), ())
+        want = m.render(ADM, PLAIN, ("192.0.2.233",), ())
         got = open(sd, encoding="utf-8").read()
         self.assertEqual(got, want, f"写盘多/少了 {len(got) - len(want)} 字节")
         self.assertEqual(rc, 0)

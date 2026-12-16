@@ -363,7 +363,12 @@ class Api:
                 with os.fdopen(handle, 'w') as stream:
                     json.dump(payload, stream)
                 args = args + (path,)
-            done = subprocess.run([self.xray, 'api', command, self.server, *args], capture_output=True, timeout=15)
+            # A cold bulk install can outlive the CLI's three-second RPC deadline.
+            # Leave the short switch/read calls unchanged and never replay a partial batch here.
+            batch = command in ('ado', 'adrules') and payload is not None
+            options = ['-timeout=30'] if batch else []
+            done = subprocess.run([self.xray, 'api', command, self.server, *options, *args],
+                                  capture_output=True, timeout=45 if batch else 15)
         finally:
             if path:
                 os.unlink(path)

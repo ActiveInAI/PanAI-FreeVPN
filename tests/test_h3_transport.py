@@ -83,7 +83,7 @@ class H3Accounts(unittest.TestCase):
 
 
 class H3Rendering(unittest.TestCase):
-    def node(self):return {'code':'USA-IAD-A1','address':'45.11.230.84','port':443,'encryption':'fixture','sni':'www.apple.com','pbk':'fixture','sid':'1234'}
+    def node(self):return {'code':'USA-IAD-A1','address':'192.0.2.232','port':443,'encryption':'fixture','sni':'www.apple.com','pbk':'fixture','sid':'1234'}
 
     def test_legacy_and_h3_preserve_identity_and_endpoint(self):
         node=self.node();legacy=outbound_for(UID,node)

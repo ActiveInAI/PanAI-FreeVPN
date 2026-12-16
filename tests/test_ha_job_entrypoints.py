@@ -22,7 +22,7 @@ def load_job(name):
 class HaJobEntrypointTests(unittest.TestCase):
     def test_sentinel_dry_main_compiles_remote_probe_and_does_not_write_or_notify(self):
         job=load_job('encryption_sentinel');job.DRY='1'
-        node={'code':'USA-LAX-A1','address':'93.179.112.188','local':True,
+        node={'code':'USA-LAX-A1','address':'192.0.2.231','local':True,
               'pbk':'fixture-public','sni':'example.invalid','sid':'00000001'}
         cfg={'nodes':[node]}
         def run(command,**kwargs):

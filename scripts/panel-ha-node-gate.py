@@ -47,7 +47,14 @@ def validate_effect(kind,payload):
             raise RuntimeError('invalid account alias')
         if kind=='kick' and payload['present'] is not True:raise RuntimeError('invalid disconnect intent')
     elif kind=='subscription':
-        if set(payload)!={'subid','links','config','present'} or type(payload['present']) is not bool:
+        fields={'subid','links','config','present'}
+        if 'audit_previous_sha256' in payload:
+            if (payload.get('present') is not True or not payload.get('config')
+                    or not isinstance(payload['audit_previous_sha256'],str)
+                    or not re.fullmatch('[0-9a-f]{64}',payload['audit_previous_sha256'])):
+                raise RuntimeError('invalid masked rotation reference')
+            fields.add('audit_previous_sha256')
+        if set(payload)!=fields or type(payload['present']) is not bool:
             raise RuntimeError('invalid subscription effect')
         if not isinstance(payload['subid'],str) or not re.fullmatch('u[0-9a-f]{8,32}',payload['subid']):
             raise RuntimeError('invalid subscription identifier')

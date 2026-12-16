@@ -21,7 +21,7 @@ def query(node, config, account, epochs):
         remote += ['--previous', str(epochs[0]), '--effective', str(epochs[1])]
     if node == 'NZL-AKL-A1':
         remote = ['ssh', *SSH_OPTIONS, '-i', '/root/.ssh/panai-panel-nodes',
-                  'root@194.5.147.41', shlex.join(remote)]
+                  'root@192.0.2.233', shlex.join(remote)]
     host = 'vpnrepair-lax' if node == 'USA-LAX-A1' else 'vpnrepair-iad'
     result = subprocess.run(['ssh', *SSH_OPTIONS, '-F', str(config), host, shlex.join(remote)],
                             capture_output=True, timeout=25, check=True)

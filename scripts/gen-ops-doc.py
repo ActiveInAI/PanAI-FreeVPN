@@ -45,7 +45,7 @@ try:
 except ImportError:
     sys.exit("✗ 缺少 qrcode:pip install --user --break-system-packages qrcode pillow")
 
-PANEL_IP = os.environ.get("PANAI_PANEL_IP", "93.179.112.188")
+PANEL_IP = os.environ.get("PANAI_PANEL_IP", "192.0.2.231")
 PANEL_PORT = os.environ.get("PANAI_PANEL_PORT", "8443")
 SSH_DIR = Path.home() / ".ssh"
 NODES_SSH = {                       # 节点码 → 私钥名;缺省 id_ed25519

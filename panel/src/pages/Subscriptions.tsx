@@ -18,7 +18,7 @@ import QrCode2RoundedIcon from '@mui/icons-material/QrCode2Rounded';
 import ContentCopyRoundedIcon from '@mui/icons-material/ContentCopyRounded';
 import AutorenewRoundedIcon from '@mui/icons-material/AutorenewRounded';
 import QRCode from 'qrcode';
-import { useUsers, useRotateSub, type ApiUser } from '../lib/api';
+import { useCanWrite, useUsers, useRotateSub, type ApiUser } from '../lib/api';
 
 const EMPTY_USERS: ApiUser[] = [];
 
@@ -67,6 +67,7 @@ function QrDialog({ user, onClose }: { user: ApiUser | null; onClose: () => void
 }
 
 export default function Subscriptions() {
+  const canWrite = useCanWrite();
   const { data, isLoading, isError, error } = useUsers();
   const rotate = useRotateSub();
   const [q, setQ] = useState('');
@@ -147,7 +148,7 @@ export default function Subscriptions() {
                     </Tooltip>
                     <Tooltip title="换发订阅(旧地址立即失效)">
                       <span>
-                        <IconButton size="small" color="error" disabled={!u.sub_url}
+                        <IconButton size="small" color="error" disabled={!canWrite || !u.sub_url}
                           onClick={() => setConfirm(u)}>
                           <AutorenewRoundedIcon fontSize="small" />
                         </IconButton>
@@ -174,7 +175,7 @@ export default function Subscriptions() {
         </DialogContent>
         <DialogActions>
           <Button onClick={() => setConfirm(null)}>取消</Button>
-          <Button variant="contained" color="error"
+          <Button disabled={!canWrite || rotate.isPending} variant="contained" color="error"
             onClick={() => {
               if (!confirm) return;
               rotate.mutate(confirm.uuid, {

@@ -5,7 +5,7 @@
 # 判死极严格,宁晚切不误切。
 #
 # 2026-09-24 三处修正,起因是一次"宣告成功但从未服务"的接管把飞书刷了一整夜:
-#   ① 身份写死成 A2、URL 写死成已退订的 104.194.83.102 —— 告警把人指向一个死 IP。
+#   ① 身份写死成 A2、URL 写死成已退订的 192.0.2.234 —— 告警把人指向一个死 IP。
 #   ② takeover.sh 的退出码被丢掉,面板起没起都照发"接管完成"。那次 8443 被
 #      archgpt-web-443.conf 的 127.0.0.1:8443 proxy_protocol 监听占住,面板从未绑上,
 #      而 ACTIVE 却已无条件写下 → 之后每 5 分钟一条"双主风险",清不掉。
@@ -25,9 +25,9 @@ import sys
 # 在此之前它没有任何自动化判据:上一版把 ACTIVE 写早了、把死 IP 写进告警,
 # 都是靠人在飞书里被刷了一夜才发现的。
 MON_DIR = os.environ.get('STANDBY_DIR', '/root/a1-standby')
-A1 = os.environ.get('STANDBY_A1', '93.179.112.188')
+A1 = os.environ.get('STANDBY_A1', '192.0.2.231')
 SELF_CODE = os.environ.get('STANDBY_SELF_CODE', 'USA-IAD-A1')
-SELF_IP = os.environ.get('STANDBY_SELF_IP', '45.11.230.84')
+SELF_IP = os.environ.get('STANDBY_SELF_IP', '192.0.2.232')
 CFG = os.environ.get('STANDBY_CFG', '/etc/panai-monitor.json')
 TAKEOVER = os.environ.get('STANDBY_TAKEOVER', MON_DIR + '/takeover.sh')
 ACTIVE = MON_DIR + '/ACTIVE'

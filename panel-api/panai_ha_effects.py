@@ -13,7 +13,7 @@ import tempfile
 import uuid
 from panai_transport import managed_inbounds, H3_TAG, h3_rules_match, h3_policy_commands
 
-NODES={'USA-LAX-A1':'93.179.112.188','USA-IAD-A1':'45.11.230.84','NZL-AKL-A1':'194.5.147.41'}
+NODES={'USA-LAX-A1':'192.0.2.231','USA-IAD-A1':'192.0.2.232','NZL-AKL-A1':'192.0.2.233'}
 WEB_HOSTS={'USA-LAX-A1','USA-IAD-A1'}
 
 
@@ -187,6 +187,10 @@ class Executor:
         return self.user(payload)
 
     def inspect_subscription(self,payload):
+        if 'audit_previous_sha256' in payload:
+            from panai_audit_rotation import AuditNode
+            if not AuditNode(directory=self.sub_dir).matches(payload):
+                return False
         for suffix,key in (('','links'),('.json','config')):
             path=self.sub_dir/(payload['subid']+suffix)
             if path.is_symlink():raise RuntimeError('unsafe subscription projection')
@@ -201,6 +205,11 @@ class Executor:
 
     def subscription(self,payload):
         if not self.sub_dir.is_dir() or self.sub_dir.resolve()!=self.sub_dir:raise RuntimeError('unsafe subscription directory')
+        if 'audit_previous_sha256' in payload:
+            from panai_audit_rotation import AuditNode
+            node = AuditNode(directory=self.sub_dir)
+            node.execute('stage', node.from_effect(payload))
+            return self.inspect_subscription(payload)
         for suffix,key in (('','links'),('.json','config')):
             path=self.sub_dir/(payload['subid']+suffix)
             if path.is_symlink():raise RuntimeError('unsafe subscription projection')

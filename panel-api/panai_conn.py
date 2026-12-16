@@ -14,7 +14,6 @@
 import base64
 import glob
 import gzip
-import hashlib
 import concurrent.futures
 import json
 import shlex
@@ -86,8 +85,7 @@ def _p(name):
 _LOAD_CACHE = {}
 
 
-def audit_ref(uid):
-    return 'pa1_' + hashlib.sha256(uid.encode()).hexdigest()
+audit_ref = _ident_mod.audit_ref
 
 
 def masked_refs(roster=None):

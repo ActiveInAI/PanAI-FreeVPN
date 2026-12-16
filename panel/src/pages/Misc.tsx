@@ -8,7 +8,7 @@ import RouterRoundedIcon from '@mui/icons-material/RouterRounded';
 import ShieldRoundedIcon from '@mui/icons-material/ShieldRounded';
 import ShoppingCartRoundedIcon from '@mui/icons-material/ShoppingCartRounded';
 import RocketLaunchRoundedIcon from '@mui/icons-material/RocketLaunchRounded';
-import { useAdmins, useStartDeploy, useDeployStatus, useNodeTraffic,
+import { useCanWrite, useAdmins, useStartDeploy, useDeployStatus, useNodeTraffic,
   useAlertConfig, useSetWatch } from '../lib/api';
 import { useEncryptionFacts } from '../lib/facts';
 import { GOLD_GRADIENT } from '../theme';
@@ -64,6 +64,7 @@ const SOURCE_LABEL: Record<string, string> = {
 };
 
 function AutoDeployCard() {
+  const canWrite = useCanWrite();
   const start = useStartDeploy();
   const [jobId, setJobId] = useState<string | null>(null);
   const status = useDeployStatus(jobId);
@@ -85,7 +86,7 @@ function AutoDeployCard() {
   const credsOk = isKuroit
     ? !!f.ip.trim() && !!f.root_password.trim()
     : !!f.veid.trim() && !!f.api_key.trim();
-  const canSubmit = confirmed && codeOk && credsOk && !busy;
+  const canSubmit = canWrite && confirmed && codeOk && credsOk && !busy;
 
   const onSubmit = () => {
     start.mutate(
@@ -318,6 +319,7 @@ function KV({ k, v, hot }: { k: string; v: string; hot?: boolean }) {
 }
 
 export function Settings() {
+  const canWrite = useCanWrite();
   const enc = useEncryptionFacts();
   // 节点列表实时取自 /nodes/traffic/,不再写死 —— 写死会漏掉后来新增的节点
   const nodes = useNodeTraffic().data?.nodes ?? [];
@@ -346,7 +348,7 @@ export function Settings() {
               <Stack direction="row" spacing={2} sx={{ mb: 1.5, flexWrap: 'wrap', alignItems: 'center' }} useFlexGap>
                 <ToggleButtonGroup size="small" exclusive value={w?.action ?? 'alert'}
                   onChange={(_, v) => v && setWatch.mutate({ action: v })}
-                  disabled={setWatch.isPending || cfg.isLoading}>
+                  disabled={!canWrite || setWatch.isPending || cfg.isLoading}>
                   <ToggleButton value="alert">只告警 · 不断线</ToggleButton>
                   <ToggleButton value="kick">告警并断开连接</ToggleButton>
                 </ToggleButtonGroup>
@@ -359,7 +361,7 @@ export function Settings() {
                     if (n >= 1 && n <= 20) setWatch.mutate({ strikes: n });
                   }}
                   slotProps={{ htmlInput: { min: 1, max: 20 } }}
-                  disabled={setWatch.isPending || cfg.isLoading} />
+                  disabled={!canWrite || setWatch.isPending || cfg.isLoading} />
               </Stack>
 
               {w?.action === 'kick' ? (
@@ -400,7 +402,7 @@ export function Settings() {
           <Card><CardContent>
             <Typography variant="h6" sx={{ mb: 1 }}>订阅 / 接入</Typography>
             <Stack spacing={0.5}>
-              <KV k="订阅域名" v="sub.ko.tw.cn" />
+              <KV k="订阅域名" v="sub.vpn-origin.example" />
               <KV k="Windows 客户端" v="v2rayN（更新 Xray core 后导入订阅）" />
               <KV k="移动/macOS 客户端" v="V2RayTUN（扫码或剪贴板导入）" />
               <KV k="节点" v={nodeList} />

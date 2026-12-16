@@ -34,7 +34,7 @@ def canonical_backup():
 def legacy_backup():
     os.umask(0o077)
     # 2026-09-17:USA-LAX-A2 退订,冷备落地机=值守机 USA-IAD-A1。
-    KEY='/root/.ssh/id_ed25519'; A2='45.11.230.84'
+    KEY='/root/.ssh/id_ed25519'; A2='192.0.2.232'
     ts=time.strftime('%Y%m%d-%H%M')
     tar='/tmp/a1-backup-%s.tar.gz'%ts
     FILES=('/etc/panai-panel /opt/panai-panel /var/www/sub /usr/local/bin/panai-node-user '

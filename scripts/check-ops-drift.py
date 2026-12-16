@@ -10,18 +10,18 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 TARGETS = {
-    '93.179.112.188': {
+    '192.0.2.231': {
         '/root/a1-standby/failback.sh': 'server/standby/failback.sh',
         '/root/a1-standby/panel_guard.sh': 'server/standby/panel_guard.sh',
     },
     # 2026-09-17:值守机由已退订的 USA-LAX-A2 迁到 USA-IAD-A1。
-    '45.11.230.84': {
+    '192.0.2.232': {
         '/opt/panai-monitor.py': 'server/standby/panai-monitor.py',
         '/root/a1-standby/takeover.sh': 'server/standby/takeover.sh',
     },
-    '194.5.147.41': {},
+    '192.0.2.233': {},
 }
-MONITOR_HOST = '45.11.230.84'   # 双主值守所在节点
+MONITOR_HOST = '192.0.2.232'   # 双主值守所在节点
 
 PROBE = r'''
 import hashlib,json,pathlib,re,subprocess,sys

@@ -182,7 +182,7 @@ class StandbyMonitorTests(unittest.TestCase):
         self.assertEqual(len(msgs), 1, msgs)
         self.assertIn("已自动接管", msgs[0])
         self.assertIn(SELF_IP, msgs[0])
-        self.assertNotIn("104.194.83.102", msgs[0])   # 已退订的 A2
+        self.assertNotIn("192.0.2.234", msgs[0])   # 已退订的 A2
         self.assertTrue(act, "接管成功却没置 ACTIVE")
 
     def test_nonzero_takeover_does_not_claim_success(self):
@@ -250,7 +250,7 @@ class StandbyMonitorTests(unittest.TestCase):
         self.assertIn('local_api_unavailable',msgs[0])
 
     def test_no_message_carries_retired_a2_identity(self):
-        self.assertFalse([m for m in _Feishu.sent if "104.194.83.102" in m])
+        self.assertFalse([m for m in _Feishu.sent if "192.0.2.234" in m])
         self.assertFalse([m for m in _Feishu.sent if "A2 已" in m])
 
 
