@@ -1,16 +1,13 @@
 // PanAI-FreeVPN — 每节点配额
 // Copyright (C) 2021 PanAI
 //
-// 职能号在 USA-LAX-A1 / USA-LAX-A2 / NZL-AKL-A1 上各有 10GB 月配额,用满即自动
-// 封锁该节点(客户端自然落到未封锁的节点)。
-// 这一页要回答的问题是:"这个号为什么少了一个节点" —— 是配额用尽,还是管理员限制。
 import { useMemo, useState } from 'react';
 import {
   Box, Card, CardContent, Typography, Table, TableBody, TableCell, TableHead,
-  TableRow, Chip, Stack, LinearProgress, Alert, TextField, InputAdornment, Tooltip,
+  TableRow, Chip, Stack, LinearProgress, Alert, TextField, InputAdornment, ToggleButton, ToggleButtonGroup,
 } from '@mui/material';
 import SearchRoundedIcon from '@mui/icons-material/SearchRounded';
-import { useNodeUsage } from '../lib/api';
+import { quotaLabel, useNodeUsage } from '../lib/api';
 
 function StatCard({ label, value, hint }: { label: string; value: React.ReactNode; hint?: string }) {
   return (
@@ -24,11 +21,11 @@ function StatCard({ label, value, hint }: { label: string; value: React.ReactNod
   );
 }
 
-/** 单节点用量条:接近配额转黄,用满转红。 */
+/** 单节点用量条:达到阈值的 80% 转黄，达到阈值转红。 */
 function UsageBar({ used, limit }: { used: number; limit: number | null }) {
   if (!limit) {
     return <Typography variant="body2">{used.toFixed(2)} GB<Typography
-      component="span" variant="caption" color="text.secondary"> · 不计量</Typography></Typography>;
+      component="span" variant="caption" color="text.secondary"></Typography></Typography>;
   }
   const pct = Math.min(100, Math.round((used / limit) * 100));
   const color = pct >= 100 ? 'error' : pct >= 80 ? 'warning' : 'success';
@@ -42,94 +39,87 @@ function UsageBar({ used, limit }: { used: number; limit: number | null }) {
 }
 
 export default function NodeQuota() {
-  const { data, isLoading, isError, error } = useNodeUsage();
+  const { data, isLoading, isError } = useNodeUsage();
   const [q, setQ] = useState('');
 
   const rows = useMemo(() => data?.rows ?? [], [data?.rows]);
-  const metered: string[] = useMemo(() => {
-    const s = new Set<string>();
-    (data?.policies ?? []).forEach((p) => (p.nodes ?? []).forEach((n) => s.add(n)));
-    rows.forEach((r) => (r.metered_nodes ?? []).forEach((n) => s.add(n)));
-    return [...s].sort();
-  }, [data, rows]);
-
-  const filtered = useMemo(() => {
-    const k = q.trim().toLowerCase();
-    return k ? rows.filter((r) => r.name.toLowerCase().includes(k)) : rows;
-  }, [rows, q]);
-
-  const blockedCount = rows.filter((r) => (r.blocked ?? []).length > 0).length;
-  const nearLimit = rows.filter((r) => r.limit_gb && (r.metered_nodes ?? []).some(
-    (n) => (r.used_gb?.[n] ?? 0) >= r.limit_gb! * 0.8 && (r.used_gb?.[n] ?? 0) < r.limit_gb!)).length;
+  const [scope, setScope] = useState('all');
+  const nodes = data?.nodes ?? [];
+  const current = data?.current === true;
+  const limited = rows.filter(r => r.quota_kind === 'limited' || r.quota_kind === 'account');
+  const unlimited = rows.filter(r => r.quota_kind === 'unlimited');
+  const unknown = rows.length - limited.length - unlimited.length;
+  const selected = scope === 'limited' ? limited : scope === 'unlimited' ? unlimited : rows;
+  const filtered = selected.filter(r => r.name.toLowerCase().includes(q.trim().toLowerCase()));
+  const ready = !!data?.month && !isError;
 
   return (
     <Box>
       {isLoading && <LinearProgress sx={{ mb: 2 }} />}
-      {isError && <Alert severity="error" sx={{ mb: 2 }}>读取失败：{(error as Error).message}</Alert>}
-
-      <Stack direction="row" spacing={2} sx={{ mb: 2, flexWrap: 'wrap', gap: 2 }}>
-        <StatCard label="计费期" value={data?.period ?? '—'} hint="跨自然月自动归零并解封" />
-        <StatCard label="受配额约束的账号" value={rows.length} />
-        <StatCard label="接近配额(≥80%)" value={nearLimit} hint="仍可用,但快到上限" />
-        <StatCard label="已封锁节点的账号" value={blockedCount} hint="该节点本期不再可用" />
+      {isError && <Alert severity="error" sx={{ mb: 2 }}>配额读取失败，请稍后重试。</Alert>}
+      <Stack direction="row" sx={{ mb: 2, flexWrap: 'wrap', gap: 2 }}>
+        <StatCard label="当前月份" value={data?.month ?? '—'} hint={current ? '本月账本' : '按自然月统计'} />
+        <StatCard label="统计账号" value={ready ? rows.length : '—'} hint={unknown ? `待核实 ${unknown} 个` : undefined} />
+        <StatCard label="有配额" value={ready ? limited.length : '—'} />
+        <StatCard label="不限量" value={ready ? unlimited.length : '—'} />
       </Stack>
-
-      <Alert severity="info" sx={{ mb: 2 }}>
-        计量节点：{metered.length ? metered.join(' / ') : '—'}。
-        某节点用满配额后会被自动封锁，
-        客户端将落到未封锁的节点；跨自然月自动归零解封。
-      </Alert>
-
+      {data && !current && <Alert severity="warning" sx={{ mb: 2 }}>
+        本月暂无用量账本。{data.period && `最近账期为 ${data.period}。 `}下表仅展示配置，未采集不代表用量为零。
+      </Alert>}
+      {ready && <Alert severity="info" sx={{ mb: 2 }}>
+        单节点阈值与全节点合计阈值分别计算。达到阈值对应限速。
+        {data.automatic_off && ' 面板自动处置已关闭。'}
+        不限量账号仍受节点供应商流量保护策略约束。
+      </Alert>}
       <Card>
         <CardContent>
-          <TextField
-            fullWidth size="small" type="search" label="搜索账号"
-            value={q} onChange={(e) => setQ(e.target.value)}
-            slotProps={{ input: { startAdornment: (
-              <InputAdornment position="start"><SearchRoundedIcon fontSize="small" /></InputAdornment>
-            ) } }}
-            sx={{ mb: 2 }}
-          />
+          <Stack direction="row" sx={{ mb: 2, alignItems: 'center', flexWrap: 'wrap', gap: 1.5 }}>
+            <ToggleButtonGroup size="small" exclusive value={scope} aria-label="配额类型"
+              onChange={(_, value) => { if (value) setScope(value); }}>
+              <ToggleButton value="all">全部</ToggleButton>
+              <ToggleButton value="limited">有配额</ToggleButton>
+              <ToggleButton value="unlimited">不限量</ToggleButton>
+            </ToggleButtonGroup>
+            <TextField type="search" size="small" label="搜索账号" sx={{ flex: '1 1 200px' }}
+              value={q} onChange={e => setQ(e.target.value)}
+              slotProps={{ input: { startAdornment: (
+                <InputAdornment position="start"><SearchRoundedIcon fontSize="small" /></InputAdornment>
+              ) } }} />
+            <Typography variant="body2" color="text.secondary">共 {filtered.length} 个账号</Typography>
+          </Stack>
           <Box sx={{ overflowX: 'auto' }}>
-          <Table size="small">
-            <TableHead>
-              <TableRow>
-                <TableCell>账号</TableCell>
-                {metered.map((n) => <TableCell key={n}>{n}</TableCell>)}
-                <TableCell>配额</TableCell>
-                <TableCell>已封锁节点</TableCell>
-              </TableRow>
-            </TableHead>
-            <TableBody>
-              {filtered.map((r) => (
-                <TableRow key={r.uuid} hover
-                  sx={(r.blocked ?? []).length ? { bgcolor: 'rgba(244,67,54,.06)' } : undefined}>
-                  <TableCell sx={{ fontWeight: 600 }}>{r.name}</TableCell>
-                  {metered.map((n) => (
-                    <TableCell key={n}>
-                      <UsageBar used={r.used_gb?.[n] ?? 0}
-                        limit={(r.metered_nodes ?? []).includes(n) ? r.limit_gb ?? null : null} />
-                    </TableCell>
-                  ))}
-                  <TableCell>{r.limit_gb ? `${r.limit_gb} GB/节点` : '不限'}</TableCell>
-                  <TableCell>
-                    {(r.blocked ?? []).length
-                      ? (r.blocked ?? []).map((n) => (
-                          <Tooltip key={n} title="本期配额已用尽,跨月自动解封">
-                            <Chip size="small" color="error" label={n} sx={{ mr: 0.5 }} />
-                          </Tooltip>
-                        ))
-                      : <Chip size="small" variant="outlined" label="无" />}
-                  </TableCell>
+            <Table size="small">
+              <TableHead>
+                <TableRow>
+                  <TableCell>账号</TableCell>
+                  <TableCell>流量配额</TableCell>
+                  {nodes.map(n => <TableCell key={n}>{n}</TableCell>)}
+                  <TableCell>已封锁节点</TableCell>
                 </TableRow>
-              ))}
-            </TableBody>
-          </Table>
+              </TableHead>
+              <TableBody>
+                {filtered.map(r => (
+                  <TableRow hover key={r.uuid}>
+                    <TableCell sx={{ fontWeight: 600, whiteSpace: 'nowrap' }}>{r.name}</TableCell>
+                    <TableCell>
+                      <Chip size="small" variant="outlined" label={quotaLabel(r)}
+                        color={r.quota_kind === 'unlimited' ? 'success' : r.total_gb ? 'primary' : 'warning'} />
+                    </TableCell>
+                    {nodes.map(n => (
+                      <TableCell key={n}>
+                        {current && r.used_gb?.[n] != null
+                          ? <UsageBar used={r.used_gb[n]} limit={r.metered_nodes?.includes(n) ? r.limit_gb : null} />
+                          : <Typography variant="caption" color="text.secondary">未采集</Typography>}
+                      </TableCell>
+                    ))}
+                    <TableCell>{r.blocked?.length ? r.blocked.join(' / ') : '无'}</TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
           </Box>
-          {!isLoading && !filtered.length && (
-            <Typography sx={{ p: 3, textAlign: 'center' }} color="text.secondary">
-              暂无受配额约束的账号用量记录
-            </Typography>
+          {!isLoading && !isError && !filtered.length && (
+            <Typography sx={{ p: 3, textAlign: 'center' }} color="text.secondary">没有匹配的账号</Typography>
           )}
         </CardContent>
       </Card>

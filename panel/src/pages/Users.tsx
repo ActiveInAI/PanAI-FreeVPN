@@ -1,6 +1,6 @@
 import { useState, useEffect } from 'react';
 import {
-  Box, Card, Chip, LinearProgress, Typography, Stack, Button, IconButton, Tooltip,
+  Box, Card, Chip, Typography, Stack, Button, IconButton, Tooltip,
   Dialog, DialogTitle, DialogContent, DialogActions, TextField, Snackbar, Alert, MenuItem,
 } from '@mui/material';
 import { DataGrid, type GridColDef } from '@mui/x-data-grid';
@@ -12,7 +12,7 @@ import QrCode2RoundedIcon from '@mui/icons-material/QrCode2Rounded';
 import BlockRoundedIcon from '@mui/icons-material/BlockRounded';
 import CheckCircleRoundedIcon from '@mui/icons-material/CheckCircleRounded';
 import QRCode from 'qrcode';
-import { useCanWrite,
+import { quotaLabel, useCanWrite,
   useUsers, useCreateUser, useDeleteUser, useUpdateUser, type ApiUser,
 } from '../lib/api';
 import BulkRegister from '../components/BulkRegister';
@@ -112,19 +112,8 @@ export default function Users() {
       },
     },
     {
-      field: 'usage', headerName: '用量 / 限额', flex: 1.1, minWidth: 170, sortable: false,
-      renderCell: (p) => {
-        const used = p.row.current_usage_GB ?? 0;
-        const lim = p.row.usage_limit_GB ?? 0;
-        const pct = lim ? Math.min(100, (used / lim) * 100) : 0;
-        return (
-          <Box sx={{ width: '100%' }}>
-            <Typography variant="caption">{used.toFixed(2)} / {lim || '∞'} GB</Typography>
-            <LinearProgress variant="determinate" value={pct} sx={{ height: 6, borderRadius: 4 }}
-              color={pct > 90 ? 'error' : 'primary'} />
-          </Box>
-        );
-      },
+      field: 'usage', headerName: '流量配额', flex: 1.1, minWidth: 215, sortable: false,
+      renderCell: (p) => <Typography variant="body2">{quotaLabel(p.row)}</Typography>,
     },
     {
       field: 'remaining_days', headerName: '剩余天数', width: 100,

@@ -42,7 +42,20 @@ function client(): AxiosInstance {
 }
 
 // ---- Types (subset of Hiddify v2, fields we use) ----
-export interface ApiUser {
+interface Quota {
+  quota_kind?: 'limited' | 'account' | 'unlimited' | 'unknown';
+  limit_gb?: number | null;
+  total_gb?: number | null;
+}
+
+export function quotaLabel(q: Quota) {
+  if (q.quota_kind === 'limited' && q.limit_gb && q.total_gb)
+    return `${q.limit_gb} GB/节点 · 合计 ${q.total_gb} GB`;
+  if (q.quota_kind === 'account' && q.total_gb) return `账号 ${q.total_gb} GB`;
+  return q.quota_kind === 'unlimited' ? '不限量' : '待核实';
+}
+
+export interface ApiUser extends Quota {
   uuid: string;
   name: string;
   exclude_from_panel_statistics?: boolean;
@@ -496,7 +509,7 @@ export function useRotateSub() {
 }
 
 // ---- 每节点配额:每用户 × 每节点当期用量 ----
-export interface NodeUsageRow {
+export interface NodeUsageRow extends Quota {
   uuid: string; name: string;
   used_gb: Record<string, number>;
   limit_gb: number | null;
@@ -510,7 +523,10 @@ export function useNodeUsage() {
     queryFn: async () => (await client().get('/admin/node_usage/')).data as {
       period?: string;
       rows: NodeUsageRow[];
-      policies: { patterns: string[]; nodes: string[]; limit_gb: number }[];
+      nodes?: string[];
+      month?: string;
+      current?: boolean;
+      automatic_off?: boolean;
     },
     refetchInterval: 120_000,
   });

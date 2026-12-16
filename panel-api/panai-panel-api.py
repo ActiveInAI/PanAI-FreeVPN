@@ -363,6 +363,7 @@ def to_api_user(uid, meta, online=None):
         "comment": comment,
         "current_usage_GB": meta.get("current_usage_GB", 0),
         "usage_limit_GB": meta.get("usage_limit_GB", 0),
+        **_quota_view(meta),
         "sub_urls": sub_urls(meta),                          # 两种取用地址
         "nodes": meta.get("nodes") or [],                    # 管理员白名单(空=不限)
         "nodes_blocked": meta.get("nodes_blocked") or [],    # 配额用尽被临时封锁
@@ -597,42 +598,77 @@ def sub_bindings():
     return {"bindings": out}
 
 
-def node_usage():
-    """每用户 × 每节点 当期用量(GB)与所适用的每节点配额。"""
-    store = {}
+def _quota_store():
     try:
-        with open("/etc/panai-panel/node-user-traffic.json", encoding="utf-8") as f:
-            store = json.load(f)
-    except Exception:
-        pass
-    policies = CFG.get("node_quota_policies") or []
+        path = Path(CFG["roster"]).with_name("node-user-traffic.json")
+        data = json.loads(path.read_bytes())
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _quota_view(meta):
+    # Match panai_node_quota.covered / thresholds without importing its writer lease.
+    import math
+    unknown = dict(quota_kind="unknown", limit_gb=None, total_gb=None)
+    policy = CFG.get("quota_policy")
+    if not isinstance(policy, dict) or CFG.get("node_quota_policies"):
+        return unknown
+    patterns = policy.get("patterns")
+    name = meta.get("name")
+    if not name or not isinstance(patterns, list) or not patterns or not all(
+            isinstance(p, str) and p.strip() for p in patterns):
+        return unknown
+    if panai_identity.future_no_record(meta, CFG):
+        return unknown
+    try:
+        node = float(policy.get("node_throttle_gb", 10))
+        total = float(policy.get("total_gb", 300))
+        account = float(meta.get("usage_limit_GB") or 0)
+    except (TypeError, ValueError, OverflowError):
+        return unknown
+    if not all(math.isfinite(x) and x > 0 for x in (node, total)) or not math.isfinite(account) or account < 0:
+        return unknown
+    if name.startswith(tuple(patterns)):
+        return dict(quota_kind="limited", limit_gb=node, total_gb=total)
+    if account:
+        return dict(quota_kind="account", limit_gb=None, total_gb=account)
+    return dict(quota_kind="unlimited", limit_gb=None, total_gb=None)
+
+
+def node_usage():
+    """Read configured limits independently from the optional monthly meter."""
+    if panai_conn is None:
+        raise RuntimeError("quota visibility unavailable")
+    store = _quota_store()
+    period = store.get("period")
+    month = time.strftime("%Y-%m")
+    codes = [n["code"] for n in CFG.get("nodes", []) if n.get("code")]
+    books = store.get("nodes")
+    current = period == month and isinstance(books, dict) and bool(books)
     roster = load_roster()
-
-    def limit_for(name):
-        for pol in policies:
-            if any(name.startswith(p) for p in (pol.get("patterns") or [])):
-                return pol.get("limit_gb"), list(pol.get("nodes") or [])
-        return None, []
-
+    refs = panai_conn.masked_refs(roster)
+    skip = tuple(CFG.get("no_traffic_record_groups", ["架构专用", "全栈专用"]) or [])
     rows = []
     for uid, meta in roster.items():
-        if panai_conn and panai_conn.excluded_from_panel_statistics(meta, CFG):
+        if panai_conn.excluded_from_panel_statistics(meta, CFG):
             continue
-        name = meta.get("name") or uid[:8]
-        limit, metered = limit_for(name)
+        name = meta.get("name") or "未命名账号"
+        quota = _quota_view(meta)
         used = {}
-        for code, book in (store.get("nodes") or {}).items():
-            v = (book.get(uid) or {}).get("used", 0)
-            if v:
-                used[code] = round(v / 10 ** 9, 3)
-        if not used and limit is None:
-            continue
-        rows.append({"uuid": uid, "name": name, "used_gb": used,
-                     "limit_gb": limit, "metered_nodes": metered,
+        if current and not name.startswith(skip) and not panai_identity.future_no_record(meta, CFG):
+            for code in codes:
+                book = books.get(code)
+                entry = book.get(uid) if isinstance(book, dict) else None
+                value = entry.get("used") if isinstance(entry, dict) else None
+                if type(value) is int and value >= 0:
+                    used[code] = round(value / 10 ** 9, 3)
+        rows.append({"uuid": refs.get(uid, uid), "name": name, **quota, "used_gb": used,
+                     "metered_nodes": codes if quota["quota_kind"] == "limited" else [],
                      "blocked": meta.get("nodes_blocked") or []})
-    rows.sort(key=lambda r: -sum(r["used_gb"].values()))
-    return {"period": store.get("period"), "rows": rows,
-            "policies": policies}
+    rows.sort(key=lambda r: (-sum(r["used_gb"].values()), r["name"]))
+    return {"month": month, "period": period, "current": current, "rows": rows,
+            "nodes": codes, "automatic_off": panai_safe.off()}
 
 
 def list_users():

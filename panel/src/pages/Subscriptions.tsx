@@ -18,7 +18,7 @@ import QrCode2RoundedIcon from '@mui/icons-material/QrCode2Rounded';
 import ContentCopyRoundedIcon from '@mui/icons-material/ContentCopyRounded';
 import AutorenewRoundedIcon from '@mui/icons-material/AutorenewRounded';
 import QRCode from 'qrcode';
-import { useCanWrite, useUsers, useRotateSub, type ApiUser } from '../lib/api';
+import { quotaLabel, useCanWrite, useUsers, useRotateSub, type ApiUser } from '../lib/api';
 
 const EMPTY_USERS: ApiUser[] = [];
 
@@ -109,7 +109,7 @@ export default function Subscriptions() {
                 <TableCell>用户</TableCell>
                 <TableCell>角色</TableCell>
                 <TableCell>状态</TableCell>
-                <TableCell>已用 / 限额</TableCell>
+                <TableCell>流量配额</TableCell>
                 <TableCell>订阅地址</TableCell>
                 <TableCell align="right">操作</TableCell>
               </TableRow>
@@ -128,8 +128,7 @@ export default function Subscriptions() {
                       : <Chip size="small" color="success" variant="outlined" label="启用" />}
                   </TableCell>
                   <TableCell>
-                    {(u.current_usage_GB ?? 0).toFixed(1)} /{' '}
-                    {u.usage_limit_GB ? `${u.usage_limit_GB} GB` : '不限'}
+                    {quotaLabel(u)}
                   </TableCell>
                   <TableCell>
                     {u.sub_url
