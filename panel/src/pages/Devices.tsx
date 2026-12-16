@@ -4,6 +4,7 @@
 // 一屏掌握"谁、用什么设备、从哪里、连在哪个节点",并就地处置:
 // 一键下线 / 停用恢复 / 封禁解封 IP。
 import { Fragment, useMemo, useState } from 'react';
+import { maskClientName } from '../lib/clientLabel';
 import {
   Box, Card, CardContent, Typography, Table, TableBody, TableCell, TableContainer,
   TableHead, TablePagination,
@@ -112,7 +113,7 @@ function LocFix({ fix, attempt }: {
 function clientLabel(ip: ConnIp) {
   const c = ip.client;
   if (!c?.app) return '—';
-  return [c.app, c.os, c.version].filter(Boolean).join(' / ');
+  return [maskClientName(c.app), c.os, c.version].filter(Boolean).join(' / ');
 }
 
 function thirdPartySources(user: ConnUser): ConnIp[] {
@@ -131,7 +132,7 @@ function deviceLabels(u: ConnUser): string[] {
   const out: string[] = [];
   for (const c of [...u.clients].filter((x) => x.kind === 'client')
     .sort((a, b) => (b.count ?? 0) - (a.count ?? 0))) {
-    const label = [[c.app, c.version].filter(Boolean).join(' '), c.os]
+    const label = [[maskClientName(c.app), c.version].filter(Boolean).join(' '), c.os]
       .filter(Boolean).join(' / ');
     if (!label || seen.has(label)) continue;
     seen.add(label);
@@ -245,7 +246,7 @@ export default function Devices() {
     if (!k) return users;
     return users.filter((u) =>
       [u.name, u.owner, u.device, u.role, u.comment, u.uuid,
-       ...u.current.map((c) => c.ip), ...u.clients.map((c) => c.app)]
+       ...u.current.map((c) => c.ip), ...u.clients.map((c) => maskClientName(c.app))]
        .concat([...u.history, ...u.current].flatMap((ip) =>
          [ip.geo?.isp_short, ip.geo?.isp, ip.geo?.net_label]))
         .filter(Boolean).some((v) => String(v).toLowerCase().includes(k)));
@@ -431,7 +432,7 @@ export default function Devices() {
                                 <Stack direction="row" spacing={1} sx={{ flexWrap: 'wrap', gap: 1 }}>
                                   {u.clients.slice(0, 12).map((c) => (
                                     <Chip key={c.ua} size="small" variant="outlined"
-                                      label={`${c.app}${c.os ? ' / ' + c.os : ''}${c.version ? ' ' + c.version : ''} · ${c.count} 次`} />
+                                      label={`${maskClientName(c.app)}${c.os ? ' / ' + c.os : ''}${c.version ? ' ' + c.version : ''} · ${c.count} 次`} />
                                   ))}
                                 </Stack>
                               </Box>

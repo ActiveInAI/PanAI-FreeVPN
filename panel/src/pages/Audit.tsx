@@ -7,6 +7,7 @@
 //   IP 黑名单      当前被封禁的地址
 import { useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
+import { maskClientName } from '../lib/clientLabel';
 import {
   Box, Card, CardContent, Typography, Tabs, Tab, Table, TableBody, TableCell,
   TableHead, TableRow, Chip, Stack, LinearProgress, Alert, Button, Tooltip,
@@ -74,7 +75,7 @@ function AuditTable({ events }: { events: AuditEvent[] }) {
                 <Chip size="small" variant="outlined" sx={{ ml: 0.5 }}
                   label={e.net_label || (e.net_type === 'proxy' ? '代理来源' : '云机房来源')} />}
             </TableCell>
-            <TableCell>{[e.app, e.os].filter(Boolean).join(' / ') || e.ua?.slice(0, 28)}</TableCell>
+            <TableCell>{[maskClientName(e.app), e.os].filter(Boolean).join(' / ') || maskClientName(e.ua).slice(0, 28)}</TableCell>
             <TableCell>{e.node || '—'}</TableCell>
             <TableCell>
               <Chip size="small" variant="outlined"
@@ -89,7 +90,7 @@ function AuditTable({ events }: { events: AuditEvent[] }) {
                 ? <Chip size="small" color="error" label={`拦截 ${e.status}`} />
                 : <Chip size="small" color="success" label="放行" />}
               {(e.violations ?? []).map((v, k) => (
-                <Tooltip key={k} title={v.text}>
+                <Tooltip key={k} title={maskClientName(v.text)}>
                   <Chip size="small" sx={{ ml: 0.5 }}
                     color={v.level === 'high' ? 'error' : 'warning'}
                     label={v.level === 'high' ? '高危' : '中危'} />
@@ -216,7 +217,7 @@ export default function Audit() {
                       <TableCell>{b.name ?? b.uuid.slice(0, 8)}</TableCell>
                       <TableCell>{b.owner || '—'}</TableCell>
                       <TableCell>{Object.keys(b.countries).join(' / ') || '—'}</TableCell>
-                      <TableCell>{Object.keys(b.apps).join(' / ') || '—'}</TableCell>
+                      <TableCell>{Object.keys(b.apps).map(maskClientName).join(' / ') || '—'}</TableCell>
                       <TableCell>
                         {b.violation_count
                           ? <Chip size="small" color={b.worst === 'high' ? 'error' : 'warning'}
@@ -228,7 +229,7 @@ export default function Audit() {
                           ? <>
                               <Typography variant="body2">{when(last.ts)} · {last.ip}</Typography>
                               <Typography variant="caption" color="text.secondary">
-                                {last.reasons.map((r) => r.text).join('；')}
+                                {last.reasons.map((r) => maskClientName(r.text)).join('；')}
                               </Typography>
                             </>
                           : '—'}
@@ -261,7 +262,7 @@ export default function Audit() {
                 {blocks.map(([ip, info]) => (
                   <TableRow key={ip} hover>
                     <TableCell sx={{ fontFamily: 'monospace' }}>{ip}</TableCell>
-                    <TableCell>{info?.reason || '—'}</TableCell>
+                    <TableCell>{maskClientName(info?.reason) || '—'}</TableCell>
                     <TableCell>{when(info?.ts)}</TableCell>
                     <TableCell align="right">
                       <Tooltip title="解除封禁">
