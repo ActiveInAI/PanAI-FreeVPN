@@ -19,6 +19,7 @@ import BulkRegister from '../components/BulkRegister';
 
 export default function Users() {
   const canWrite = useCanWrite();
+  const canToggle = useCanWrite('account');
   const { data, isLoading } = useUsers();
   const create = useCreateUser();
   const del = useDeleteUser();
@@ -157,7 +158,7 @@ export default function Users() {
               disabled={!(p.row.sub_url || p.row.subscription)}><ContentCopyRoundedIcon fontSize="small" /></IconButton></span>
           </Tooltip>
           <Tooltip title={p.row.enable ? '停用' : '启用'}>
-            <IconButton size="small" disabled={!canWrite || update.isPending} onClick={() => toggle(p.row)}>
+            <IconButton size="small" disabled={!canToggle || update.isPending} onClick={() => toggle(p.row)}>
               {p.row.enable ? <BlockRoundedIcon fontSize="small" /> : <CheckCircleRoundedIcon fontSize="small" color="success" />}
             </IconButton>
           </Tooltip>

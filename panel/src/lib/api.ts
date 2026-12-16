@@ -7,6 +7,7 @@ function guardWrites(c: AxiosInstance) {
     if (!['get', 'head', 'options'].includes(request.method?.toLowerCase() ?? 'get')) {
       const { data } = await client().get<AdminUser>('/admin/me/');
       if (data.can_write !== true) throw new Error('当前面板为只读，操作未提交');
+      if (data.manual_only) request.timeout = 120000;
     }
     return request;
   });
@@ -68,6 +69,7 @@ export interface ApiUser {
 }
 
 export interface AdminUser {
+  manual_only?: boolean;
   can_write?: boolean;
   write_block?: 'protected' | 'role' | null;
   uuid?: string;
@@ -108,9 +110,9 @@ export function useMe() {
   });
 }
 
-export function useCanWrite() {
+export function useCanWrite(scope: 'full' | 'account' | 'block' = 'full') {
   const me = useMe();
-  return me.isSuccess && me.data.can_write === true;
+  return me.isSuccess && me.data.can_write === true && (scope !== 'full' || !me.data.manual_only);
 }
 
 export function useUsers() {

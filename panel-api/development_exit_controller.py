@@ -635,14 +635,29 @@ def fleet_release(settings, number, state_dir, previous, effective, now):
 
 def run(settings, workdir, pid_source=xray_pid, clock=time.time, sleep=time.sleep, rounds=None, state_dir=None):
     api = Api(settings, workdir)
-    known = scheduled_accounts(settings, json.loads(Path(settings['xray_config']).read_text()))
+    # Only the identity validator sees the registered disabled clients.
+    # They never reach an Xray inbound or the live forwarding API.
+    config = json.loads(Path(settings['xray_config']).read_text())
+    if settings.get('development_only') and settings['xray_config'] == '/usr/local/etc/xray/config.json':
+        code = settings['node'].split('-')[1].lower()
+        record = Path('/var/lib') / ('panai-' + code + '-local') / 'baseline.json'
+        info = record.lstat()
+        if record.resolve()!=record or info.st_uid or info.st_mode & 0o077:
+            raise RuntimeError('Unsafe account baseline')
+        baseline = json.loads(record.read_bytes())
+        if baseline.get('disabled_clients'):
+            if baseline.get('node') != settings['node'] or baseline['config_sha256'] != hashlib.sha256(Path(settings['xray_config']).read_bytes()).hexdigest():
+                raise RuntimeError('Disabled account baseline mismatch')
+            config['inbounds'].append({'protocol':'vless','settings':{'clients':[
+                {'id':uid,'email':alias} for alias,uid in baseline['disabled_clients'].items()]}})
+    known = scheduled_accounts(settings,config)
     policies = {n: policy(known[n], settings['anchor_unix']) for n in scheduled_numbers(settings)}
     applied, pid, checked = {}, None, 0.0
     rotating = settings.get('rotation', False)
     cycling = settings.get('pause_cycle', False)
     state_dir = Path(state_dir or workdir)
     print('development exit controller: node %s, %d account(s) enabled, rotation=%s pause_cycle=%s' % (
-        settings['node'], len(policies), rotating, cycling), file=sys.stderr, flush=True)
+        settings['node'], len(scheduled_numbers(settings)), rotating, cycling), file=sys.stderr, flush=True)
     while rounds is None or rounds > 0:
         if rounds is not None:
             rounds -= 1

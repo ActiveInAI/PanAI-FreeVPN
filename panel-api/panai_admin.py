@@ -240,6 +240,14 @@ def _save_blocklist(b):
     _save("ip-blocklist.json", b)
 
 
+def _guarded_block(ip, present, before):
+    import panai_guarded
+    nodes = _nodes()
+    if not nodes or _state.enabled():
+        raise RuntimeError('未确认节点清单')
+    panai_guarded.converge(nodes, CFG, dict(kind='block', ip=ip, present=present, prior=sorted(before)))
+
+
 # ---------- 单节点:建表 + 同步黑名单 + 读流量(尽量 1 次 ssh) ----------
 def structure_script(node, node4=(), node6=()):
     """表/链/集合 + 节点互访隔离 —— **不依赖面板**也必须存在的那一半。
@@ -528,10 +536,18 @@ def block_ip(ip, reason="", by="admin", uuid=None, auto=False):
         raise ValueError("非法 IP")
     with _LOCK:
         b = load_blocklist()
+        if panai_safe.manual_only():
+            _guarded_block(ip, True, b)
         b[ip] = {"reason": reason or ("自动封禁" if auto else "手动拉黑"),
                  "ts": int(time.time()), "by": by, "uuid": uuid, "auto": bool(auto)}
         _save_blocklist(b)
-    sync_all()
+    if not panai_safe.manual_only():
+        sync_all()
+    else:
+        import panai_guarded
+        if json.loads(_p('ip-blocklist.json').read_bytes()) != b:
+            raise RuntimeError('封禁名单未确认')
+        panai_guarded.confirmed()
     return {"ok": True, "ip": ip, "blocked": True}
 
 
@@ -540,9 +556,17 @@ def unblock_ip(ip):
     if panai_safe.off():panai_safe.refuse('unblock_ip')
     with _LOCK:
         b = load_blocklist()
+        if panai_safe.manual_only():
+            _guarded_block(ip, False, b)
         existed = b.pop(ip, None)
         _save_blocklist(b)
-    sync_all()
+    if not panai_safe.manual_only():
+        sync_all()
+    else:
+        import panai_guarded
+        if json.loads(_p('ip-blocklist.json').read_bytes()) != b:
+            raise RuntimeError('封禁名单未确认')
+        panai_guarded.confirmed()
     return {"ok": True, "ip": ip, "blocked": False, "existed": bool(existed)}
 
 

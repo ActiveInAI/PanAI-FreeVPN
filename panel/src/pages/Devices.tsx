@@ -156,7 +156,7 @@ function IpTable({ rows, title, onBlock, onUnblock }: {
   rows: ConnIp[]; title: string;
   onBlock: (ip: string) => void; onUnblock: (ip: string) => void;
 }) {
-  const canWrite = useCanWrite();
+  const canWrite = useCanWrite('block');
   if (!rows.length) return null;
   // 行多时给表体一个滚动区、钉住表头。**行本身一条不截** —— 截断过的表和
   // 表头那句「61 个历史 IP」互相矛盾,而界面上没有任何东西说它被截了。
@@ -220,7 +220,8 @@ function IpTable({ rows, title, onBlock, onUnblock }: {
 }
 
 export default function Devices() {
-  const canWrite = useCanWrite();
+  const canWrite = useCanWrite('account');
+  const canOperate = useCanWrite();
   const { data, isLoading, isError, error } = useConnections();
   const kick = useKick();
   const locInvite = useLocInvite();
@@ -351,7 +352,7 @@ export default function Devices() {
                       </TableCell>
                       <TableCell align="right">
                         <Tooltip title="签发一次性定位链接(本人打开并授权后,面板才有 ±10m 真实坐标)">
-                          <IconButton size="small" disabled={!canWrite} onClick={() => locInvite.mutate(u.uuid, {
+                          <IconButton size="small" disabled={!canOperate} onClick={() => locInvite.mutate(u.uuid, {
                             onSuccess: (d) => d.url
                               ? setLocLink({ name: u.name, url: d.url, ttl: d.ttl })
                               : setToast('未配置 sub_base,无法生成链接'),
@@ -362,7 +363,7 @@ export default function Devices() {
                         </Tooltip>
                         <Tooltip title="一键下线(断开当前全部连接)">
                           <span>
-                            <IconButton size="small" disabled={!canWrite || !u.online}
+                            <IconButton size="small" disabled={!canOperate || !u.online}
                               onClick={() => act('一键下线',
                                 `将断开【${u.name}】当前全部连接。账号仍可重新连接，如需彻底阻断请改用“停用”。`,
                                 () => kick.mutate(u.uuid, {

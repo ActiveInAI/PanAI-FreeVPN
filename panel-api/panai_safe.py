@@ -14,9 +14,29 @@ Xray 重启就会被守卫拒绝。所以这个开关关掉的是**所有**对�
 告警日志等)、只读地 SSH 查询节点。
 """
 import os
+import contextvars
+import threading
+from contextlib import contextmanager
 from pathlib import Path
 
 MARKER = Path('/etc/panai-panel/ENFORCEMENT_OFF')
+_manual = contextvars.ContextVar('panel_manual_request', default=False)
+_lock = threading.RLock()
+
+
+def manual_only():
+    return os.path.lexists(MARKER.with_name('MANUAL_ONLY'))
+
+
+@contextmanager
+def manual_request():
+    """Limit manual write authority to one authenticated request in this context."""
+    with _lock:
+        token = _manual.set(True)
+        try:
+            yield
+        finally:
+            _manual.reset(token)
 
 
 class Refused(Exception):
@@ -25,7 +45,9 @@ class Refused(Exception):
 
 def off(marker=None):
     """标记存在即关。符号链接(哪怕悬空)也算存在。"""
-    return os.path.lexists(MARKER if marker is None else marker)
+    if marker is not None:
+        return os.path.lexists(marker)
+    return os.path.lexists(MARKER) or (manual_only() and not _manual.get())
 
 
 def refuse(what):

@@ -278,6 +278,10 @@ def _sync_user_to_node(uid, code, op, meta=None):
     for n in all_nodes():
         if (n.get("code") or "") != code:
             continue
+        if panai_safe.manual_only():
+            import panai_guarded
+            panai_guarded.converge([n], CFG, dict(kind='user', uid=uid, alias=_alias(uid,meta), present=op=='add'))
+            return True
         if _state.enabled():
             _state.effect('user',code,{'uuid':uid,'alias':_alias(uid,meta),'present':op=='add'})
             return True
@@ -303,6 +307,10 @@ def _sync_user_to_nodes(uid, op, meta=None):
     helper = CFG.get("node_user_helper", "/usr/local/bin/panai-node-user")
     ok = 0
     targets = all_nodes() if op == "del" else nodes_for_user(CFG, meta or {})
+    if panai_safe.manual_only():
+        import panai_guarded
+        panai_guarded.converge(targets, CFG, dict(kind='user', uid=uid, alias=_alias(uid,meta), present=op=='add'))
+        return len(targets), len(targets)
     if _state.enabled():
         for n in targets:
             _state.effect('user',n['code'],{'uuid':uid,'alias':_alias(uid,meta),'present':op=='add'})
@@ -697,6 +705,11 @@ def add_user(body):
 def update_user(uid, body):
     roster = load_roster()
     meta = roster.get(uid)
+    if panai_safe.manual_only() and (not meta or set(body) - {'uuid','enable'}
+            or body.get('uuid', uid) != uid or type(body.get('enable')) is not bool):
+        raise ValueError('受控模式仅支持已登记账号的启停')
+    if panai_safe.manual_only() and meta.get('enable',True) == body['enable']:
+        return to_api_user(uid,meta)
     if meta is None:
         meta = {"name": uid[:8], "created": now_ts(), "enable": True}
     previous = dict(meta)
@@ -769,6 +782,11 @@ def update_user(uid, body):
         raise RuntimeError('节点同步不完整，名册未更新，需核对实际状态')
     roster[uid] = meta
     save_roster(roster)
+    if panai_safe.manual_only():
+        import panai_guarded
+        if load_roster().get(uid) != meta:
+            raise RuntimeError('名册写入未确认')
+        panai_guarded.confirmed()
     if (role_changed or previous.get("nodes") != meta.get("nodes")
             or previous.get("nodes_blocked") != meta.get("nodes_blocked")):
         write_sub(uid, meta)               # 角色或节点白名单变了,订阅要重写
@@ -1185,7 +1203,9 @@ def bulk_register(rows):
 
 
 def write_block(admin):
-    if panai_safe.off():
+    if (os.path.lexists(panai_safe.MARKER)
+            or os.path.lexists(panai_safe.MARKER.with_name('management-pending.json'))
+            or (panai_safe.manual_only() and _state.enabled())):
         return 'protected'
     if admin.get('mode', 'super_admin') not in ('super_admin', 'admin'):
         return 'role'
@@ -1196,7 +1216,7 @@ def _ha_request(function):
     @wraps(function)
     def call(self,*args,**kwargs):
         # 处置已关:任何非 GET 请求在路由分发之前一律拒绝,含两个免鉴权的定位上报入口。
-        if function.__name__!='do_GET' and panai_safe.off():
+        if function.__name__!='do_GET' and os.path.lexists(panai_safe.MARKER):
             return self._send(403,{'detail':'处置与写操作已关闭'})
         try:
             role_status=_state.check_writer_role()
@@ -1206,6 +1226,19 @@ def _ha_request(function):
                     CFG=load_cfg()
                     for module in (panai_admin,panai_alert,panai_conn,panai_locfix):
                         if module is not None:module.init(CFG)
+                if function.__name__ != 'do_GET' and panai_safe.manual_only():
+                    if _state.enabled() or not (function.__name__ == 'do_PATCH' and self._uuid_from_path()
+                            or function.__name__ == 'do_POST' and self._path() in ('/admin/block_ip/', '/admin/unblock_ip/')):
+                        return self._send(403, {'detail':'受控管理仅开放账号启停和来源封禁管理'})
+                    admin = self._admin()
+                    if not admin:
+                        return self._send(401, {'detail':'unauthorized'})
+                    if write_block(admin):
+                        return self._send(403, {'detail':'当前账号为只读'})
+                    with panai_safe.manual_request():
+                        if panai_safe.off() or write_block(admin):
+                            return self._send(403, {'detail':'处置与写操作已关闭'})
+                        return function(self,*args,**kwargs)
                 if function.__name__ != 'do_GET' and self._path() not in ('/loc/report/', '/loc/auto/'):
                     admin = self._admin()
                     if admin is None:
@@ -1298,6 +1331,7 @@ class H(BaseHTTPRequestHandler):
             admin.pop("key", None)
             admin["write_block"] = write_block(admin)
             admin["can_write"] = admin["write_block"] is None
+            admin["manual_only"] = panai_safe.manual_only()
             return self._send(200, admin)
         if p == "/admin/admin_user/":
             return self._send(200, [

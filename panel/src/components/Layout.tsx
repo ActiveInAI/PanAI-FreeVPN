@@ -185,6 +185,8 @@ export default function Layout({ children }: { children: React.ReactNode }) {
                 me.isPending ? '正在核验写入权限…' : '服务端未确认写入权限，当前只读。'}
             </Alert>
           )}
+          {me.isSuccess && me.data.can_write && me.data.manual_only &&
+            <Alert severity="info" sx={{ mb: 2 }}>受控管理已开启。可手动启停账号、封禁和解封来源，自动处置保持关闭。</Alert>}
           {children}
         </Box>
       </Box>

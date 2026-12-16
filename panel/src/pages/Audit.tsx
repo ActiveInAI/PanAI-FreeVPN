@@ -96,6 +96,7 @@ function AuditTable({ events }: { events: AuditEvent[] }) {
 
 export default function Audit() {
   const canWrite = useCanWrite();
+  const canUnblock = useCanWrite('block');
   const [tab, setTab] = useState(0);
   const audit = useSubAudit(300);
   const bindings = useSubBindings();
@@ -221,7 +222,7 @@ export default function Audit() {
                     <TableCell align="right">
                       <Tooltip title="解除封禁">
                         <IconButton size="small"
-                          disabled={!canWrite} onClick={() => unblock.mutate(ip, { onSuccess: () => setToast(`已解封 ${ip}`) })}>
+                          disabled={!canUnblock} onClick={() => unblock.mutate(ip, { onSuccess: () => setToast(`已解封 ${ip}`) })}>
                           <LockOpenRoundedIcon fontSize="small" />
                         </IconButton>
                       </Tooltip>

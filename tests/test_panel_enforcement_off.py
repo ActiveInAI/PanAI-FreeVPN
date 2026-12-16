@@ -374,6 +374,18 @@ class NodeAccountTests(Switch):
                 api.del_user(UID)
         self.assertTrue(api.load_roster()[UID]['enable'])
 
+    def test_manual_toggle_writes_only_after_all_replicas_confirm(self):
+        self.marker.with_name('MANUAL_ONLY').touch(mode=0o600)
+        api.save_roster({UID:self.meta})
+        with patch('panai_guarded.dispatch') as send, patch.object(api,'to_api_user',return_value={}), panai_safe.manual_request():
+            for enabled in (False,True):
+                api.update_user(UID,{'enable':enabled})
+                self.assertIs(api.load_roster()[UID]['enable'],enabled)
+                self.assertFalse(self.marker.with_name('management-pending.json').exists())
+            self.assertEqual(send.call_count,8)
+            with self.assertRaises(ValueError):api.update_user(UID,{'enable':False,'role':'other'})
+            self.proc.assert_not_called()
+
     def test_enforcing_subscription_is_written_locally_and_pushed_to_peers(self):
         api.write_sub(UID, self.meta)
         self.assertTrue((self.sub / 'u0123456789abcdef').is_file())
@@ -491,6 +503,20 @@ class HttpTests(Switch):
                 self.assertEqual(self.request(method, path)[0], 403)
             for target in self.business_mocks():
                 target.assert_not_called()
+
+    def test_manual_mode_is_scoped_and_automatic_actions_remain_disabled(self):
+        (self.dir/'MANUAL_ONLY').touch(mode=0o600)
+        self.assertTrue(panai_safe.off())
+        self.assertTrue(self.request('GET','/admin/me/')[1]['manual_only'])
+        for method, path in WRITE_ROUTES:
+            with self.subTest(method=method,path=path):
+                allowed = method=='PATCH' or path in ('/admin/block_ip/', '/admin/unblock_ip/')
+                result = self.request(method,path)
+                self.assertEqual(result[0],200 if allowed else 403)
+                self.assertTrue(panai_safe.off())
+        self.assertEqual(self.request('PATCH',f'/admin/user/{UID}/',key='wrong-key')[0],401)
+        self.off()
+        self.assertEqual(self.request('PATCH',f'/admin/user/{UID}/')[0],403)
 
 
 class StartupTests(Switch):
