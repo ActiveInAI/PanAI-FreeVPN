@@ -14,6 +14,19 @@ spec.loader.exec_module(api)
 
 
 class MeterTests(unittest.TestCase):
+    def test_alias_requires_unique_registered_identity(self):
+        clients = [{'id': 'a', 'email': 'prior'}, {'id': 'a', 'email': 'prior'},
+                   {'id': 'b', 'email': 'conflict'}, {'id': 'a', 'email': 'conflict'},
+                   {'id': 'unknown', 'email': 'new'}, {'id': 'b', 'email': 'A'}]
+        roster = {'a': {'name': 'A'}, 'b': {'name': 'B'}}
+        with patch.object(api, 'xray_load', return_value={'inbounds': [
+                {'protocol': 'vless', 'settings': {'clients': clients}}]}):
+            index = api._meter_index(roster)
+        self.assertEqual(index['prior'], 'a')
+        self.assertEqual(index['B'], 'b')
+        for key in ['A', 'new', 'conflict']:
+            self.assertNotIn(key, index)
+
     def test_read_is_non_reset_and_rejects_a_restart(self):
         stamp = "Thu 2026-01-01 00:00:00 UTC"
         body = json.dumps({"stat": [
@@ -63,7 +76,8 @@ class MeterTests(unittest.TestCase):
             cfg = {'roster': tmp + '/roster.json', 'nodes': [{'code': 'one'}, {'code': 'two'}],
                    'no_traffic_record_groups': ['skip'], 'no_record_names': ['private']}
             roster = {k: {'name': k} for k in ['ok', 'skip-1', 'private']}
-            with patch.object(api, 'CFG', cfg), patch.object(api,'load_roster',return_value=roster), \
+            with patch.object(api, 'xray_load', return_value={'inbounds': []}), \
+                 patch.object(api, 'CFG', cfg), patch.object(api,'load_roster',return_value=roster), \
                  patch.object(api.panai_safe,'manual_only',return_value=True), \
                  patch.object(api,'_meter_read',side_effect=lambda n: (int(api.time.time())-1, {
                      'ok': 12345, 'private': 2, 'skip-1': 3, 'other': 4}) if n['code']=='one' else None):

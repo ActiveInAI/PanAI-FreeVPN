@@ -654,6 +654,23 @@ def _meter_path():
     return Path(CFG["roster"]).with_name("node-observed-traffic.json")
 
 
+def _meter_index(roster):
+    """Allow a legacy alias only when it resolves to one registered identity."""
+    candidates = {}
+    for uid, meta in roster.items():
+        for alias in panai_identity.build_index({uid: meta}):
+            candidates.setdefault(alias, set()).add(uid)
+    for inbound in xray_load()["inbounds"]:
+        if inbound.get("protocol") != "vless":
+            continue
+        for client in inbound.get("settings", {}).get("clients", []):
+            alias = client.get("email")
+            if alias:
+                candidates.setdefault(alias, set()).add(client.get("id"))
+    return {alias: next(iter(ids)) for alias, ids in candidates.items()
+            if len(ids) == 1 and ids.issubset(roster)}
+
+
 def _meter_tick():
     """Observation only. The quota writer and enforcement ledger are independent."""
     import tempfile
@@ -671,7 +688,7 @@ def _meter_tick():
     roster = load_roster()
     if not roster or not panai_safe.manual_only():
         return
-    index = panai_identity.build_index(roster)
+    index = _meter_index(roster)
     skip = tuple(CFG.get("no_traffic_record_groups", ["架构专用", "全栈专用"]) or [])
     refs = {uid: panai_identity.audit_ref(uid) for uid, meta in roster.items()
             if not panai_conn.excluded_from_panel_statistics(meta, CFG)
