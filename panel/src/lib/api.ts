@@ -176,7 +176,7 @@ export interface NodeTraffic {
 export function useNodeTraffic() {
   return useQuery({
     queryKey: ['node_traffic'],
-    queryFn: async () => (await client().get('/nodes/traffic/')).data as
+    queryFn: async () => (await client().get('/nodes/traffic/', { timeout: 45000 })).data as
       { nodes: NodeTraffic[]; roles: Record<string, string[]> },
     refetchInterval: 300000, // 5 分钟
   });

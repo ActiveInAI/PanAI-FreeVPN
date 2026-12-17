@@ -36,12 +36,11 @@ export function ProviderPurchase({ provider, referral, compact = false }: {
   provider: Provider; referral?: string; compact?: boolean;
 }) {
   const url = purchaseUrl(provider, referral);
-  const affiliate = url.includes('aff.php');
   return (
     <Button size="small" variant={compact ? 'text' : 'outlined'} href={url}
+      aria-label={providers[provider] + '优惠购买'} title="通过推广链接购买，折扣以结账页为准"
       target="_blank" rel="noopener noreferrer" endIcon={<OpenInNewRoundedIcon />}>
-      {compact ? (affiliate ? '购买 VPS' : '官网选购') : '购买' + providers[provider] + ' VPS'}
-      {affiliate && '（返佣链接）'}
+      优惠购买
     </Button>
   );
 }
@@ -76,10 +75,10 @@ export function ProviderOffers({ onClose }: { onClose: () => void }) {
   }
   return (
     <Dialog open onClose={onClose} fullWidth maxWidth="sm" aria-labelledby="offers-title">
-      <DialogTitle id="offers-title">购买与优惠</DialogTitle>
+      <DialogTitle id="offers-title">优惠购买</DialogTitle>
       <DialogContent>
         <Typography variant="body2" color="text.secondary">
-          优惠码需在厂商结账页粘贴，折扣以结账结果为准。返佣链接不保证提供折扣。
+          通过推广链接购买，推荐人可能获得佣金。请在厂商结账页粘贴优惠码，实际折扣以结账结果为准。
         </Typography>
         {(Object.keys(providers) as Provider[]).map(provider => {
           return (
@@ -97,10 +96,10 @@ export function ProviderOffers({ onClose }: { onClose: () => void }) {
                   onClick={() => void copy(provider)}>复制优惠码</Button>
               </Stack>
               {provider === 'kuroit' && <TextField fullWidth size="small" sx={{ mt: 2 }}
-                id="affiliate-kuroit" autoComplete="off" label="Kuroit 返佣编号或链接（可选）"
+                id="affiliate-kuroit" autoComplete="off" label="Kuroit 推广编号或链接（可选）"
                 value={values.affiliate} onChange={e => change('affiliate', e.target.value)}
                 placeholder={KUROIT_DEFAULT_ID}
-                error={invalid} helperText={invalid ? '请填写数字编号或 https://my.kuroit.com/aff.php?aff=数字' : `默认返佣编号为 ${KUROIT_DEFAULT_ID}，清空并保存即可恢复默认。`} />}
+                error={invalid} helperText={invalid ? '请填写数字编号或 https://my.kuroit.com/aff.php?aff=数字' : `默认推广编号为 ${KUROIT_DEFAULT_ID}，清空并保存即可恢复默认。`} />}
             </Box>
           );
         })}

@@ -1246,6 +1246,38 @@ def _vnstat_traffic(node):
             "remaining_gb": round(float(quota) - used, 1), **details}
 
 
+def _kiwi_cycle(provider, next_reset, now):
+    """Estimate the preceding monthly boundary. Keep provider billing totals independent."""
+    try:
+        reset = datetime.datetime.fromtimestamp(int(next_reset), datetime.timezone.utc)
+    except (ValueError, OverflowError, OSError, TypeError):
+        return {}
+    if not now < reset.timestamp() <= now + 32 * 86400:
+        return {}
+    previous = reset.replace(day=1) - datetime.timedelta(days=1)
+    start = previous.replace(day=min(reset.day, previous.day))
+    if start.timestamp() > now:
+        return {"next_cycle": reset.date().isoformat()}
+    details = {"cycle_start": start.date().isoformat(), "next_cycle": reset.date().isoformat()}
+    try:
+        # Directional data is optional. Never turn a partial series into a billing total.
+        rows = provider._call("getRawUsageStats")["data"]
+        samples = sorted((int(r["timestamp"]), int(r["network_in_bytes"]), int(r["network_out_bytes"]))
+                         for r in rows if start.timestamp() <= int(r["timestamp"]) <= now)
+        if not samples or samples[0][0] - start.timestamp() > 1800 or now - samples[-1][0] > 1800:
+            return details
+        if any(not 0 < b[0] - a[0] <= 1800 for a, b in zip(samples, samples[1:])):
+            return details
+        if any(min(rx, tx) < 0 for _, rx, tx in samples):
+            return details
+        details.update(rx_gb=round(sum(x[1] for x in samples) / 1e9, 2),
+                       tx_gb=round(sum(x[2] for x in samples) / 1e9, 2))
+    except Exception:
+        # The provider exception can contain URL parameters. Do not expose it.
+        pass
+    return details
+
+
 def node_traffic():
     """各节点剩余月流量(GB)。需节点配 veid+kiwivm_api_key;缺则 remaining_gb=None。缓存 5 分钟。"""
     now = time.time()
@@ -1279,15 +1311,18 @@ def node_traffic():
         if providers and veid and key:
             item["source"] = "kiwivm"
             try:
-                info = providers.KiwiVMProvider(veid=str(veid), api_key=str(key)).service_info()
+                provider = providers.KiwiVMProvider(veid=str(veid), api_key=str(key))
+                info = provider.service_info()
                 quota = float(info.get("plan_monthly_data", 0) or 0)
                 mult = float(info.get("monthly_data_multiplier", 1) or 1)
                 used = float(info.get("data_counter", 0) or 0) * mult
                 rem = max(0.0, quota - used)
                 item.update(quota_gb=round(quota / 1e9, 1), used_gb=round(used / 1e9, 1),
                             remaining_gb=round(rem / 1e9, 1), low=(rem / 1e9) <= threshold)
-            except Exception as e:
-                item["error"] = str(e)[:100]
+                provider.timeout = 8
+                item.update(_kiwi_cycle(provider, info.get("data_next_reset"), time.time()))
+            except Exception:
+                item["error"] = "厂商流量查询失败"
         return item
     with _TRAFFIC_CACHE_LOCK:
         if time.time() - _TRAFFIC_CACHE["ts"] < 300 and _TRAFFIC_CACHE["data"]:

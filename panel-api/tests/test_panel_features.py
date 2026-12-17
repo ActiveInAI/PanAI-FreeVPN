@@ -77,6 +77,30 @@ def node(code, address):
 
 
 class PanelApiTests(unittest.TestCase):
+    def test_kiwi_period_and_directional_usage(self):
+        reset = int(datetime.datetime(2027, 1, 20, tzinfo=datetime.timezone.utc).timestamp())
+        begin = reset - 31 * 86400
+        provider = mock.Mock()
+        provider._call.return_value = {"data": [
+            {"timestamp": t, "network_in_bytes": 10**9, "network_out_bytes": 2 * 10**9}
+            for t in (begin - 300, begin + 300, begin + 600, begin + 900)]}
+        result = panel_api._kiwi_cycle(provider, reset, begin + 910)
+        self.assertEqual(result["cycle_start"], "2026-12-20")
+        self.assertEqual(result["next_cycle"], "2027-01-20")
+        self.assertEqual((result["rx_gb"], result["tx_gb"]), (3, 6))
+        provider._call.assert_called_once_with("getRawUsageStats")
+        self.assertNotIn("rx_gb", panel_api._kiwi_cycle(provider, reset, begin + 9000))
+
+    def test_kiwi_optional_detail_failure(self):
+        provider = mock.Mock()
+        provider._call.side_effect = RuntimeError("private detail")
+        self.assertEqual(panel_api._kiwi_cycle(provider, None, 0), {})
+        provider._call.assert_not_called()
+        reset = int(datetime.datetime(2028, 3, 31, tzinfo=datetime.timezone.utc).timestamp())
+        result = panel_api._kiwi_cycle(provider, reset, reset - 60)
+        self.assertEqual(result, {"cycle_start": "2028-02-29", "next_cycle": "2028-03-31"})
+        self.assertEqual(panel_api._kiwi_cycle(provider, reset, reset + 1), {})
+
     def test_node_traffic_probes_run_in_parallel_and_preserve_order(self):
         nodes=[{'code':str(i),'address':'192.0.2.'+str(i+1)} for i in range(4)]
         barrier=threading.Barrier(4)

@@ -65,6 +65,30 @@ const PROVIDER_LABEL: Record<string, string> = {
   kiwivm: '搬瓦工 · 有厂商 API',
   kuroit: 'Kuroit',
 };
+const PROVIDER_LINKS = {
+  kiwivm: {
+    console: 'https://kiwivm.64clouds.com/', label: 'KiwiVM 控制台',
+    account: 'https://bandwagonhost.com/clientarea.php', status: 'https://bwhstatus.com/',
+  },
+  kuroit: {
+    console: 'https://console.webpillar.co.uk/', label: 'Kuroit 控制台',
+    account: 'https://my.kuroit.com/clientarea.php', status: 'https://status.kuroit.com/',
+  },
+};
+
+function ProviderLinks({ provider }: { provider: keyof typeof PROVIDER_LINKS }) {
+  const links = PROVIDER_LINKS[provider];
+  return (
+    <Stack direction="row" sx={{ mt: 1, gap: 1, flexWrap: 'wrap' }}>
+      <Button href={links.console} target="_blank" rel="noopener noreferrer"
+        size="small" variant="outlined" endIcon={<OpenInNewRoundedIcon />}>{links.label}</Button>
+      <Button href={links.account} target="_blank" rel="noopener noreferrer" size="small">客户中心</Button>
+      <Button href={links.status} target="_blank" rel="noopener noreferrer" size="small">服务状态</Button>
+      <ProviderPurchase provider={provider} compact />
+    </Stack>
+  );
+}
+
 const SOURCE_LABEL: Record<string, string> = {
   kiwivm: '用量来自厂商 API',
   vnstat: '用量来自节点自计量(vnstat)',
@@ -285,7 +309,7 @@ export function Nodes() {
         <Button variant="outlined" disabled={busy} startIcon={<RefreshRoundedIcon />}
           onClick={() => { void traffic.refetch(); void kernel.refetch(); }}>{busy ? '刷新中' : '刷新'}</Button>
         <Button variant="outlined" startIcon={<ShoppingCartRoundedIcon />} onClick={() => setOffers(true)}>
-          购买与优惠
+          优惠购买
         </Button>
         <Button variant="contained" disabled={!canDeploy} startIcon={<RocketLaunchRoundedIcon />}
           sx={{ display: !canDeploy ? { xs: 'none', sm: 'inline-flex' } : 'inline-flex' }}
@@ -326,7 +350,7 @@ export function Nodes() {
       <Box sx={{ display: 'grid', gap: 2, gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 315px), 1fr))' }}>
         {shown.map(({ t, k, ports, running, pct }) => (
           <Card component="article" key={t.code} sx={{ borderColor: t.low ? 'warning.main' : 'divider' }}>
-            <CardContent>
+            <CardContent sx={{ display: 'flex', flexDirection: 'column', height: '100%', boxSizing: 'border-box' }}>
               <Stack direction="row" sx={{ alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
                 <Box sx={{ flex: 1 }}>
                   <Typography variant="h6">{flagOf(t.code)} {t.code}</Typography>
@@ -355,34 +379,25 @@ export function Nodes() {
                 <KV k="VLESS 端口" v={ports.join(' / ') || '未获取'} />
                 <KV k="已建立连接" v={String(k?.stats?.established ?? '—')} />
                 <KV k="供应商" v={PROVIDER_LABEL[t.provider ?? ''] ?? t.provider ?? '未标注'} />
-                {t.source === 'vnstat' && t.cycle_start && t.next_cycle && (
-                  <>
-                    <KV k="计量起始" v={t.cycle_start} />
-                    <KV k="下次重置" v={t.next_cycle} />
-                    {t.rx_gb != null && t.tx_gb != null && (
-                      <KV k="接收 / 发送" v={`${t.rx_gb} GB / ${t.tx_gb} GB`} />
-                    )}
-                  </>
-                )}
+                <KV k={t.source === 'kiwivm' ? '计量起始（推算）' : '计量起始'} v={t.cycle_start || '未获取'} />
+                <KV k="下次重置" v={t.next_cycle || '未获取'} />
+                <KV k="接收 / 发送" v={t.rx_gb != null && t.tx_gb != null
+                  ? `${t.rx_gb} GB / ${t.tx_gb} GB` : '暂无分项数据'} />
               </Box>
               <Stack direction="row" sx={{ gap: .75, flexWrap: 'wrap' }}>
                 <Chip size="small" color={t.vless_encryption ? 'primary' : 'warning'} variant="outlined"
                   label={t.vless_encryption ? 'VLESS Encryption' : '加密参数缺失'} />
                 <Chip size="small" variant="outlined" label={t.transport_security?.toUpperCase() || '传输安全未标注'} />
               </Stack>
-              {t.provider === 'kuroit' && (
-                <Box sx={{ mt: 2, pt: 1, borderTop: 1, borderColor: 'divider' }}>
+              {(t.provider === 'kuroit' || t.provider === 'kiwivm') && (
+                <Box sx={{ mt: 'auto', pt: 2 }}>
+                  <Divider sx={{ mb: 1 }} />
                   <Typography variant="caption" color="text.secondary">
-                    {t.source === 'vnstat' ? '按节点收发流量估算，账单以厂商为准。' : '节点流量暂不可用，请在厂商控制台核对。'}
+                    {t.source === 'kiwivm' && !t.error ? '厂商总量为计费依据，收发分项按采样估算。'
+                      : t.source === 'vnstat' ? '按节点收发流量估算，账单以厂商为准。'
+                      : '流量暂不可用，请在厂商控制台核对。'}
                   </Typography>
-                  <Stack direction="row" sx={{ mt: 1, gap: 1, flexWrap: 'wrap' }}>
-                    <Button href="https://console.webpillar.co.uk/" target="_blank" rel="noopener noreferrer"
-                      size="small" variant="outlined" endIcon={<OpenInNewRoundedIcon />}>Kuroit 控制台</Button>
-                    <Button href="https://my.kuroit.com/clientarea.php" target="_blank" rel="noopener noreferrer"
-                      size="small">客户中心</Button>
-                    <Button href="https://status.kuroit.com/" target="_blank" rel="noopener noreferrer"
-                      size="small">服务状态</Button>
-                  </Stack>
+                  <ProviderLinks provider={t.provider} />
                 </Box>
               )}
             </CardContent>
