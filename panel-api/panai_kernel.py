@@ -4,13 +4,10 @@
 # Copyright (C) 2021 PanAI
 """对标 xtls.github.io 的配置文档,但反过来做:
 
-文档讲的是"某个字段可以怎么写";这里回答的是"我这四台此刻究竟怎么写的、
-是否真的生效、四台是否真的各自独立"。三件文档做不到的事:
+文档讲的是"某个字段可以怎么写";这里回答的是"在册节点此刻究竟怎么写的、
+是否真的生效、各节点是否独立"。三件文档做不到的事:
 
-1. 后量子与 REALITY 参数逐台取指纹 —— 能直接看出 USA-LAX-A1 / USA-LAX-A2 /
-   NZL-AKL-A1 的 ML-KEM-768 密钥与 REALITY 私钥两两不同,
-   而不是"文档说应该各自独立"。一台被攻破不等于四台被攻破,这是可验证的,
-   不是承诺。
+1. 逐台比较后量子与 REALITY 指纹，区分节点内共用与跨节点复用。
 2. 入站、传输、嗅探、策略、路由逐项落到真实取值,与运行中的进程同源。
 3. 计量直接取自内核 StatsService,不经任何中间账本。
 
@@ -226,11 +223,14 @@ def _kernel_view(force=False):
             complete = False
             continue
         seen = set()
+        listeners = [i for i in r.get("inbounds") or [] if i.get("protocol") == "vless"]
+        if not listeners:
+            complete = False
+        elif all((i.get("encryption") or {}).get("post_quantum") is True for i in listeners):
+            pq.add(code)
         for i in r.get("inbounds") or []:
             enc = i.get("encryption") or {}
             private = (i.get("reality") or {}).get("privateKey_fp")
-            if enc.get("post_quantum"):
-                pq.add(code)
             if i.get("protocol") == "vless" and not enc.get("key_fp"):
                 complete = False
             if i.get("security") == "reality" and not private:

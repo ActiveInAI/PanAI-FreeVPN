@@ -2,7 +2,7 @@
 """PanAI-FreeVPN 额度链式故障转移。
 
 链条(配置在 /etc/panai-freevpn/failover.json 的 chain):
-    USA-LAX-A1 -> USA-LAX-A2 -> NZL-AKL-A1
+    节点顺序由本机配置决定
 
 让位判据(任一成立即切走当前节点):
     a) 月流量用量 >= switch_threshold_pct(默认 95%)
@@ -435,7 +435,7 @@ def describe(code: str, quota, reachable: bool) -> str:
 
 
 def maybe_daily_snapshot(cfg, state, notify, lines, active, pinned_code=None, now=None):
-    """每天推一次四台状态快照到飞书(默认 09:00 后的第一轮),不依赖切换事件。
+    """每天推一次在册节点状态快照到飞书(默认 09:00 后的第一轮),不依赖切换事件。
 
     守护只在切换时才说话,平时看不到额度走势(用户 2026-09-23 提出)。
     快照让人每天扫一眼就知道各台额度和当前出口。发送记录存在 state 的

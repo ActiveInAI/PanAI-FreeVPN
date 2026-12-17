@@ -29,6 +29,12 @@ class KernelAssuranceTests(unittest.TestCase):
         self.assertEqual(a['local_repeats'], 3)
         self.assertEqual(a['post_quantum_nodes'], ['A', 'B', 'C'])
 
+    def test_every_vless_inbound_must_confirm_post_quantum(self):
+        partial = node("partial", "key", "private")
+        partial["inbounds"][1]["encryption"]["post_quantum"] = False
+        self.assertEqual(self.check_rows(partial)["post_quantum_nodes"], [])
+        self.assertIsNone(self.check_rows(dict(ok=True, code="empty", inbounds=[]))["keys_distinct"])
+
     def test_real_cross_node_collision_retains_unique_codes(self):
         a = self.check_rows(node('B', 'common', 'p'), node('A', 'common', 'q'))
         self.assertFalse(a['keys_distinct'])

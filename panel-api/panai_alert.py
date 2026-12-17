@@ -257,14 +257,9 @@ def _ev(typ, uuid, name, msg, ips, key):
 # 飞书消息会被转发,凭据一旦进了正文就等于公开了。
 UNBAN_STEPS = (
     "【手动解封步骤】\n"
-    "1. 面板 →「连接画像」看板 → 找到该账号 → 点「✅ 启用账号」\n"
-    "2. 或在面板机上执行(KEY 取 /etc/panai-panel/config.json 的 admin_key,勿外传):\n"
-    "   curl -X PATCH -H \"Hiddify-API-Key: $KEY\" -H \"Content-Type: application/json\" \\\n"
-    "        -d '{\"enable\":true}' http://127.0.0.1:9009/admin/user/__UUID__/\n"
-    "3. 启用后面板会自动把该账号重新下发四台节点。核验:\n"
-    "   python3 ~/dev/PanAI-FreeVPN/scripts/selftest.py --only D\n"
-    "4. 若疑似误封(例如宽带重拨导致旧会话残留),\n"
-    "   顺手确认 panai_admin.ACTIVE_WINDOW 仍为 300 秒。"
+    "1. 在面板「设备与连接」和「安全审计」核对账号与触发原因。\n"
+    "2. 确认可以恢复后，由授权管理员在「用户管理」启用账号。\n"
+    "3. 核对账号状态、适用节点的准入和客户端新连接。"
 )
 
 
@@ -290,8 +285,8 @@ def ban_event(uuid, name, reason, detail, ips):
     msg = (f"账号「{name}」已被系统封停\n"
            f"　原因:{reason}\n"
            f"{detail}"
-           f"　影响:四台节点准入已一并移除,该账号全部设备立即断网\n\n"
-           + UNBAN_STEPS.replace("__UUID__", uuid or "<uuid>"))
+           "　请在面板核对受影响节点和现有连接。\n\n"
+           + UNBAN_STEPS)
     e = _ev("account_ban", uuid, name, msg, list(ips or []), f"ban:{uuid}")
     e["chat_ids"] = list(bn.get("chat_ids") or [])
     e["dm"] = list(bn.get("dm") or [])

@@ -45,8 +45,10 @@ try:
 except ImportError:
     sys.exit("✗ 缺少 qrcode:pip install --user --break-system-packages qrcode pillow")
 
-PANEL_IP = os.environ.get("PANAI_PANEL_IP", "192.0.2.231")
-PANEL_PORT = os.environ.get("PANAI_PANEL_PORT", "8443")
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from ops_inventory import WRITER_CHECK, reader_target
+
+PANEL_IP, PANEL_KEY = reader_target()
 SSH_DIR = Path.home() / ".ssh"
 NODES_SSH = {                       # 节点码 → 私钥名;缺省 id_ed25519
     "USA-LAX-A1": "id_ed25519",
@@ -139,15 +141,15 @@ printf '{"xray":"%s","nginx":"%s","xray_svc":"%s","nginx_svc":"%s","cert":"%s","
 
 def ssh(host, key, cmd, timeout=60):
     return subprocess.run(
-        ["ssh", "-i", str(SSH_DIR / key), "-o", "BatchMode=yes",
+        ["ssh", "-i", str(SSH_DIR / key), "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
          "-o", "ConnectTimeout=10", f"root@{host}", cmd],
         capture_output=True, text=True, timeout=timeout)
 
 
 def fetch_panel():
-    r = ssh(PANEL_IP, "id_ed25519", "python3 - <<'EOF'\n" + REMOTE + "\nEOF", timeout=120)
+    r = ssh(PANEL_IP, PANEL_KEY, WRITER_CHECK + "python3 - <<'EOF'\n" + REMOTE + "\nEOF", timeout=120)
     if r.returncode != 0:
-        sys.exit("✗ 取生产数据失败:" + (r.stderr or "")[-300:])
+        sys.exit("无法核对活动面板，请先确认写入端。")
     return json.loads(r.stdout)
 
 
@@ -744,7 +746,7 @@ def build(data, fleet, no_fleet=False, safe=False):
                   '<p class="note">本次以 <code>--no-fleet</code> 生成,'
                   "版本、证书、轮转三栏未向节点现取,标为「未核」。</p>")
 
-    panel_url = f"https://{PANEL_IP}:{PANEL_PORT}/"
+    panel_url = "https://vpn.example.com/" if safe else "https://vpn.arch-gpt.com/"
     kern = "26.3.27"
 
     return f"""<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
@@ -757,18 +759,12 @@ def build(data, fleet, no_fleet=False, safe=False):
 
 <section id="s-conclusion"><h2>当前生产结论</h2>
 <p>{"".join(f'<span class="pill ok">{esc(n["code"])}</span>' for n in nodes)}</p>
-<p>四个出口 <strong>全部对所有账号开放</strong>(准入与订阅发布均为 all)。
+<p>共 {nn} 个出口。每个账号的可用节点以当前准入、订阅发布范围和配额为准。
 {len(UNLIMITED)} 个不限制组与独任岗全球不限量、不限并发;
 {len(groups) - len([g for g in groups if g in UNLIMITED])} 个职能组按两层配额:{cap_txt}。
 单节点超阈值只在<strong>那一台</strong>降到 1MB/s,换节点仍是全速;
 合计用尽总额度才{ntai}一起降到 10KB/s。<strong>降速不断线。</strong></p>
-<p><strong>所有账号允许全球网络登录</strong>(2026-09-07 起)。
-非深圳电信网络<strong>只飞书提示,不做任何处置</strong> ——
-登录地点不再是限速或断线的理由。会封号的只有两件事:
-<span class="bad">二次代理</span>与<span class="bad">并发 IP 超过 5</span>,
-且都只对职能号生效,通知正文自带解封步骤。</p>
-<p><strong>{esc("、".join(sorted(NO_RECORD)))}</strong> 两个独任岗
-<strong>不记录、不统计</strong>任何流量与登录地点;其余各组一律统计。</p>
+<p>入网判据、违规处置和通知渠道请在面板「设置」中核对。检查账号时还应核对免记录范围和当前管理权限。</p>
 <p class="note">文中所有<strong>地址单击即复制</strong>,外部链接单击跳转、旁边的 ⧉ 复制地址。</p>
 </section>
 
@@ -911,27 +907,16 @@ v2rayTun 扫码),不要用微信扫一扫或粘进浏览器验证。每个编号
 <table><tbody>
 <tr><th>动态控制台</th><td>{linkaddr(panel_url)}
 <br><span class="note">设备与连接 / 用户管理 / 订阅治理 / 安全审计 / 每节点配额 / 节点</span></td></tr>
-<tr><th>静态快照</th><td>{linkaddr(panel_url + "ops.html")}
-<span class="note">(每小时生成)</span></td></tr>
-<tr><th>登录</th><td>HTTP Basic 账号 {addr("ops")},进入后再用管理员密钥登录面板</td></tr>
+<tr><th>登录</th><td>先完成入口认证，再用管理员密钥登录面板。</td></tr>
 </tbody></table>
-<p class="note">面板可一键下线/停用/恢复账号、封禁解封 IP、换发订阅(旧地址在全部副本同步撤销
-并逐台核实)、查看订阅拉取审计与首用绑定违规、批量登记归属人与设备。</p></section>
+<p class="note">操作权限由当前管理模式和账号角色决定。受控模式下部分操作不可用。</p></section>
 
-<section id="s-ops"><h2>运维基线</h2>
-<table><thead><tr><th>项</th><th>现状</th></tr></thead><tbody>
-<tr><td>nginx</td><td>{ntai}统一 nginx.org 稳定版({link("https://nginx.org/")}),
-订阅口 2096</td></tr>
-<tr><td>Xray 更新</td><td>每周自动检查上游版本,
-{link("https://github.com/XTLS/Xray-core", "github.com/XTLS/Xray-core")};
-升级按节点滚动,不同时停机</td></tr>
-<tr><td>访问日志</td><td>已配 logrotate(<code>copytruncate</code>,xray 不重启即续写);
-行为报表同时读当前日志与轮转出去的历史</td></tr>
-<tr><td>服务自愈</td><td>nginx / xray 均 <code>Restart=on-failure</code>,
-演练中 SIGKILL 后 2 秒恢复</td></tr>
-<tr><td>SSH</td><td>{ntai}均已关闭口令登录,仅密钥</td></tr>
-<tr><td>冷备</td><td>面板机每日打包到备份机;
-自检 O 层会<strong>真的解包</strong>核对名册与模块可编译,而不只是核对传输完整</td></tr>
+<section id="s-ops"><h2>运维检查</h2>
+<table><thead><tr><th>项</th><th>核对方式</th></tr></thead><tbody>
+<tr><td>面板主备</td><td>核实唯一写入端、备用停写证明和自动接管定时器。控制通道失联时禁止盲目接管。</td></tr>
+<tr><td>节点升级</td><td>逐台验证配置、监听、服务状态和真实出口，复核后再更新下一台。</td></tr>
+<tr><td>流量</td><td>分别核对厂商 API 用量和节点估算，账期与额度以厂商账单为准。</td></tr>
+<tr><td>备份</td><td>检查最近成功时间、归档摘要和独立恢复演练。</td></tr>
 </tbody></table></section>
 
 <section id="s-cert"><h2>证书与续期</h2>

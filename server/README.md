@@ -1,42 +1,19 @@
-# server/ — 自研后端（9009）参考实现
+# 服务端配置和运维工具
 
-本目录是**面板后端**的参考实现，部署在服务器（生产为 `93:/opt/panai-panel`，端口 9009），
-不随桌面 `install.sh` 安装。
+管理服务的实际入口是 [panel-api/panai-panel-api.py](../panel-api/panai-panel-api.py)。前端由 [panel/](../panel/) 构建。本目录提供节点侧服务、配置示例和运维工具，Linux 用户安装器不会安装这些服务。
 
-## deploy-api-handler.py — 自动部署端点（异步任务）
+| 目录 | 用途 |
+| --- | --- |
+| [standby/](standby/) | 面板恢复定时器、接管条件和历史值守脚本 |
+| [h3/](h3/) | Xray 原生 HTTP/3 服务配置及证书刷新单元 |
+| [nginx/](nginx/) · [cert/](cert/) · [cert-hooks/](cert-hooks/) | 反向代理、订阅入口、证书验证和分发 |
+| [firewall/](firewall/) | 节点防火墙相关文件 |
+| [caddy/](caddy/) | 独立入口配置 |
 
-面板前端「自动部署新节点」卡片走异步：
+## 两种部署接口
 
-| 端点 | 作用 |
-|---|---|
-| `POST /deploy/kiwivm` | 校验入参 → 入队 → 起后台线程，立即返 `{job_id, status:"queued"}`（202）。非法入参 400。|
-| `GET /deploy/status/{job_id}` | 查任务状态：`{status: queued\|running\|done, ok?, vless?, log?, error?}`；`done` 即终态。未知 id → 404。|
-| `GET /deploy/health` | 探活 + 报告 deploy-remote.py 是否就位。|
+管理面板使用[内置部署模块](../panel-api/deploy/deploy_core.py)。授权请求提交至 `/deploy/kiwivm`，随后通过 `/deploy/status/{job_id}` 读取结果。任务涉及重装或 SSH 安装，申请前要核对机器身份、备份与管理权限。状态不明确时先查原任务。
 
-任务体调 `../src/deploy-remote.py`：「KiwiVM 重装 → SSH 推 `deploy-reality-node.sh` → 抓 `vless://`」。
+[deploy-api-handler.py](deploy-api-handler.py) 是独立 FastAPI 参考实现，使用进程内任务表和单独的部署白名单。默认监听地址可能与面板服务冲突。已有面板的机器无需额外启动它。可在测试环境从仓库根目录运行 `python3 -IB server/deploy-api-handler.py --selftest` 验证参考实现。
 
-> 部署耗时数分钟，故用异步：避免同步长连接被代理超时 / 关页丢任务。任务存储为**进程内内存**
-> （重启即失、单机），真生产宜换持久队列（Redis/DB）+ 多 worker。
-
-```bash
-pip install -r server/requirements.txt
-export PANAI_DEPLOY_KEYS="<允许部署的 admin uuid，逗号分隔>"   # 未配置=一律拒绝
-python3 server/deploy-api-handler.py        # 默认 127.0.0.1:9009
-
-# 离线自测（不触网、不起服务）
-python3 server/deploy-api-handler.py --selftest
-```
-
-环境变量：
-
-| 变量 | 默认 | 说明 |
-|---|---|---|
-| `PANAI_DEPLOY_KEYS` | （空=全拒） | 允许部署的 `Hiddify-API-Key` 白名单，逗号分隔 |
-| `DEPLOY_REMOTE_SCRIPT` | `../src/deploy-remote.py` | 编排器路径（9009 上文件布局不同则覆盖） |
-| `DEPLOY_PYTHON` | 当前解释器 | 跑编排器的 python（需能 `import paramiko`） |
-| `DEPLOY_API_HOST` / `DEPLOY_API_PORT` | `127.0.0.1` / `9009` | 监听地址 |
-
-安全：此端点能重装任意 VPS，**只能挂在面板反代之后 + HTTPS，严禁公网裸放**；
-鉴权默认安全（不配置白名单即全拒）；凭据走子进程环境变量、不进 argv、不写日志。
-
-反代见 `docs/DEPLOYMENT.md` §1.6。
+[部署说明](../docs/DEPLOYMENT.md) · [主备发布验收](../docs/operations/PANEL-RELEASE-CHECKS.md)

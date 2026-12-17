@@ -133,6 +133,16 @@ class OrchestrationTests(unittest.TestCase):
     def response(value=None, code=0):
         return SimpleNamespace(returncode=code, stdout=json.dumps(value or {}), stderr='')
 
+    def test_ha_deployment_never_uses_legacy_cron_pause(self):
+        state = {"baseline": True, "drift": [], "changed": ["app.py"], "ha_managed": True}
+        with patch.object(module, "request", return_value={"action": "apply"}), \
+             patch.object(module.sys, "argv", ["deploy-panel.py", "--apply"]), \
+             patch.object(module, "remote", return_value=self.response(state)) as remote:
+            with self.assertRaisesRegex(RuntimeError, "HA panel"):
+                module.main()
+            self.assertEqual(remote.call_count, 1)
+            self.assertEqual(remote.call_args.args[2]["action"], "check")
+
     def test_noop_never_pauses_monitor(self):
         state = {'baseline': True, 'drift': [], 'changed': []}
         with patch.object(module, 'request', return_value={'action': 'apply'}), \

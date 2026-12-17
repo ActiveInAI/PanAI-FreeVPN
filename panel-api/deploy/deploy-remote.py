@@ -9,7 +9,7 @@
 # later version. See <https://www.gnu.org/licenses/agpl-3.0.html>.
 """远程编排：厂商 API 重装 → 等 SSH → 推 deploy-reality-node.sh → 抓 vless:// → 出节点。
 
-仅接管「重装 → 部署」。开新机由各厂商驱动决定：KiwiVM 不支持，需经返佣链接人工下单
+仅接管「重装 → 部署」。开新机由各厂商驱动决定：KiwiVM 不支持，需手动下单
 （见 providers.BANDWAGON_AFFILIATE_URL）。
 
 用法：
@@ -245,7 +245,7 @@ def main() -> int:
                "计划步骤    : 1) API 重装 Ubuntu  2) 等 SSH:22  3) 推脚本并 root 执行  ") +
               "4) 抓 vless://  5) 写 payload" + ("  6) register-node" if args.register else ""))
         if args.provider == "kiwivm":
-            print(f"\n提示：KiwiVM 不支持 API 开机。买机器请走返佣链接：\n  {providers.BANDWAGON_AFFILIATE_URL}")
+            print(f"\n提示：KiwiVM 不支持 API 开机。优惠购买（推广链接，折扣以结账页为准）\n  {providers.BANDWAGON_AFFILIATE_URL}")
         return 0
 
     creds = resolve_creds(args)

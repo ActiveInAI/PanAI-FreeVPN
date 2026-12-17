@@ -1,1 +1,38 @@
-[{"code": "USA-LAX-A1", "label": "美国 洛杉矶A1", "address": "203.0.113.3", "port": 443, "sni": "www.apple.com", "pbk": "f5hW1vsWbFbq0Oyw28o0Ee4KIexFXAsULJD2hkNXK24", "sid": "30157495c65cc8d7", "fp": "chrome", "encryption": "mlkem768x25519plus.native.600s.REPLACE_WITH_YOUR_OWN_KEY_1", "local": true}, {"code": "USA-LAX-A2", "label": "美国 洛杉矶A2", "address": "203.0.113.1", "port": 443, "sni": "www.apple.com", "pbk": "0SWQ0K5rsIJU20tlq_omSTwOq09iVsGqiMInYyvVAUY", "sid": "9b415bf79603ada4", "fp": "chrome", "encryption": "mlkem768x25519plus.native.600s.REPLACE_WITH_YOUR_OWN_KEY_3", "local": false}]
+[
+  {
+    "code": "USA-IAD-A1",
+    "label": "美国 阿什本A1",
+    "address": "192.0.2.232",
+    "port": 4443,
+    "sni": "example.com",
+    "pbk": "REPLACE_PUBLIC_KEY",
+    "sid": "REPLACE_SHORT_ID",
+    "fp": "chrome",
+    "encryption": "REPLACE_ENCRYPTION",
+    "local": true
+  },
+  {
+    "code": "USA-LAX-A1",
+    "label": "美国 洛杉矶A1",
+    "address": "192.0.2.231",
+    "port": 4443,
+    "sni": "example.com",
+    "pbk": "REPLACE_PUBLIC_KEY",
+    "sid": "REPLACE_SHORT_ID",
+    "fp": "chrome",
+    "encryption": "REPLACE_ENCRYPTION",
+    "local": false
+  },
+  {
+    "code": "NZL-AKL-A1",
+    "label": "新西兰 奥克兰A1",
+    "address": "192.0.2.233",
+    "port": 24443,
+    "sni": "example.com",
+    "pbk": "REPLACE_PUBLIC_KEY",
+    "sid": "REPLACE_SHORT_ID",
+    "fp": "chrome",
+    "encryption": "REPLACE_ENCRYPTION",
+    "local": false
+  }
+]

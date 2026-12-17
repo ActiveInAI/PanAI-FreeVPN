@@ -942,10 +942,12 @@ class MaxIpsBanTests(unittest.TestCase):
         self.assertEqual(e["chat_ids"], ["oc_x"])
         self.assertEqual(e["dm"], ["ou_y"])
         self.assertIn("启用账号", e["msg"])
-        self.assertIn(uid, e["msg"], "解封命令要带上具体 uuid,否则还得去查")
-        self.assertIn("selftest.py --only D", e["msg"])
-        # 凭据绝不能进正文:飞书消息会被转发
-        self.assertNotIn("Hiddify-API-Key: ", e["msg"].replace('Hiddify-API-Key: $KEY', ''))
+        self.assertIn("用户管理", e["msg"])
+        self.assertIn("设备与连接", e["msg"])
+        self.assertIn("适用节点", e["msg"])
+        self.assertNotIn(uid, e["msg"])
+        self.assertNotIn("Hiddify-API-Key", e["msg"])
+        self.assertNotIn("curl ", e["msg"])
 
 
 class NetworkPolicyTests(unittest.TestCase):

@@ -289,40 +289,29 @@ if __name__ == "__main__":
 
 @register("kuroit")
 class KuroitProvider(Provider):
-    """Kuroit 驱动 —— 该厂商**没有任何公开 API**,只有网页控制台。
-
-    所以这个驱动刻意只实现"已有机器"的那一半:操作者先在 Kuroit 控制台里
-    自行把系统重装成 Debian 12 / Ubuntu 22.04,拿到 IP、SSH 端口与 root 密码,
-    再回填给面板,由面板 SSH 进去跑部署脚本。
-
-    为什么不做成"看起来能自动":Kuroit 无从 API 触发重装,任何自动化都是假的。
-    与其让人点了「开始部署」再在某处失败,不如在这里直接说清楚下一步该做什么 ——
-    NZL-AKL-A1 就是这么部署的。
-
-    凭据只在本次请求的内存里,不落库(与 KiwiVM 驱动一致)。
-    """
+    """通过 SSH 在操作者已准备的主机上安装。面板另用 Kuroit 只读 API 获取流量。"""
 
     can_create = False
 
     def __init__(self, *, ip: str = "", ssh_port: int = 22, password: str = "", **_):
         if not ip:
-            raise ProviderError("Kuroit 需要提供服务器 IP —— 它没有可查询 IP 的 API")
+            raise ProviderError("Kuroit 部署需要提供目标主机地址")
         self._ip = str(ip).strip()
         self._port = int(ssh_port or 22)
         self._password = password or ""
 
     def service_info(self) -> dict:
-        # 没有 API 可查,只能回报操作者填进来的那些
+        # 部署任务只使用本次提交的主机参数
         return {"provider": "kuroit", "ip": self._ip, "ssh_port": self._port,
-                "note": "Kuroit 无 API,信息来自操作者填写"}
+                "note": "SSH 部署参数来自本次请求"}
 
     def available_os(self) -> list[str]:
         raise NotSupported(
-            "Kuroit 没有 API,系统模板列表请在其网页控制台查看")
+            "系统模板列表请在 Kuroit 控制台查看")
 
     def reinstall_os(self, template: str) -> str:
         raise NotSupported(
-            "Kuroit 无法通过 API 重装。请先在 Kuroit 网页控制台把系统重装为 "
+            "当前驱动仅支持 SSH 部署。请先在 Kuroit 网页控制台把系统重装为 "
             "Debian 12(或 Ubuntu 22.04),记下重装后的 root 密码,再回填到面板 —— "
             "面板会 SSH 进去完成 Xray/REALITY 部署。")
 

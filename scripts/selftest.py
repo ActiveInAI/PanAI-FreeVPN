@@ -2,29 +2,27 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # PanAI-FreeVPN — 全量自检
 # Copyright (C) 2021 PanAI
-"""一条命令跑完全部检查,在开发机(spark02)上执行,自动 SSH 到面板与四节点。
+"""一条命令跑完全部检查,在运维机上执行，按私有清单连接面板与节点。
 
     python3 scripts/selftest.py            # 全量
     python3 scripts/selftest.py --quick    # 跳过耗时项(全量下发核验、逐节点延迟)
     python3 scripts/selftest.py --only A,C # 只跑指定层
 
-只做只读检查,不改任何配置、不重启任何服务。唯一的例外是 F 层的热切换往返,
-它会切走再切回 —— 已实测不断流(20MB 下载跨两次切换完整读完),但如果你不想
-在生产时段碰它,加 --quick 会跳过。
+全量检查含选路切换、证书挑战和备份演练。先确认所选层的操作范围。
 
 分层:
-  A 编制与额度      229 个账号是否等于编制,各组额度是否符合策略
-  B 订阅            逐条解码,核对节点数与身份;四台内容是否一致
-  C 节点健康        版本、服务、443、已建立连接、能力(BT/内网拦截/metrics)
-  D 服务端准入      每个账号是否真的存在于四个节点的 xray 配置里
-  E 本机出口        四条专用口 + 自动出口的实际出口 IP
+  A 编制与额度      账号数是否符合编制,各组额度是否符合策略
+  B 订阅            逐条解码,核对节点数与身份;各节点副本是否一致
+  C 节点健康        版本、服务、VLESS 监听、已建立连接、能力(BT/内网拦截/metrics)
+  D 服务端准入      每个账号是否真的存在于适用节点的 Xray 配置里
+  E 本机出口        各节点专用口 + 自动出口的实际出口 IP
   F 内核选路        运行时 API、balancer 状态、热切换往返
   G 归属地库        本地三库锚点校验、是否仍在外发 IP
   H 判据            入网/异地/机房/二次代理 四类判定
   I 面板接口        全部管理端点返回码与耗时
   J 守护与定时器    配额守护、内核巡检、归属地更新、到期执行、冷备
-  K 处置设施        限速名单与四台节点集合是否一致、限速规则是否就位
-  L 证书与续期      四台同证、有效期余量、ACME 四台可达、续期与分发链路
+  K 处置设施        限速名单与各节点集合是否一致、限速规则是否就位
+  L 证书与续期      入口同证、有效期余量、各入口 ACME 可达、续期与分发链路
   M 性能预算        关键接口的耗时上限(冷启动 / 缓存命中)
   N 运维基线        日志轮转、日志体量、服务自愈、SSH 口令登录、NTP、磁盘水位
   O 备份可恢复性    真的解一次冷备包,验里面够不够重建面板(--quick 会跳过)
@@ -43,15 +41,13 @@ import sys
 import time
 from collections import Counter
 
-PANEL = "192.0.2.231"
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+from ops_inventory import NODES, WRITER_CHECK, reader_target
+
+PANEL, PANEL_KEY = reader_target()
 SUB_DOMAIN = "sub.vpn-origin.example"      # L 层验 ACME 挑战时按此域名指名到各 IP
 BACKUP_NODE = "192.0.2.232"     # O 层在这台上解包演练(冷备落地机=值守机)
 # 2026-09-17:原落地机 USA-LAX-A2 不再续订,冷备连续失败两天才被发现。
-NODES = [
-    ("USA-LAX-A1", "192.0.2.231", "id_ed25519", 10828),
-    ("NZL-AKL-A1", "192.0.2.233", "freevpn_admin", 10848),
-    ("USA-IAD-A1", "192.0.2.232", "freevpn_admin", 10858),
-]
 # 按当前用户解析,不写死 /home/insome —— 2026-09-24 定的决令是笔记本(WSL2,
 # 用户 arch-gpt--notebook001)要具备与 spark02 同等的运维能力,而写死的家目录
 # 让自检在那台上四个节点全红:密钥读不到,UserKnownHostsFile 也指向不存在的路径,
@@ -91,14 +87,17 @@ def chk(layer, name, ok, detail="", warn_only=False):
 def ssh(host, key, cmd, timeout=90, stdin=None):
     return subprocess.run(
         ["ssh", "-i", f"{HOME}/.ssh/{key}", "-o", "IdentitiesOnly=yes",
-         "-o", "BatchMode=yes", "-o", "ConnectTimeout=10",
+         "-o", "StrictHostKeyChecking=yes", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10",
          "-o", f"UserKnownHostsFile={HOME}/.ssh/known_hosts",
          f"root@{host}", cmd],
         input=stdin, capture_output=True, text=True, timeout=timeout)
 
 
 def panel(cmd, timeout=200, stdin=None):
-    return ssh(PANEL, "id_ed25519", cmd, timeout, stdin)
+    result = ssh(PANEL, PANEL_KEY, WRITER_CHECK + cmd, timeout, stdin)
+    if result.returncode == 75:
+        raise SystemExit("所选面板处于停写状态或服务不可用，先核对角色。")
+    return result
 
 
 def egress(port, timeout=18):
@@ -177,7 +176,11 @@ _allg = set(out["groups"])
 out["unguarded"] = sorted(_allg - _func - _never - _norec)
 out["func_guarded"] = sorted(_func & _never)
 
+import sys
+sys.path.insert(0, "/opt/panai-panel")
+from panai_subscriptions import ordered
 dist, wrong, missing = Counter(), [], []
+mismatched = 0
 for uid, m in roster.items():
     f = sub_dir / (m.get("subid") or "")
     if not f.is_file():
@@ -186,10 +189,12 @@ for uid, m in roster.items():
         links = base64.b64decode(f.read_text().strip() + "==").decode("utf-8", "ignore")
     except Exception:
         missing.append(m.get("name")); continue
-    dist[len(re.findall(r"vless://", links))] += 1
+    count = len(re.findall(r"vless://", links))
+    dist[count] += 1
+    mismatched += int(count != len(ordered(cfg, m)))
     if set(re.findall(r"vless://([0-9a-fA-F-]{36})@", links)) != {uid}:
         wrong.append(m.get("name"))
-out["sub"] = {"dist": dict(dist), "wrong": wrong[:5], "missing": missing[:5],
+out["sub"] = {"dist": dict(dist), "mismatched": mismatched, "wrong": wrong[:5], "missing": missing[:5],
               "json": len(list(sub_dir.glob("*.json"))), "files": len(list(sub_dir.iterdir()))}
 # 双事实源检测:同一个字段若在配置层与覆盖层都有定义,读配置文件的人会得到
 # 与实际相反的结论。这个自检的第一版就栽在这里,把"只告警"报成了"会断线"。
@@ -221,16 +226,29 @@ def run(*a):
     except Exception:
         return ""
 c = json.load(open("/usr/local/etc/xray/config.json"))
-i = [x for x in c["inbounds"] if x.get("protocol") == "vless"][0]
+listeners = [x for x in c["inbounds"] if x.get("protocol") == "vless"]
+i = next((x for x in listeners if x.get("streamSettings", {}).get("security") == "reality"), {})
 rules = (c.get("routing") or {}).get("rules") or []
-est = run("bash", "-c", "ss -tnH state established '( sport = :443 )' | wc -l").strip()
-lis = run("bash", "-c", "ss -ltn | grep -c ':443 '").strip()
+expected = set()
+for ib in listeners:
+    stream = ib.get("streamSettings") or {}
+    proto = "udp" if (stream.get("tlsSettings") or {}).get("alpn") == ["h3"] else "tcp"
+    expected.add((proto, str(ib["port"])))
+listening = set()
+for line in run("ss", "-Hlnutp").splitlines():
+    fields = line.split()
+    if len(fields) >= 5 and '"xray"' in line:
+        listening.add((fields[0], fields[4].rsplit(":", 1)[-1]))
+est = sum(1 for line in run("ss", "-Htnp", "state", "established").splitlines()
+          if '"xray"' in line and len(line.split()) >= 3 and ("tcp", line.split()[2].rsplit(":", 1)[-1]) in expected)
+version = run(XB, "version").split()
 print(json.dumps({
-    "version": (run(XB, "version").splitlines() or [""])[0].split(" ")[1] if run(XB, "version") else "?",
+    "version": version[1] if len(version) >= 2 else "?",
     "active": run("systemctl", "is-active", "xray").strip(),
-    "listen443": lis, "established": est,
+    "listening": bool(expected) and expected.issubset(listening), "established": est,
     "clients": len((i.get("settings") or {}).get("clients") or []),
-    "pq": "mlkem" in ((i.get("settings") or {}).get("decryption") or "").lower(),
+    "pq": bool(listeners) and all("mlkem" in ((ib.get("settings") or {}).get("decryption") or "").lower()
+              for ib in c["inbounds"] if ib.get("protocol") == "vless"),
     "bt": any("bittorrent" in (r.get("protocol") or []) for r in rules),
     "priv": any("geoip:private" in (r.get("ip") or []) for r in rules),
     "metrics": "metrics" in c,
@@ -348,7 +366,7 @@ def main():
         # 总额度必须是常量,不能由节点数推导 —— 否则每加一台机器,
         # 所有人的额度就悄悄涨一截,而配置里没有一处写着这件事。
         chk("A", "总额度与节点数无关", q.get("total_gb") == 300,
-            f"四节点下仍为 {q.get('total_gb')}GB")
+            f"{len(NODES)} 个节点下仍为 {q.get('total_gb')}GB")
         chk("A", "无废弃的 node_quota_policies(双事实源)",
             not pdata.get("legacy_quota_key"),
             "仍存在旧键,与 quota_policy 并存会读出两种结论"
@@ -356,7 +374,7 @@ def main():
         chk("A", "配额覆盖 10 个职能组", len(q.get("patterns") or []) == 10,
             f"{len(q.get('patterns') or [])} 组")
         # 原先这里断言"每节点上限之和 = 总量封顶"。总量取消后这条不变式不存在了,
-        # 换成真正该守的那条:每节点计量必须四台都取得到数。
+        # 换成真正该守的那条:每个节点都需要返回计量结果。
         # 它曾经三台取不到 —— 远端命令没有 shlex.join,`-pattern user>>>` 的 >>>
         # 被远端 shell 当成重定向,而空结果又被当成"该节点没有流量"记进账。
         # 总量封顶取消后,每节点计量是唯一的执行依据,漏计等于不执行。
@@ -367,7 +385,7 @@ def main():
                   "print(sum(1 for n in (cfg.get('nodes') or []) "
                   "if m.node_stats(cfg,n) is not None))\"", timeout=200)
         got = (r.stdout or "").strip().splitlines()[-1] if r.stdout else "?"
-        chk("A", "每节点计量四台都取得到", got == "4", f"{got}/4 台")
+        chk("A", "在册节点均有计量", r.returncode == 0 and bool(NODES) and got == str(len(NODES)), f"{got}/{len(NODES)} 台")
         w = pdata["watch"]
         chk("A", "入网检测覆盖全部 17 个记录组", w["groups"] == 17, f"{w['groups']} 组")
         chk("A", "入网判据 = 广东省+电信",
@@ -449,17 +467,16 @@ def main():
         print("\nB 订阅")
         s = pdata["sub"]
         chk("B", "订阅文件齐全", not s["missing"], "、".join(s["missing"]) or f"{pdata['total']} 条")
-        # JSON 对象的键一律是字符串,{"4": 229} 里的 4 是 "4" 不是 4 ——
-        # 直接和 {4} 比会永远不等,把一个完全正常的状态报成失败。
-        chk("B", "每条含四个节点", {int(k) for k in s["dist"]} == {4}, str(s["dist"]))
+        chk("B", "每个账号的订阅数量符合发布策略",
+            bool(s["dist"]) and s.get("mismatched") == 0, str(s["dist"]))
         chk("B", "身份与账号一致", not s["wrong"], "、".join(s["wrong"]))
         chk("B", "自动选路配置齐全", s["json"] == pdata["total"], f"{s['json']}/{pdata['total']}")
         counts = {}
         for code, ip, key, _ in NODES:
             r = ssh(ip, key, "ls /var/www/sub | wc -l", timeout=60)
-            counts[code] = (r.stdout or "0").strip()
+            counts[code] = (r.stdout or "").strip() if r.returncode == 0 else ""
         vals = set(counts.values())
-        chk("B", "四台订阅文件数一致", len(vals) == 1, str(counts))
+        chk("B", "各节点订阅文件数一致", len(vals) == 1 and all(v.isdigit() and int(v) > 0 for v in vals), str(counts))
 
     if run("C"):
         print("\nC 节点健康与能力")
@@ -470,8 +487,8 @@ def main():
             except Exception:
                 chk("C", f"{code} 采集", False, (r.stderr or "无输出")[-80:]); continue
             chk("C", f"{code} 版本 {TARGET_XRAY}", d["version"] == TARGET_XRAY, d["version"])
-            chk("C", f"{code} 服务与 443", d["active"] == "active" and d["listen443"] != "0",
-                f"{d['active']} · 已建立 {d['established']} 条")
+            chk("C", f"{code} 服务与 VLESS 监听", d["active"] == "active" and d.get("listening") is True,
+                f"{d['active']} · 已建立 TCP 连接 {d['established']} 条")
             chk("C", f"{code} 后量子加密", d["pq"], "ML-KEM-768" if d["pq"] else "未启用")
             # 服务端开了 ML-KEM-768,客户端内核低于某个版本就**握不上手**,
             # 表现是"连不上、查不出",不会有任何一侧报错。
@@ -912,7 +929,7 @@ def main():
             [sys.executable, str(REPO / "scripts" / "check-ops-drift.py")],
             capture_output=True, text=True, timeout=120)
         chk("J", "面板/值守源码一致且位置入口关闭", provenance.returncode == 0,
-            "四节点只读核验" if provenance.returncode == 0 else
+            "在册节点只读核验" if provenance.returncode == 0 else
             "运行 scripts/check-ops-drift.py 查看脱敏差异")
         for unit, where in (("panai-freevpn-failover.timer", "local"),
                             ("panai-xray-update.timer", "local")):
@@ -924,7 +941,7 @@ def main():
         for job, name in (("panai_node_quota", "每节点配额采集"),
                           ("panai_expiry", "账号到期执行"),
                           ("geo-update", "归属地库更新"),
-                          ("backup_a1", "全量冷备到 A2")):
+                          ("backup_a1", "全量冷备")):
             chk("J", f"面板定时 {name}", job in cron, "" if job in cron else "未登记")
         r = panel("tail -2 /var/log/panai-backup.log", timeout=60)
         chk("J", "最近一次冷备", "一致" in (r.stdout or ""),
@@ -933,7 +950,7 @@ def main():
 
     if run("L"):
         print("\nL 证书与续期")
-        # 四台服务同一张证书,只有一台续期 —— 所以既要验"证书本身没问题",
+        # 各入口服务同一张证书,只有一台续期 —— 所以既要验"证书本身没问题",
         # 也要验"续期这条链路没断"。历史上正是后者断了 32 天没人知道。
         fps, cert_host = {}, None
         for code, ip, key, _ in NODES:
@@ -954,7 +971,7 @@ def main():
                      timeout=40)
             if (r2.stdout or "").strip():
                 cert_host = (code, ip, key)
-        chk("L", "四台使用同一张证书", len(set(fps.values())) <= 1,
+        chk("L", "各入口使用同一张证书", len(fps) == len(NODES) and len(set(fps.values())) == 1,
             "指纹一致" if len(set(fps.values())) <= 1 else f"不一致:{fps}")
 
         if cert_host:
@@ -969,7 +986,7 @@ def main():
             chk("L", "续期后分发钩子", (r.stdout or "0").strip() not in ("", "0"),
                 f"{(r.stdout or '0').strip()} 个")
 
-            # ACME 四台可达:自己放一个挑战文件,逐个 IP 指名去取。
+            # ACME 各入口可达:自己放一个挑战文件,逐个 IP 指名去取。
             # 不能只跑 certbot dry-run —— LE 只挑一台验证,通过可能只是
             # 恰好挑中了本来就能应答的那台。
             # 探测必须从节点内部发起:办公机出网经 HTTP 代理,代理会用绝对 URI

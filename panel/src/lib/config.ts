@@ -1,8 +1,7 @@
-// Panel connection config (persisted locally). The panel talks to the
-// Hiddify v2 admin API: <apiBase>/admin/...  with header Hiddify-API-Key.
+// The same-origin panel API uses the Hiddify-API-Key header for compatibility.
 export interface PanelConfig {
   apiBase: string; // Same-origin /api/v2
-  apiKey: string; // admin uuid
+  apiKey: string; // application credential
 }
 
 const KEY = 'panai.panel.config';

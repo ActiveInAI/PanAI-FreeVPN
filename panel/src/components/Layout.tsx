@@ -132,7 +132,7 @@ export default function Layout({ children }: { children: React.ReactNode }) {
         ])}
       </List>
       <Box sx={{ p: 2 }}>
-        <Chip size="small" label={`PanAI-FreeVPN core v${info.data?.version ?? '—'}`}
+        <Chip size="small" label={`面板 API v${info.data?.version ?? '—'}`}
           sx={{ width: '100%', justifyContent: 'flex-start', bgcolor: 'rgba(255,255,255,.05)' }} />
       </Box>
     </Box>

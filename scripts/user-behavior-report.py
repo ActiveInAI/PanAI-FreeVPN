@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # PanAI-FreeVPN — 按账号的流量行为分析报表
 # Copyright (C) 2021 PanAI
-"""在开发机执行,自动到四台节点上流式聚合访问日志,产出 Excel。
+"""在开发机执行,自动到各节点上流式聚合访问日志,产出 Excel。
 
     python3 scripts/user-behavior-report.py                 # 全部账号
     python3 scripts/user-behavior-report.py 开发专用-003      # 指定账号
@@ -36,11 +36,12 @@ from openpyxl import Workbook
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 
-HOME = "/home/insome"
-PANEL = "192.0.2.231"
-NODES = [("USA-LAX-A1", "192.0.2.231", "id_ed25519"),
-         ("NZL-AKL-A1", "192.0.2.233", "freevpn_admin"),
-         ("USA-IAD-A1", "192.0.2.232", "freevpn_admin")]
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from ops_inventory import NODES as INVENTORY, WRITER_CHECK, reader_target
+
+HOME = str(Path.home())
+PANEL, PANEL_KEY = reader_target()
+NODES = [(code, address, key) for code, address, key, _ in INVENTORY]
 
 # 节点侧:流式扫一遍,只回统计结果。逐账号聚合目的地、时段、来源 IP。
 PROBE = r'''
@@ -130,7 +131,7 @@ print(json.dumps(out, ensure_ascii=False))
 def ssh(host, key, cmd, timeout=1800, stdin=None):
     return subprocess.run(
         ["ssh", "-i", f"{HOME}/.ssh/{key}", "-o", "IdentitiesOnly=yes",
-         "-o", "BatchMode=yes", "-o", "ConnectTimeout=10",
+         "-o", "StrictHostKeyChecking=yes", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10",
          "-o", f"UserKnownHostsFile={HOME}/.ssh/known_hosts", f"root@{host}", cmd],
         input=stdin, capture_output=True, text=True, timeout=timeout)
 
@@ -141,8 +142,10 @@ def main():
     ap.add_argument("--days", type=int, default=0, help="只看最近 N 天,0=日志全部")
     a = ap.parse_args()
 
-    r = ssh(PANEL, "id_ed25519",
-            "cat /etc/panai-panel/roster.json", timeout=120)
+    r = ssh(PANEL, PANEL_KEY,
+            WRITER_CHECK + "cat /etc/panai-panel/roster.json", timeout=120)
+    if r.returncode:
+        sys.exit("无法核对活动面板名册")
     roster = json.loads(r.stdout)
     name_of = {u: (m.get("name") or u[:8]) for u, m in roster.items()}
     meta_of = roster
@@ -152,7 +155,7 @@ def main():
         if not want:
             sys.exit(f"名册里找不到:{a.accounts}")
 
-    print(f"  在四台节点上聚合访问日志…（{'全部账号' if not want else str(len(want)) + ' 个账号'}"
+    print(f"  在各节点上聚合访问日志…（{'全部账号' if not want else str(len(want)) + ' 个账号'}"
           f"{'，最近 ' + str(a.days) + ' 天' if a.days else '，日志全部区间'}）")
     merged = defaultdict(lambda: {"total": 0, "dest": Counter(), "hour": Counter(),
                                   "day": Counter(), "src": Counter(), "port": Counter(),
@@ -163,10 +166,11 @@ def main():
         arg = json.dumps(want) if want else "*"
         rr = ssh(ip, key, f"python3 - {a.days} {json.dumps(arg)}", stdin=PROBE)
         try:
+            if rr.returncode:
+                sys.exit(f"{code} 采集失败，未生成不完整报表")
             d = json.loads((rr.stdout or "").strip().splitlines()[-1])
         except Exception:
-            print(f"     {code:12} 采集失败:{(rr.stderr or '')[-80:]}")
-            continue
+            sys.exit(f"{code} 响应不完整，未生成报表")
         scanned += d.get("scanned", 0)
         for uid, u in (d.get("users") or {}).items():
             m = merged[uid]
@@ -186,11 +190,13 @@ def main():
               f"命中 {len(d.get('users') or {})} 个账号 · {time.time() - t0:.0f}s")
 
     # 客户端与系统版本(取自订阅审计)
-    r2 = ssh(PANEL, "id_ed25519", "cat /etc/panai-panel/sub-audit.json", timeout=120)
+    r2 = ssh(PANEL, PANEL_KEY, WRITER_CHECK + "cat /etc/panai-panel/sub-audit.json", timeout=120)
     try:
+        if r2.returncode:
+            sys.exit("无法核对活动面板订阅审计")
         events = json.loads(r2.stdout).get("events") or []
     except Exception:
-        events = []
+        sys.exit("订阅审计响应不完整")
     client_of = defaultdict(list)
     for e in events:
         client_of[e.get("uuid")].append(e)
@@ -233,7 +239,7 @@ def main():
     for i, (k, v) in enumerate([
         ("生成时间", time.strftime("%Y-%m-%d %H:%M")),
         ("统计区间", f"最近 {a.days} 天" if a.days else "访问日志保留的全部区间"),
-        ("扫描行数", f"{scanned:,}(四台合计)"),
+        ("扫描行数", f"{scanned:,}(各节点合计)"),
         ("覆盖账号", f"{len(merged)} 个"),
         ("数据源", "xray 访问日志(目的地/时段/来源 IP)、订阅审计(客户端与版本)、名册"),
         ("", ""),

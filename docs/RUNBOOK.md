@@ -6,30 +6,17 @@ Copyright (C) 2021 PanAI
 
 # 运行手册
 
-按"会真的把人叫起来的故障"组织，不按模块组织。每条给：症状 → 怎么判 → 怎么处置 → 怎么确认好了。
+先按故障范围分诊。VLESS 可经 TCP / REALITY 或 XHTTP / HTTP/3 / TLS 接入。H3 有原生 Xray 与 Nginx 前置两种部署。先确认该节点实际的监听端口和入口进程，再判断影响。订阅、面板与 VPN 出口分别验证。
 
-先记住一条边界，它决定故障的紧急程度：
+## 0. 先确认目标和权限
 
-**VPN 流量走 443、由 xray 承载；nginx 只服务订阅（2096）与面板（8443）。**
-nginx 挂掉不影响任何人正在用的连接，只影响取订阅和开面板。判断"要不要现在起床"先看这个。
+在受保护的私有副本中执行检查。使用 Git 仓库里的示例地址无法核实生产状态。先确认独立管理通道、当前写入端和本机选路，避免重启承载管理会话的线路。
 
----
-
-## 0. 一条命令看全局
-
-> 本手册里的命令一律写**绝对路径**,在任何目录下复制即可执行。
-> 用相对路径的话,从家目录粘过去只会得到 `No such file or directory` ——
-> 一份给出跑不通命令的手册,比没有手册更糟。
-
-```bash
-python3 ~/dev/PanAI-FreeVPN/scripts/selftest.py            # 全量，约 10 分钟
-python3 ~/dev/PanAI-FreeVPN/scripts/selftest.py --quick    # 跳过耗时项
-python3 ~/dev/PanAI-FreeVPN/scripts/selftest.py --only L,M,N   # 只看证书 / 性能 / 运维基线
-```
-
-只读，不改配置、不重启服务。唯一例外是 F 层的热切换往返（`--quick` 会跳过）。
-
-退出码 0 = 全部通过；非 0 = 有 FAIL，末尾会逐条列出。
+- 在面板查看「内核 / 协议」和「节点 / 加密」。从客户端分别核对自动入口和节点专用入口的实际出口。
+- `python3 -IB scripts/selftest.py --help` 列出分层检查。检查前确认脚本中的主机、角色、密钥和策略与目标环境一致。使用 `--only` 按需选层。
+- `scripts/selftest.py`、报表和运维文档生成默认从首选写入端读取数据。计划切换后先核实角色，再设置 `PANAI_PANEL_NODE=USA-LAX-A1`。停写副本不能用作当前名册。
+- 在已构建前端的私有副本中执行 `python3 -IB scripts/check-ops-drift.py`，同时比对两个面板的受管文件与写入角色，并检查备用定时器。
+- 全量检查包含热切换、备份演练和 ACME 挑战验证。快速模式会跳过部分项目，仍需确认所选项目的副作用。不要公开原始输出。
 
 ---
 
@@ -38,10 +25,10 @@ python3 ~/dev/PanAI-FreeVPN/scripts/selftest.py --only L,M,N   # 只看证书 / 
 先分清是**连接**断了还是**订阅**取不到，这是两套完全不同的东西。
 
 ```bash
-python3 ~/dev/PanAI-FreeVPN/scripts/selftest.py --only C,B
+python3 -IB scripts/selftest.py --only C,B
 ```
 
-- `C 节点健康` 里 443 不在听、xray 非 active → 是连接问题，看第 2 节
+- `C 节点健康` 里目标入站不在监听、xray 非 active → 是连接问题，看第 2 节
 - `B 订阅` 失败、或 nginx 非 active → 是订阅问题，看第 3 节
 - 两个都正常 → 大概率是那位同事本地的网络或客户端，问清他所在网络与客户端版本
 
@@ -54,13 +41,12 @@ xray 单元已配 `Restart=on-failure`，正常情况下会自愈。若持续挂
 ```bash
 ssh root@<节点> 'systemctl status xray --no-pager | head -20'
 ssh root@<节点> 'journalctl -u xray -n 50 --no-pager | grep -iE "error|fail"'
-ssh root@<节点> '/usr/local/bin/xray -test -config /usr/local/etc/xray/config.json'
+# 对带 systemd 凭据的配置，运行节点专用的离线启动检查。
 ```
 
 配置校验不过就不要重启——重启只会让它以坏配置反复起停。先修配置再起。
 
-订阅域名轮询解析到全部节点，单台故障时客户端会落到其它节点，**不必半夜抢修**，
-但要确认其余三台确实健在（`--only C`）。
+单台故障时，检查该账号订阅允许的其余节点，并确认客户端已经成功建立新连接。
 
 ---
 
@@ -99,13 +85,13 @@ cp /etc/nginx/sites-available/<站点> /etc/nginx/conf.d/<站点>.conf
 **这是唯一一个"没人报警但会全员受影响"的定时炸弹**，历史上真的断过 32 天没人发现。
 
 ```bash
-python3 ~/dev/PanAI-FreeVPN/scripts/selftest.py --only L
+python3 -IB scripts/selftest.py --only L
 ```
 
 L 层会验四件事：各节点是否同一张证书、剩余有效期是否 >21 天、
 **ACME 挑战各节点是否都能应答**、续期方式与分发钩子是否就位。
 
-> 只跑 `certbot renew --dry-run` 不够。订阅域名轮询解析到四个 IP，
+> 只跑 `certbot renew --dry-run` 不够。订阅域名可能解析到多个入口，
 > Let's Encrypt 只随机挑一台验证——dry-run 通过可能只是恰好挑中了
 > 本来就能应答的那台。必须逐台验。
 
@@ -132,7 +118,7 @@ ssh root@<证书机> 'certbot certificates'
 ## 5. 磁盘要满了
 
 ```bash
-python3 ~/dev/PanAI-FreeVPN/scripts/selftest.py --only N        # 含磁盘水位与日志体量
+python3 -IB scripts/selftest.py --only N        # 含磁盘水位与日志体量
 ssh root@<节点> 'du -sh /var/log/xray/ /var/log/nginx/'
 ```
 
@@ -158,21 +144,10 @@ ssh root@<节点> 'stat -c%s /var/log/xray/access.log; sleep 8; stat -c%s /var/l
 
 ## 6. 面板打不开或很慢
 
-```bash
-python3 ~/dev/PanAI-FreeVPN/scripts/selftest.py --only I,M
-```
-
-`M 性能预算` 给出耗时上限。历史故障：`/admin/user/` 曾经 400 秒不返回，
-根因是在线信息被每用户一次 SSH 地取、且缓存 TTL 比一次计算还短，
-同一次请求内反复重算。现在冷 5 秒 / 热 0.1 秒。
-
-若又变慢，先看是不是同一类问题：
-
-```bash
-ssh root@<面板机> 'ps -eo pid,etime,cmd | grep "[s]sh .*root@" | head'
-```
-
-若看到**大量并发 SSH、且同一个 uuid 出现多次**，就是在线信息又被逐个取了。
+- 入口返回 401 时，分别检查 Nginx 外层认证与应用身份。使用已登录的面板核对 `/api/v2/admin/me/`。
+- `/healthz` 只检查入口本机。备用端停写时该路径可能返回 502，管理请求仍可由其转发。分别验证两个入口的认证请求和写入端本机健康。
+- 核心接口较慢时，区分本机响应、逐节点 SSH 采集和厂商返回时间。查询超时要保留缺失状态，不能将未知用量填为零。
+- Kuroit 出现估算标识时，检查客户令牌、实例匹配、当前账期及套餐来源。不要将流量查询失败直接判作转发服务故障。
 
 ---
 
@@ -202,7 +177,7 @@ ssh root@<面板机> 'ps -eo pid,etime,cmd | grep "[s]sh .*root@" | head'
 排查：
 
 ```bash
-python3 ~/dev/PanAI-FreeVPN/scripts/selftest.py --only H,K     # 判据 + 处置设施是否一致
+python3 -IB scripts/selftest.py --only H,K     # 判据 + 处置设施是否一致
 ```
 
 `K 处置设施` 会核对面板的限速名单与各节点的 nftables 集合是否一致。
@@ -216,131 +191,24 @@ python3 ~/dev/PanAI-FreeVPN/scripts/selftest.py --only H,K     # 判据 + 处置
 
 ## 8. 例行检查
 
-| 周期 | 做什么 |
-|---|---|
-| 每周 | `python3 ~/dev/PanAI-FreeVPN/scripts/selftest.py`，看有无 FAIL |
-| 每月 | `--only L` 确认证书链路；抽查一次行为报表 |
-| 变更后 | 改过节点/面板/nginx/证书，必须跑一次全量自检 |
-| 公开仓库前 | `bash ~/dev/PanAI-FreeVPN/scripts/scan-secrets.sh ~/dev/PanAI-FreeVPN --public` |
+| 范围 | 验收内容 |
+| --- | --- |
+| 面板 | 页面可载入，认证请求成功，报表权限符合预期 |
+| 高可用 | 实际写入端唯一，备用停写可证明，值守定时器最近执行成功 |
+| 节点 | 内核版本、两类入站、账号清单、证书有效期、实际出口 |
+| 计量 | 计数器、用量来源、厂商账期、未匹配项和缺失采样 |
 
----
+## 9. 发布和回滚
 
-## 9. 改动生产时的两条纪律
+先检查 Git 提交和渲染清单，再比较主备两端文件、写入策略、调度器和业务状态。发现来源不明的差异时保留现场，禁止直接用新摘要覆盖。旧单节点发布器依赖历史值守排程，不能独立完成双机发布。
 
-**一、判据不能靠"看起来没事"。**
-`nginx -t | grep -q "syntax is ok"` 在 `set -o pipefail` 下会因为 grep 提前
-关闭管道、nginx 收到 SIGPIPE 而被判成失败——配置明明是好的，却触发了回滚，
-把一台节点的 nginx 弄停了。任何"产生大量输出的命令 | grep -q"都有这个隐患，
-先把输出收进变量再判断。
+按 [主备发布检查](operations/PANEL-RELEASE-CHECKS.md) 先处理备用端。备份上一版代码、部署清单、写入策略和停写证明。回滚程序文件时保护发布期间的新业务数据。
 
-**二、结果自相矛盾时，先怀疑测量。**
-这一轮有三次"故障"其实是探针错了：经 HTTP 代理导致 Caddy 收到错的 Host、
-`stat` 不跟随软链接把 600 的私钥报成 777、`timedatectl --value` 的字段顺序
-被按位置取错。都是先怀疑了系统、后来发现是自己的判据。
+## 10. 首选面板不可用
 
-**三、面板部署必须经过源码漂移门禁。**
+IAD 是首选写入端。LAX 上的 `panai-panel-watch.timer` 定期检查首选 API。观察异常后，只有独立控制通道可用且事务能确认原写入端停写时，才允许自动接管。
 
-统一工具 `scripts/deploy-panel.py` 管理 A1 `/opt/panai-panel` 的后端 Python
-和 `dist/` 前端文件。2026-09-13 已建立一致基线，29 个文件均与生产相同。
-
-```bash
-# 先构建前端，再只读比对；存在生产热修或不一致时返回非零
-cd ~/dev/PanAI-FreeVPN/panel
-bun run build
-cd ..
-python3 scripts/deploy-panel.py
-# 源码已提交、差异已审查后部署
-python3 scripts/deploy-panel.py --apply
-```
-
-部署会验证上次记录的 SHA-256、拒绝未知生产漂移、先编译 Python、保存独立
-恢复副本，再更新文件。后端变更只重启 `panai-panel-api`，健康检查失败会恢复
-原文件并再次验证健康。前端单独变更不重启服务，旧哈希资源保留供已打开的页面使用。
-内容未变化时不写业务文件、不暂停值守、不重启任何服务。
-
-确有变更时，工具自动暂停 A2 唯一值守 cron，并在结束时原样恢复；若 cron
-被其他人同时修改，会拒绝覆盖并报告恢复副本路径。Xray、nginx、名册、配置和
-客户准入不在部署目标内。部署失败不自动重试，先确认状态。
-
-初次安装基线使用 `--initialize`，只允许本地与生产逐字节相同，不能用来
-认可未知差异。不要删除基线来绕过漂移检查。
-
-位置入口已在 2026-09-13 从各节点撤除。第三节点的旧 `.bak-locfix-*` 曾与
-现役文件指向同一个软链接目标，不能当恢复副本。此次独立恢复副本在每台的
-`/root/panai-loc-rollback-20260913-codex/`。后续检查用
-`python3 scripts/check-ops-drift.py`，不要恢复旧备份重开入口。
-公网与实际 VPN 出口回归运行 `python3 scripts/verify-loc-rollback.py`；它固定使用
-指定测试账号，不允许随机取真实客户订阅做探针。
-
----
-
-## 10. A1 挂了 / 收到「双主风险」告警（A2 值守与回切）
-> **2026-09-17:USA-LAX-A2 不再续订,以下这套 A1 双主值守随它一起消失。**
-> 本节步骤指向的 `192.0.2.234` 已不可达,暂不要照做。
-> 目前 **A1 没有热备**:面板机挂掉只能靠冷备(每小时打包到 NZL)人工重建。
-> 要恢复热备,需在某台现役节点上重新部署 `server/standby/`,
-> 并同步改 `scripts/deploy-panel.py` 的 `MONITOR_HOST`。
-
-
-现役四份源码已纳入 `server/standby/`，路径映射见该目录 README。
-自检 J 层现在比较源码摘要、检查 cron 与接管状态；检查不会执行接管或发送告警。
-
-这一节 2026-09-07 之前只活在生成好的 HTML 里、不在本文件中，
-于是**每次重跑文档生成器都会把它抹掉**。现在它在源头，不会再丢。
-
-**机制。** A2 上 cron 每 5 分钟跑 `/opt/panai-monitor.py`：
-
-- 探 A1 面板 `https://192.0.2.231:8443/healthz`（免认证 200）；
-- 兜底探 `tcp/443`。
-
-注意 `tcp/443` 兜底从 A2 出发**必然失败** —— A1 的 `panai_gate` 防火墙
-`@node4` 集合按治理决令禁止节点间 443 互访（防反向通道，勿改）。
-**LAX 例外（2026-09-23）**：LAX 托管 arch-gpt.com 官网与 REALITY 同在 443，兄弟节点出口的
-用户访问官网时来源就是兄弟 IP。LAX 的 `node_in` 不再丢兄弟 443（面板 `web_host: true` 节点由
-`firewall_pass` 删除该规则），改由 `/etc/nginx/stream.d/archgpt-sni.conf` 按"来源:SNI"执行同一策略：
-兄弟/自身来源只有 SNI 为 arch-gpt.com/www 才进网站，其余（含 REALITY 伪装）进黑洞 upstream。
-其余三台不变。
-所以 `/healthz` 是唯一有效探针，nginx 配置里这个 location 千万别删，删了必误判死。
-
-`/healthz` 由 **nginx** 提供，不是面板后端。因此
-**重启 `panai-panel-api` 不会触发接管** —— 施工时该担心的是 nginx，不是面板。
-
-单轮三连败 → 自动跑 `takeover.sh`（用冷备起 A2 面板 + 置 ACTIVE 标记 + 飞书红警）；
-A1 恢复但 ACTIVE 仍在 → 每 5 分钟黄警提醒人工回切（设计上不自动压制）。
-
-冷备由 A1 的 cron **每小时**打包推到 A2（`5 * * * * backup_a1.py`），A2 保留 48 份。
-也就是说一次接管最坏丢一小时的名册变更。
-
-**A1 面板有启动守卫**：`panai-panel-api.service.d/guard.conf` 的 `ExecStartPre`
-调 `panel_guard.sh`，ACTIVE 存在时拒绝启动以防双写。所以
-「A1 面板一直 activating 循环」多半不是面板坏了，而是在等回切；
-反过来，别在 ACTIVE 存在时手动强启 A1 面板。
-
-**回切（收到黄警后）。** 必须登录 A1 执行，不是本机 spark02：
-
-```bash
-# ① 先暂停 A2 看门狗，避免与回切竞态（曾实测撞车造成二次误接管）
-ssh root@192.0.2.234 "crontab -l | sed 's|^\(.*panai-monitor.*\)$|#PAUSED \1|' | crontab -"
-
-# ② 比对两侧 roster 是否分叉（接管期 takeover 会用冷备覆盖 A2 数据）
-ssh root@192.0.2.231  'md5sum /etc/panai-panel/roster.json'
-ssh root@192.0.2.234 'md5sum /etc/panai-panel/roster.json'
-# 一致才放心让回切回灌；不一致先人工比对
-
-# ③ 在 A1 上执行（自动：回灌 roster/计费 → A2 退位停面板清 ACTIVE → A1 复主）
-ssh root@192.0.2.231 'bash /root/a1-standby/failback.sh'
-
-# ④ 恢复 A2 看门狗并手动验一轮
-ssh root@192.0.2.234 "crontab -l | sed 's|^#PAUSED ||' | crontab - && python3 /opt/panai-monitor.py"
-# 期望输出 A1存活=True A2接管中=False
-```
-
-**计划内施工也要先暂停看门狗。** 不是因为重启会误判死（不会），
-而是万一真的误接管，`failback.sh` 会把 A2 上那份旧 roster 覆盖回 A1 ——
-你刚做的改动会在「看起来回切成功」的外表下被静默回滚。
-
-2026-09-01 曾因探针退化（8443 加认证后 index.html 探测失效）+ 回切与 cron 撞车，
-一天内三次误接管；现探针已改 `/healthz`、流程固化为上表。
-
-> 这套机制目前**不在自检覆盖范围内**，也不在仓库里（脚本只存在于两台生产机上）。
-> 它是已知的技术债，单独立项处理。
+- 检查 LAX 的定时器、最近服务结果和受保护的 `recovery-watch.json`。
+- 遇到 `attempt_pending` 或 `requires_reconciliation`，先核对事务号、双方进程、监听、租约、快照和导入回执。不要重放原事务或手工移除标记。
+- 整机或管理通道失联无法证明停写时，保留隔离并恢复独立控制通道。不要用旧冷备覆盖最新业务状态。
+- IAD 恢复后使用新的计划事务切回。按[自动接管条件](operations/PANEL-AUTO-RECOVERY.md)复核角色、状态和认证接口，确认 VPN 路径保持可用。

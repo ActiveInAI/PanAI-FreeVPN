@@ -190,7 +190,7 @@ def ensure_rule_sets():
     for name in required:
         dst = RULE_SET_DIR / name
         src = RULE_SET_SOURCE / name
-        if src.exists():
+        if not dst.exists() and src.is_file():
             shutil.copy2(src, dst)
         if not dst.exists():
             raise RuntimeError(f"缺少 sing-box 规则集: {dst}")

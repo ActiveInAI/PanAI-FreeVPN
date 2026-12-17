@@ -1,46 +1,58 @@
-// PanAI-FreeVPN — 生产事实的单一取数点
+// PanAI-FreeVPN — 节点页、设置和仪表板共用的采集结果
 // Copyright (C) 2021 PanAI
-//
-// 面板里多处要显示"内核版本 / 伪装域名 / 加密方案 / 端口 / 节点清单"。
-// 这些曾经在每个页面各写死一份,于是 NZL-AKL-A1 上线后仪表板一直只报三个节点,
-// 而设置页写着 "Xray-core (latest)" —— 没人知道 latest 是几。
-// 抽到这里:改一处、全站跟着变;更重要的是**只有一处会脱节**。
 import { useKernel, useNodeTraffic } from './api';
+import type { KernelNode, NodeTraffic } from './api';
 
-export function useEncryptionFacts() {
-  const k = useKernel();
-  const nt = useNodeTraffic();
-  const ok = (k.data?.nodes ?? []).filter((n) => n.ok !== false);
-  const inb = ok
-    .map((n) => (n.inbounds ?? []).find((i) => i.protocol === 'vless'))
-    .filter((i): i is NonNullable<typeof i> => !!i);
-  const uniq = (xs: (string | undefined)[]) => [...new Set(xs.filter(Boolean) as string[])];
-  // 四台不一致时如实说"不一致",不要挑一个当代表 —— 少报一个节点正是原来的毛病。
-  const join = (xs: string[], empty: string) =>
-    xs.length === 0 ? empty : xs.length === 1 ? xs[0] : `不一致:${xs.join(' / ')}`;
+const unique = (xs: (string | undefined)[]) =>
+  [...new Set(xs.filter((x): x is string => !!x))];
 
-  // 节点回的是整串 "Xray 26.7.28 (Xray, Penetrates Everything.) Custom (go1.26.5 ...)",
-  // 只取版本号。取不出来就原样显示,不要猜一个出来。
-  const verOf = (s?: string) => (s ? (s.match(/\b\d+\.\d+\.\d+\b/)?.[0] ?? s) : undefined);
-  const versions = uniq(ok.map((n) => verOf(n.version)));
-  const dests = uniq(inb.map((i) => i.reality?.dest));
-  const schemes = uniq(inb.map((i) => i.encryption?.scheme));
-  const ports = uniq(ok.map(n => {
-    const values = new Set(n.inbounds?.filter(i => i.protocol === 'vless' && i.port).map(i => i.port));
-    return [...values].sort((a, b) => Number(a) - Number(b)).join(' / ');
-  }));
-  const labels = (nt.data?.nodes ?? []).map((n) => n.label || n.code);
-  const pq = inb.length > 0 && inb.every((i) => i.encryption?.post_quantum);
-
+export function inboundFacts(node?: KernelNode) {
+  const listeners = node?.ok === true
+    ? (node.inbounds ?? []).filter(i => i.protocol === 'vless') : [];
+  const transports = unique(listeners.map(i => i.network && i.security
+    ? `${i.network.toUpperCase()} / ${i.security.toUpperCase()}` : undefined));
+  const encrypted = listeners.length > 0 && listeners.every(i => !!i.encryption?.key_fp);
   return {
-    core: versions.length ? `Xray-core ${join(versions, '')}` : '取不到',
-    reality: dests.length ? `REALITY · 伪装 ${join(dests, '')}` : '取不到',
-    crypto: schemes.length
-      ? `${pq ? 'ML-KEM-768 后量子' : '⚠ 非后量子'} (${join(schemes, '')})`
-      : '取不到',
-    port: ports.length > 1 ? '各节点不同，详见节点页' : ports[0] || '未获取',
-    nodes: labels.length ? `${labels.join(' · ')}(${labels.length} 个)` : '取不到',
+    listeners, encrypted, transports,
+    ports: [...new Set(listeners.flatMap(i => i.port ? [i.port] : []))].sort((a, b) => a - b),
+    complete: listeners.length > 0 && listeners.every(i => !!i.network && !!i.security && !!i.port),
+  };
+}
+
+export function needsProviderCheck(t: Pick<NodeTraffic, 'provider' | 'api_status' | 'source'>) {
+  return t.provider === 'kuroit' && (t.api_status !== 'verified' || t.source !== 'kuroit');
+}
+
+export function fleetFacts(nodes: KernelNode[], expected: string[]) {
+  const codes = new Set(nodes.map(n => n.code));
+  const complete = nodes.length > 0 && codes.size === nodes.length && codes.size === expected.length
+    && new Set(expected).size === expected.length && expected.every(code => code && codes.has(code));
+  const facts = nodes.map(inboundFacts);
+  const versions = unique(nodes.map(n => n.version?.match(/\b\d+\.\d+\.\d+\b/)?.[0]));
+  const known = complete && facts.every(f => f.complete);
+  const all = facts.flatMap(f => f.listeners);
+  const schemes = unique(all.map(i => i.encryption?.scheme));
+  const ports = unique(facts.map(f => f.ports.join(' / ')));
+  const checked = known && facts.every(f => f.encrypted)
+    && all.every(i => typeof i.encryption?.post_quantum === 'boolean' && i.encryption.scheme);
+  const pq = checked && all.every(i => i.encryption?.post_quantum === true);
+  const same = (items: string[]) => items.length === 1 ? items[0] : `不一致（${items.join('、')}）`;
+  return {
+    core: complete && nodes.every(n => n.ok === true && n.version?.match(/\b\d+\.\d+\.\d+\b/))
+      ? `Xray-core ${same(versions)}` : '未核验',
+    transport: known ? unique(facts.flatMap(f => f.transports)).join(' · ') : '未核验',
+    crypto: checked ? (pq ? 'ML-KEM-768 后量子' : '部分或全部入站未启用后量子加密') + `（${same(schemes)}）` : '未核验',
+    port: known ? (ports.length === 1 ? ports[0] : '各节点不同，详见节点页') : '未核验',
     pq,
   };
 }
 
+export function useEncryptionFacts() {
+  const kernel = useKernel();
+  const traffic = useNodeTraffic();
+  const nodes = traffic.isError ? [] : traffic.data?.nodes ?? [];
+  return {
+    ...fleetFacts(kernel.isError ? [] : kernel.data?.nodes ?? [], nodes.map(n => n.code)),
+    nodes: nodes.length ? nodes.map(n => n.label || n.code).join(' · ') + `（${nodes.length} 个）` : '未获取',
+  };
+}

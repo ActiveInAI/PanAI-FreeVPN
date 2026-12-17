@@ -31,7 +31,7 @@ def valid_ip(text):
 
 
 def node_tag(code):
-    return f"proxy-{code.lower()}"
+    return code.upper()
 
 
 def inbound_tag(prefix, code):
@@ -151,7 +151,11 @@ def replace_rule(rules, inbound_tags, outbound):
     inbound_tags = list(inbound_tags)
     tag_set = set(inbound_tags)
     for rule in rules:
-        if set(rule.get("inboundTag") or []) == tag_set:
+        tags = rule.get("inboundTag") or []
+        if isinstance(tags, str):
+            tags = [tags]
+        if set(tags) == tag_set and not (set(rule) - {"type", "inboundTag", "outboundTag", "balancerTag"}):
+            rule.pop("balancerTag", None)
             rule["outboundTag"] = outbound
             return
     rules.insert(
@@ -189,12 +193,16 @@ def main():
     socks_port = payload.get("socks")
     http_port = payload.get("http")
     if socks_port:
-        socks_tag = inbound_tag("socks", code)
+        socks_tag = next((item["tag"] for item in inbounds
+                          if (item.get("tag") or "").lower() == inbound_tag("socks", code)),
+                         inbound_tag("socks", code))
         inbounds[:] = [item for item in inbounds if item.get("tag") != socks_tag]
         inbounds.append(make_inbound(socks_tag, socks_port, "socks"))
         dedicated_tags.append(socks_tag)
     if http_port:
-        http_tag = inbound_tag("http", code)
+        http_tag = next((item["tag"] for item in inbounds
+                          if (item.get("tag") or "").lower() == inbound_tag("http", code)),
+                         inbound_tag("http", code))
         inbounds[:] = [item for item in inbounds if item.get("tag") != http_tag]
         inbounds.append(make_inbound(http_tag, http_port, "http"))
         dedicated_tags.append(http_tag)

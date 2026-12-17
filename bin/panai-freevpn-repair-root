@@ -1,6 +1,11 @@
-#!/bin/bash
-# PanAI-FreeVPN 特权修复:默认出口回 LA1 + xray/TUN 双重启(顺序正确,避免两路打架)
-/usr/local/bin/xray-default lax 2>/dev/null || true
-systemctl restart xray-client
-sleep 1
-systemctl restart panai-freevpn-xray-tun.service
+#!/usr/bin/env bash
+# 兼容旧入口。特权修复程序必须从已审核的 src/ 副本独立安装。
+set -euo pipefail
+helper=/usr/local/bin/panai-freevpn-repair-root
+if [[ ! -x "$helper" || -L "$helper" || "$helper" -ef "$0" ]] ||
+   [[ "$(stat -c '%u:%a' -- "$helper")" != 0:755 ]] ||
+   ! grep -Fxq 'PANAI_REPAIR_CONTRACT="panai-repair/2 no-node-change"' "$helper"; then
+  printf '%s\n' '未找到受信任的修复程序。请由管理员核对 src/panai-freevpn-repair-root。' >&2
+  exit 1
+fi
+exec "$helper" "$@"

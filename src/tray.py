@@ -42,8 +42,6 @@ PIN_PATH = APP_DIR / "pinned-node.json"
 REGISTER_SCRIPT = str(APP_DIR / "register-node.py")
 DEFAULT_TEMPLATE_PATHS = [
     DOWNLOAD_DIR / "PanAI-FreeVPN-运维管理文档.html",
-    DOWNLOAD_DIR / "PanAI-FreeVPN-安全版双文档" / "PanAI-FreeVPN-安全运维与隐私保护指南-管理员版.html",
-    DOWNLOAD_DIR / "PanAI-FreeVPN-安全版双文档" / "PanAI-FreeVPN-团队安全接入指南-全平台用户版.html",
 ]
 SWITCH_SCRIPT = str(APP_DIR / "switch-node.py")
 DIAG_SCRIPT = str(APP_DIR / "vpn-diagnose.py")
@@ -514,7 +512,9 @@ class ArchITokenVPNTray:
                 fails += 1
                 if fails >= 2:  # 连续两轮(约 2.5 分钟)不通才处置
                     broken, why = self._local_stack_broken()
-                    if broken:
+                    if broken and not self._repair_helper_ok():
+                        self.notify("本机组件异常，修复程序缺失或版本过旧，已跳过重启。")
+                    elif broken:
                         self.notify(f"本机组件异常({why}),正在自动修复…")
                         # 不再重设 gsettings 系统代理:该层已退役,重设只会让
                         # 用户手动关掉的东西被自愈流程悄悄打开。
@@ -571,7 +571,7 @@ class ArchITokenVPNTray:
             "身份写在出站配置里,切换必须重启 Xray —— "
             "<b>当前所有连接会断开</b>,\n"
             "包括正在进行的下载与会话。节点切换不断连,身份切换做不到。\n\n"
-            "脚本会先备份并校验配置,重启后逐条实测四个出口;\n"
+            "脚本会先备份并校验配置,重启后逐条实测配置的出口;\n"
             "任一条不通会自动回滚到当前身份。")
         ok = dlg.run() == Gtk.ResponseType.OK
         dlg.destroy()
@@ -588,7 +588,7 @@ class ArchITokenVPNTray:
                                capture_output=True, text=True, timeout=420, env=env)
             if r.returncode == 0:
                 self.identity_name = name
-                self.notify(f"✓ 已切换到 {name}(四个出口已实测)")
+                self.notify(f"✓ 已切换到 {name}(出口已实测)")
             else:
                 tail = ((r.stdout or "") + (r.stderr or "")).strip().splitlines()
                 self.notify("✗ 切换失败,已回滚:" + (tail[-1][:80] if tail else "未知原因"))
@@ -1195,9 +1195,8 @@ class ArchITokenVPNTray:
                     "换成一条指向不存在出站的规则 —— 2026-09-07 就是这么坏的。",
                     "在它被替换之前,托盘不会调用它。",
                     "",
-                    "安装修好的版本(一次即可):",
-                    f"  sudo install -m755 {APP_DIR}/panai-freevpn-repair-root \\",
-                    f"       {self.REPAIR_HELPER}",
+                    "请由管理员核对发布包内 src/panai-freevpn-repair-root 后，",
+                    f"将审核通过的版本安装至 {self.REPAIR_HELPER}。"
                 ]
             else:
                 lines.append("无需处置。")
@@ -1370,7 +1369,7 @@ class ArchITokenVPNTray:
                           "已复制 SOCKS5 与 HTTP 代理地址")
 
     def show_node_ports(self, widget):
-        """四个节点各自的专用端口。走这些端口可以绕开自动选路,直连指定节点 ——
+        """已配置节点的专用端口。走这些端口可以绕开自动选路,直连指定节点 ——
         排查"某个节点是不是坏了"时最直接的办法。"""
         lines = ["自动选路(受配额守护与手动钉住影响):",
                  f"    SOCKS5  127.0.0.1:{AUTO_SOCKS_PORT}",

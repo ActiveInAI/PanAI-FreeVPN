@@ -1,106 +1,59 @@
 # PanAI-FreeVPN 架构
 
-## 分层
+## 一次连接经过哪些组件
 
 ```text
-用户应用
-  ├─ 浏览器 / Zed / Codex / Git / ChatGPT 桌面端
-  └─ 不支持显式代理的软件
-        │
-        ▼
-本机接入层
-  ├─ Xray SOCKS 10808
-  ├─ Xray HTTP 10809
-  └─ TUN 接口 panai-freevpn
-        │
-        ▼
-路由层
-  ├─ 全局代理：公网流量统一走 Xray
-  └─ 国内直连：国内 IP/域名直连，国外流量走 Xray
-        │
-        ▼
-Xray 出站
-  ├─ USA-LAX-A1
-  ├─ USA-LAX-A2
-  ├─ NZL-AKL-A1
-  └─ {node-code} -> 动态新增节点
-        │
-        ▼
-VPS 入站
-  └─ Xray VLESS / TCP / Reality / Vision
+成员客户端或 Linux 应用
+  ├─ 显式代理 → 本机 SOCKS / HTTP
+  └─ 系统流量 → 可选 sing-box TUN → 分流
+                              ↓
+                      Xray 客户端
+             ┌────────────────┴────────────────┐
+         账号允许的出站                    直连或阻断规则
+             ↓
+      VLESS + TCP / REALITY
+      VLESS + XHTTP / HTTP/3 / TLS
+             ↓
+       目标节点的 Xray
 ```
 
-## 核心原则
+[订阅生成器](../panel-api/panai_subscriptions.py)先调用[节点策略](../panel-api/node_policy.py)决定可发布的节点，再生成分享链接和客户端配置。订阅发布范围和服务器准入分别判断。用户白名单、节点配额和账号启用状态都会影响结果。
 
-- Xray 是主代理引擎，托盘和 TUN 只是外围控制层。
-- `10808/10809` 是稳定本机入口，不随模式切换改变。
-- TUN 模式只负责系统流量接管、DNS 捕获、国内直连和国外代理分流。
-- 生产 Reality 入站端口由 VPS 配置决定，公开仓库不保存真实参数。
-- 动态节点通过 `nodes.json` 和 Xray routing/outbound 更新接入。
-- 订阅发布按账号权限裁剪。
+[传输配置](../panel-api/panai_transport.py)支持原生 H3 和 Nginx QUIC 前置。REALITY 的 TCP 端口按节点配置。UDP 443 用于 H3 时，TCP 探测成功仍需单独验证 H3。两个入站可以共用同一节点的加密参数，密钥独立性按不同节点判定。
 
-## 关键文件
+## 管理请求与故障接管
 
-- `src/tray.py`：桌面入口，负责状态展示、模式切换、节点切换、新增节点、文档导出。
-- `src/vpn-mode.py`：模式控制，负责系统代理、TUN 服务和模式状态。
-- `src/vpn-diagnose.py`：诊断输出，负责连通性、出口、DNS、指纹、WebRTC 检查。
-- `src/switch-node.py`：修改 Xray routing，让自动入口切到目标节点。
-- `src/register-node.py`：解析 VLESS Reality 链接，写入 Xray outbound/routing，先校验后重启。
-- `src/archi-sub-server.py`：自托管订阅聚合服务，按令牌映射对外提供合并/单节点订阅，支持 TLS。
-- `scripts/deploy-reality-node.sh`：服务端一键部署(安装 Xray、运行时生成凭据、起 443 Reality 入站)。
-- `scripts/archi-sub.service`：archi-sub 的 systemd 单元模板。
-- `scripts/scan-secrets.sh`：发布前机密扫描(文本 + 内嵌 base64 图像)。
-- `web/webrtc-check.html`：本地 WebRTC ICE candidate 检测页。
+```text
+浏览器 → HTTPS / Nginx
+          ├─ /            → panel/dist
+          ├─ /healthz     → 入口本机健康检查
+          ├─ /api/v2/     → 管理 API
+          └─ /deploy/     → 受权限限制的部署任务
+                              ↓
+                  当前有写入权的面板服务
+                     ├─ 账号、订阅、审计与配额
+                     ├─ 节点管理通道和 Xray StatsService
+                     └─ 厂商用量接口或本地估算
+```
 
-## 模式
+| 节点 | 面板角色 | VPN 角色 |
+| --- | --- | --- |
+| USA-IAD-A1 | 首选写入端 | 转发 |
+| USA-LAX-A1 | 备用端，运行 `panai-panel-watch.timer` | 转发 |
+| NZL-AKL-A1 | 不承担面板写入 | 转发 |
 
-### 全局代理
+访问备用入口时，Nginx 可将管理请求转给当前写入端。故障判断同时检查入口本机 API、主备角色和独立控制通道。取得明确的停写证明并核验快照后，备用端才能接管。网络分区、整机失联或不能确认写入权时，系统停止切换。详见[自动接管](operations/PANEL-AUTO-RECOVERY.md)。
 
-用于出差、漫游、临时网络不可信或需要确保所有公网流量走代理的场景。
+## Linux 客户端
 
-- TUN 接管公网流量。
-- 国内站点也可能走代理。
-- 流量消耗更高，但出口一致性更强。
+| 组件 | 责任 |
+| --- | --- |
+| [panai_nodes.py](../src/panai_nodes.py) | 从 Xray 的 VLESS 出站和专用入站推导节点。显示名称、备注和显示开关可由用户配置覆盖 |
+| [tray.py](../src/tray.py) | 展示实际选路、入口状态及诊断菜单 |
+| [xray_routing.py](../src/xray_routing.py) | 区分自动入口、指定出站和必须直连的规则 |
+| [vpn-mode.py](../src/vpn-mode.py) | 切换全局代理或国内直连模式，管理 TUN 配置 |
+| [vpn-diagnose.py](../src/vpn-diagnose.py) | 诊断本机、节点和 WebRTC 检测入口 |
 
-### 国内直连
+自动入口使用 SOCKS `10808` 和 HTTP `10809`。核验单条线路时使用该节点的专用入口。诊断时分别检查持久配置、运行时均衡器和真实出口。面板写入端、客户端自动出口及个人订阅的节点顺序可以不同。
 
-日常推荐模式。
-
-- TUN 接管系统流量。
-- 国内 IP/域名直连。
-- 国外流量走 Xray。
-- 更省流量，国内访问更快。
-
-## 节点注册
-
-新增节点必须提供完整 VLESS Reality 链接。IP 本身不足以构造 Xray 出站，因为还需要：
-
-- UUID
-- Reality public key
-- ShortID
-- SNI
-- flow
-- encryption
-- transport/security 参数
-
-注册流程：
-
-1. 托盘填写节点代码、城市、IP、端口和 VLESS 链接。
-2. `register-node.py` 解析链接并生成 Xray outbound。
-3. 写入临时配置。
-4. 执行 `xray run -test`。
-5. 校验通过后替换配置并重启 Xray。
-6. 写入 `nodes.json`，托盘刷新后可直接切换。
-
-## 不进入公开仓库的内容
-
-- `/etc/xray-client/config.json`
-- Reality private key / public key
-- 真实 VLESS 链接
-- 订阅 URL 和 token
-- 3x-ui 面板路径
-- 生产 VPS IP 和面板地址
-- 用户邮箱、成员账号、审计日志
-- archi-sub 的 `routes/` 目录(令牌映射与各 `*.b64` 订阅内容)
-- 文档内嵌的真实二维码图片(`data:image`)—— 二维码会编码完整 VLESS 链接,
-  必须留在本地真实版,公开仓库文档一律不内嵌(由 `scan-secrets.sh` 强制拦截)
+[部署说明](DEPLOYMENT.md) · [运行手册](RUNBOOK.md) · [前端](../panel/README.md) · [后端](../panel-api/README.md)

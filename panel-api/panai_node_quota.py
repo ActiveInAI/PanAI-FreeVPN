@@ -26,7 +26,7 @@
   切到别的节点仍是全速,直到那台也用满自己的额度。account-throttle 的 nodes
   字段正好表达这件事,sync_all 会把它映射成该节点上的 IP 限速规则。
 
-  总额度 total_gb=300GB —— 全节点合计用满,四台一并限速到 RATE_HARD。
+  总额度 total_gb=300GB —— 全节点合计用满,全部适用节点一并限速到 RATE_HARD。
   这一层压过单节点层:额度都用光了,再谈"哪台超了"没有意义。
 
 总额度是**常量**,不随节点增减变化。写成"各节点上限之和"的话,每加一台机器
@@ -335,7 +335,7 @@ def plan(cfg, roster, store, cur_thr, reserve=None):
 
     两档:
       soft —— 某节点用量 ≥ node_throttle_gb,只在那台限速(换节点仍满速);
-      hard —— 全节点合计 ≥ total_gb,四台一起限速,且**压过** soft。
+      hard —— 全节点合计 ≥ total_gb,全部适用节点一起限速,且**压过** soft。
     合计超顶之后再谈"哪台超了"没有意义 —— 额度已经用光,换哪台都一样。
 
     cur_thr: {uuid: {"nodes": [...], "tier": "soft"|"hard"}},来自 account-throttle.json。
@@ -404,7 +404,7 @@ def apply(changes, key, cfg):
             if ch["over"]:
                 if ch["tier"] == "hard":
                     reason = (f"全节点合计用量 {ch['total_gb']}GB 已达总额度 "
-                              f"{ch['caps']['total']}GB,四台一并限速至 {hard_txt}")
+                              f"{ch['caps']['total']}GB,全部适用节点一并限速至 {hard_txt}")
                 else:
                     own = [c for c in ch["over"] if c not in (ch.get("hard_nodes") or [])]
                     parts = []
@@ -449,7 +449,7 @@ def apply(changes, key, cfg):
             except Exception as exc:
                 log(f"    ✗ {ch['name']} 解除旧封锁失败:{type(exc).__name__}")
     try:
-        adm.sync_all()          # 立即把名单推到四台,不等下一轮采集
+        adm.sync_all()          # 立即把名单推到各节点,不等下一轮采集
     except Exception as exc:
         if _state.enabled():raise
         log(f"  ! 防火墙同步失败,下一轮采集会补上:{type(exc).__name__}")

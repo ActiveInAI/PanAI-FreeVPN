@@ -96,7 +96,7 @@ export default function Dashboard() {
               <Typography variant="h6" sx={{ mb: 1 }}>加密 / 协议</Typography>
               <Stack spacing={1}>
                 <Row k="核心" v={enc.core} />
-                <Row k="传输安全" v={enc.reality} />
+                <Row k="传输安全" v={enc.transport} />
                 <Row k="数据加密" v={enc.crypto} hot={enc.pq} />
                 <Row k="端口" v={enc.port} />
                 <Row k="节点" v={enc.nodes} />

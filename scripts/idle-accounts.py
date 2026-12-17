@@ -21,11 +21,13 @@
 
 import argparse, hashlib, json, subprocess, sys
 
-NODES = [("USA-LAX-A1", "192.0.2.231", "id_ed25519"),
-         ("NZL-AKL-A1", "192.0.2.233", "freevpn_admin"),
-         ("USA-IAD-A1", "192.0.2.232", "freevpn_admin")]
-PANEL = "192.0.2.231"
-HOME = "/home/insome"
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from ops_inventory import NODES as INVENTORY, WRITER_CHECK, reader_target
+
+HOME = str(Path.home())
+PANEL, PANEL_KEY = reader_target()
+NODES = [(code, address, key) for code, address, key, _ in INVENTORY]
 
 # 远端取数。注意 -pattern 的值经 argv 传给 xray,**不经 shell** ——
 # 'user>>>' 一旦进 shell 会被当成重定向,本项目 2026-08-22 的
@@ -65,9 +67,9 @@ print(json.dumps({h(u): [m.get("name") or "?", bool(m.get("enable", True))]
 def ssh(host, key, stdin, timeout=90):
     return subprocess.run(
         ["ssh", "-i", f"{HOME}/.ssh/{key}", "-o", "IdentitiesOnly=yes",
-         "-o", "BatchMode=yes", "-o", "ConnectTimeout=10",
+         "-o", "StrictHostKeyChecking=yes", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10",
          "-o", f"UserKnownHostsFile={HOME}/.ssh/known_hosts",
-         f"root@{host}", "python3", "-"],
+         f"root@{host}", (WRITER_CHECK if stdin == ROSTER else "") + "python3 -IB -"],
         input=stdin, capture_output=True, text=True, timeout=timeout)
 
 
@@ -76,11 +78,13 @@ def main():
     ap.add_argument("--list", action="store_true", help="逐个列出零流量账号")
     a = ap.parse_args()
 
-    r = ssh(PANEL, "id_ed25519", ROSTER, timeout=120)
+    r = ssh(PANEL, PANEL_KEY, ROSTER, timeout=120)
     try:
+        if r.returncode:
+            return 2
         roster = json.loads(r.stdout)
     except Exception:
-        print("取名册失败:", (r.stderr or "")[-160:]); return 2
+        print("无法核对活动面板名册"); return 2
 
     total, per, since, failed = {}, {}, {}, []
     for code, ip, key in NODES:
@@ -89,7 +93,7 @@ def main():
             d = json.loads(rr.stdout)
         except Exception:
             failed.append(code); continue
-        if not d.get("ok"):
+        if rr.returncode or not d.get("ok") or not isinstance(d.get("agg"), dict):
             failed.append(code); continue
         since[code] = d.get("since") or "?"
         per[code] = set(d["agg"])
@@ -100,13 +104,13 @@ def main():
         # 取不到数不能当成"这台没有流量" —— 空结果被当成零,
         # 正是本项目栽过的那一类错误。
         print("!! 以下节点取数失败,本次结果不完整,不要据此判断:", "、".join(failed))
-    if not per:
+    if failed or not per:
         return 2
 
     print("统计口径:各节点 xray 自上次启动以来的累计计数")
     for code in sorted(since):
         print("  %-12s 自 %s" % (code, since[code]))
-    have = set(total) & set(roster)
+    have = {k for k in roster if total.get(k, 0) > 0}
     print()
     print("在册 %d · 期间有过流量 %d · 零流量 %d"
           % (len(roster), len(have), len(roster) - len(have)))

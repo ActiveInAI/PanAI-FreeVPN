@@ -133,11 +133,10 @@ def outbound_settings(cfg, outbound):
             return {
                 "network": (item.get("streamSettings") or {}).get("network", ""),
                 "security": (item.get("streamSettings") or {}).get("security", ""),
-                "encryption": user.get("encryption", ""),
+                "encryption": "已配置" if user.get("encryption") not in (None, "", "none") else "未启用",
                 "flow": user.get("flow", ""),
                 "fingerprint": reality.get("fingerprint", ""),
                 "serverName": reality.get("serverName", ""),
-                "shortId": reality.get("shortId", ""),
             }
     return {}
 
@@ -444,14 +443,14 @@ def main():
     section("DNS 与指纹")
     line("DNS", "; ".join(dns_answers[:3]) or "未返回")
     line("Cloudflare", f"colo={trace.get('colo')} loc={trace.get('loc')} tls={trace.get('tls')} kex={trace.get('kex')} http={trace.get('http')}")
-    line("指纹信息", f"Reality={settings.get('security')} · fp={settings.get('fingerprint')} · sni={settings.get('serverName')} · encryption={settings.get('encryption')} · flow={settings.get('flow') or 'none'}")
+    line("配置文件（运行时可能不同）", f"传输安全={settings.get('security')} · fp={settings.get('fingerprint')} · sni={settings.get('serverName')} · encryption={settings.get('encryption')} · flow={settings.get('flow') or 'none'}")
 
     section("连通性")
     for url in ["https://www.google.com", "https://chatgpt.com", "https://github.com"]:
         site_line(url.replace("https://", ""), site_probe(url))
     line("网速", speed_probe())
 
-    chromium_desktop = Path("/home/insome/.local/share/applications/org.chromium.Chromium.desktop")
+    chromium_desktop = Path.home() / ".local/share/applications/org.chromium.Chromium.desktop"
     chromium_flags = chromium_desktop.read_text(encoding="utf-8", errors="ignore") if chromium_desktop.exists() else ""
     webrtc_policy = "disable_non_proxied_udp" if "disable_non_proxied_udp" in chromium_flags else "未发现 Chromium 防泄漏启动参数"
     section("浏览器")

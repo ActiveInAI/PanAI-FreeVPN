@@ -17,7 +17,7 @@
 <body>
 <main>
   <h1>PanAI-FreeVPN WebRTC 泄漏检测</h1>
-  <p class="muted">检测浏览器 WebRTC ICE candidate。若看到非 VPN 公网 IP 或本地网段暴露，需要在浏览器中禁用非代理 UDP。</p>
+  <p class="muted">点击检测后，浏览器会向外部 STUN 服务请求 ICE 候选。对比本地显示的候选地址和预期出口，请勿公开截图。</p>
   <button id="run">开始检测</button>
   <pre id="out">等待检测...</pre>
 </main>
@@ -28,21 +28,25 @@ const stunServers = [
   { urls: 'stun:global.stun.twilio.com:3478' }
 ];
 
-function candidateAddresses(text) {
-  const ipv4 = new Set();
-  const ipv6 = new Set();
-  const mdns = new Set();
-  for (const m of text.matchAll(/\b(?:\d{1,3}\.){3}\d{1,3}\b/g)) {
-    const parts = m[0].split('.').map(Number);
-    if (parts.every(x => x >= 0 && x <= 255)) ipv4.add(m[0]);
+function candidateAddresses(candidate) {
+  const fields = candidate.candidate.trim().split(/\s+/);
+  const result = { ipv4: [], ipv6: [], mdns: [] };
+  const related = fields.indexOf('raddr');
+  const addresses = new Set([candidate.address || fields[4],
+    candidate.relatedAddress || (related >= 0 ? fields[related + 1] : null)]);
+  for (const value of addresses) {
+    if (!value || value === '0.0.0.0' || value === '::') continue;
+    if (/\.local\.?$/i.test(value)) result.mdns.push(value);
+    else if (/^(?:\d{1,3}\.){3}\d{1,3}$/.test(value) &&
+      value.split('.').every(part => Number(part) <= 255)) result.ipv4.push(value);
+    else if (value.includes(':')) {
+      try {
+        const address = new URL('http://[' + value + ']/').hostname.slice(1, -1);
+        if (address !== '::') result.ipv6.push(address);
+      } catch { /* Ignore malformed candidate fields. */ }
+    }
   }
-  for (const m of text.matchAll(/\b[0-9a-f]{1,4}(?::[0-9a-f]{1,4}){2,7}\b/ig)) {
-    ipv6.add(m[0]);
-  }
-  for (const m of text.matchAll(/\b[a-z0-9-]+\.local\b/ig)) {
-    mdns.add(m[0]);
-  }
-  return { ipv4: [...ipv4], ipv6: [...ipv6], mdns: [...mdns] };
+  return result;
 }
 
 function formatAddresses(addresses) {
@@ -50,7 +54,7 @@ function formatAddresses(addresses) {
   if (addresses.ipv4.length) parts.push('IPv4: ' + addresses.ipv4.join(', '));
   if (addresses.ipv6.length) parts.push('IPv6: ' + addresses.ipv6.join(', '));
   if (addresses.mdns.length) parts.push('mDNS 隐藏地址: ' + addresses.mdns.join(', '));
-  return parts.length ? parts.join('\n') : '未暴露可读 IP，仅有浏览器隐藏候选或空候选';
+  return parts.length ? parts.join('\n') : '该候选未提供可识别的地址';
 }
 
 async function runCheck() {
@@ -61,19 +65,27 @@ async function runCheck() {
   }
   const pc = new RTCPeerConnection({ iceServers: stunServers });
   const seen = new Set();
-  pc.createDataChannel('panai-freevpn-check');
-  pc.onicecandidate = ev => {
-    if (!ev.candidate) return;
-    const c = ev.candidate.candidate;
-    if (seen.has(c)) return;
-    seen.add(c);
-    out.textContent += '\n候选: ' + c + '\n' + formatAddresses(candidateAddresses(c)) + '\n';
-  };
-  const offer = await pc.createOffer();
-  await pc.setLocalDescription(offer);
-  await new Promise(resolve => setTimeout(resolve, 5000));
-  pc.close();
-  out.textContent += '\n检测完成。结论：如果只看到 mDNS/隐藏地址，且没有真实公网 IPv4/IPv6，就是安全状态。\n';
+  let readable = false;
+  try {
+    pc.createDataChannel('panai-freevpn-check');
+    pc.onicecandidate = ev => {
+      if (!ev.candidate) return;
+      const c = ev.candidate.candidate;
+      if (seen.has(c)) return;
+      seen.add(c);
+      const addresses = candidateAddresses(ev.candidate);
+      readable ||= addresses.ipv4.length + addresses.ipv6.length > 0;
+      out.textContent += '\n候选 ' + seen.size + '\n' + formatAddresses(addresses) + '\n';
+    };
+    const offer = await pc.createOffer();
+    await pc.setLocalDescription(offer);
+    await new Promise(resolve => setTimeout(resolve, 5000));
+  } finally {
+    pc.close();
+  }
+  out.textContent += readable
+    ? '\n请核对上述地址和预期的 VPN 出口。私网地址与公网出口的含义不同。\n'
+    : '\n未取得可读 IP，无法判断是否存在出口泄漏。\n';
 }
 
 document.getElementById('run').addEventListener('click', () => {

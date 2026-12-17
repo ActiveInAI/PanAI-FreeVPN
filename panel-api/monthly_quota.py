@@ -220,7 +220,7 @@ def _cycle():
     names = {uid: (meta.get("name") or uid[:8]) for uid, meta in roster.items()}
     online_ids = {index[email] for stats in current_by_node.values() for email in stats}
     online_ids -= SKIP
-    state = "迁移四节点快照,本轮不计增量" if migrating else "按节点增量"
+    state = "迁移旧节点快照,本轮不计增量" if migrating else "按节点增量"
     return (current_by_node,online_ids,state,acted,names,monthly,roster,SKIP)
 
 

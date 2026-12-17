@@ -1,12 +1,7 @@
 // PanAI-FreeVPN — 内核(Xray 配置面的实时视图)
 // Copyright (C) 2021 PanAI
 //
-// xtls.github.io 讲的是"字段可以怎么写";这一页回答的是"USA-LAX-A1 / USA-LAX-A2 /
-// NZL-AKL-A1 此刻究竟怎么写的、是否真的生效、四台是否真的各自独立"。
-//
-// 最上面那张「密钥独立性」卡片是这一页存在的理由:四台的 ML-KEM-768 密钥与 REALITY
-// 私钥指纹必须两两不同。一台被攻破不等于四台被攻破 —— 这里给的是可复核的证据,
-// 不是一句承诺。指纹是 SHA-256 前 12 位,私钥原值永不离开节点。
+// 按节点比较密钥指纹，同机多入站共用的指纹单独统计。
 import { useMemo } from 'react';
 import {
   Alert, Box, Card, CardContent, Chip, Divider, Stack, Table, TableBody, TableCell,
@@ -56,7 +51,7 @@ export default function Kernel() {
   const reused = a?.keys_distinct === false || Object.keys(a?.shared_keys ?? {}).length > 0;
   const verified = complete && a?.keys_distinct && !reused;
 
-  // 四台内核版本是否一致 —— 版本分叉会让"同一套参数在四台行为一致"这个前提失效。
+  // 逐节点比较内核版本。
   const versions = useMemo(() => {
     const m = new Map<string, string[]>();
     nodes.forEach((n) => {

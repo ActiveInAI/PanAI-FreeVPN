@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Deploy panel Python and built frontend files with a drift gate and recovery backup.
+"""Legacy single-host panel deployment and read-only artifact comparison.
 
 Default: read-only comparison. --initialize records an identical live baseline.
 --apply requires that baseline, stages/compiles all files, then restarts only
@@ -110,6 +110,10 @@ def execute(req, root=pathlib.Path('/opt/panai-panel'), run=subprocess.run):
     changed = sorted(n for n in names if live[n] != desired[n])
     result = {'changed': changed, 'drift': drift, 'baseline': bool(baseline), 'managed': len(names)}
     action = req['action']
+    if root == pathlib.Path('/opt/panai-panel') and os.path.lexists('/etc/panai-panel/ha-writer-policy.json'):
+        result['ha_managed'] = True
+        if action != 'check':
+            raise ValueError('HA deployment requires the two-host release procedure')
     if action == 'check':
         return result
     if action not in ('initialize', 'apply'):
@@ -275,6 +279,8 @@ def main():
         if preflight.returncode:
             raise RuntimeError('read-only deployment preflight failed')
         state = json.loads(preflight.stdout)
+        if state.get('ha_managed') and state['changed']:
+            raise RuntimeError('HA panel detected: follow docs/operations/PANEL-RELEASE-CHECKS.md')
         if state['drift'] or not state['baseline']:
             raise RuntimeError('deployment needs a clean, initialized baseline')
         if state['changed']:

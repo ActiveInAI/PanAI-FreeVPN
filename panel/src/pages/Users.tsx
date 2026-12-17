@@ -89,10 +89,6 @@ export default function Users() {
   const cols: GridColDef<ApiUser>[] = [
     { field: 'name', headerName: '用户名', flex: 1, minWidth: 120 },
     {
-      // 原先这里是"角色 / 默认节点"。生产里 roles 的 dev 与 business 都覆盖
-      // 全部四个节点,而且 229 个账号全是 business —— 那一列对每一行都在说
-      // 同一句假话,换成归属信息。
-      //
       // 归属暂不落到具体人员:现行口径就是按编号称呼(管理专用-001、开发专用-002)。
       // 所以未登记不是待办、不标警色 —— 把既定做法显示成"缺失",会让人去补一件
       // 本来就没打算做的事。需要落到人时用「批量登记归属」填,这一列自然会变。

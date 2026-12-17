@@ -27,13 +27,13 @@ usage() {
 用法:
   sudo vpn-use auto            # 恢复自动选路(leastPing,节点失效自动切换)
   sudo vpn-use usa-lax-a1
-  sudo vpn-use usa-lax-a2
+  sudo vpn-use usa-iad-a1
   sudo vpn-use nzl-akl-a1
   sudo vpn-use status
 
 说明:
   统一切换 10808/10809 的默认出口,避免同一会话中 IP 跳动。
-  专用口(10828/10838/10848)永远钉在各自节点,不受本命令影响。
+  各节点专用口永远钉在各自节点,不受本命令影响。
   节点码即出站标签,不再有 proxy-la / proxy-la2 这类缩写别名。
 USAGE
 }
@@ -72,13 +72,14 @@ PY
 
 [ $# -eq 1 ] || { usage; exit 1; }
 
-case "$1" in
+case "${1,,}" in
   status) status; exit 0 ;;
   -h|--help) usage; exit 0 ;;
   auto|AUTO) TARGET=AUTO ;;
   usa-lax-a1|lax|la)  TARGET=USA-LAX-A1 ;;
-  usa-lax-a2|la2)     TARGET=USA-LAX-A2 ;;
+  usa-iad-a1|iad)     TARGET=USA-IAD-A1 ;;
   nzl-akl-a1|akl|nzl) TARGET=NZL-AKL-A1 ;;
+  ???-???-a[0-9]*) TARGET=${1^^} ;;  # switch-node.py 还会核对实际在册节点
   *) echo "未知节点: $1" >&2; usage; exit 1 ;;
 esac
 

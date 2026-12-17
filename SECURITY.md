@@ -1,13 +1,15 @@
-# Security Policy
+# 安全与隐私
 
-This repository must stay free of production VPN secrets.
+请通过维护者的私有渠道报告问题。提供受影响的提交或版本、操作步骤和脱敏现象。请勿公开粘贴真实请求、账号、服务器地址、日志或二维码。
 
-Before publishing changes, scan for:
+## 仓库和发布包
 
-- `vless://`, `vmess://`, `trojan://`, `ss://`
-- UUID-like values
-- `pbk=`, `sid=`, Reality private/public keys
-- subscription URLs and 3x-ui panel paths
-- personal emails and API tokens
+- 仓库使用示例地址。私有部署清单及渲染后的副本留在仓库外，存放在仅授权人员可访问的目录。
+- 订阅链接、二维码、私钥、管理登录信息、供应商凭据、聊天机器人配置、名册及审计数据不得进入 Git、Release、截图和构建日志。
+- 在脱敏源码树运行 `bash scripts/scan-secrets.sh --public`。同时检查归档实际包含的文件、未跟踪内容和构建产物。扫描器无法识别所有敏感数据。
 
-Use `examples/nodes.example.json` for public examples and keep real node data in local/private deployment storage.
+## 运行环境
+
+面板在 HTTPS 入口和应用层分别认证。按角色授予权限，报表只读身份只能查看汇总。Kuroit 令牌按[供应商说明](docs/operations/PANEL-AUTO-RECOVERY.md#kuroit-客户接口)部署，避免通过命令行传值。使用完共享终端后退出面板。
+
+疑似泄露时先控制传播范围，确认受影响凭据和使用者，按授权撤销或换发，复核旧凭据失效、新凭据可用以及日志脱敏情况。清理仓库中的明文不能撤销已经泄露的凭据。

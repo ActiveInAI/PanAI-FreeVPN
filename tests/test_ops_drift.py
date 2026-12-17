@@ -31,15 +31,25 @@ class DriftTests(unittest.TestCase):
 
     def test_edited_production_script_is_red(self):
         self.assertFalse(self.check('changed', nginx_ok=True, location_closed=True,
-                                    monitor_scheduled=True, standby_inactive=True)['ok'])
+                                    monitor_scheduled=True, role='fenced')['ok'])
 
     def test_paused_monitor_is_red(self):
         self.assertFalse(self.check(hashlib.sha256(b'known source').hexdigest(), nginx_ok=True,
-                                    location_closed=True, monitor_scheduled=False, standby_inactive=True)['ok'])
+                                    location_closed=True, monitor_scheduled=False, role='fenced')['ok'])
+
+    def test_unverified_role_is_red(self):
+        self.assertFalse(self.check(hashlib.sha256(b'known source').hexdigest(), nginx_ok=True,
+                                    location_closed=True, monitor_scheduled=True)['ok'])
+
+    def test_roles_are_checked_together_in_both_directions(self):
+        for primary, standby, ok in [('writer', 'fenced', True), ('fenced', 'writer', True),
+                                     ('writer', 'writer', False), ('fenced', 'fenced', False)]:
+            self.assertEqual(module.single_writer([{'node': module.PREFERRED, 'role': primary},
+                                                   {'node': module.STANDBY, 'role': standby}]), ok)
 
     def test_all_evidence_required_for_green(self):
         self.assertTrue(self.check(hashlib.sha256(b'known source').hexdigest(), nginx_ok=True,
-                                   location_closed=True, monitor_scheduled=True, standby_inactive=True)['ok'])
+                                   location_closed=True, monitor_scheduled=True, role='fenced')['ok'])
 
 
 if __name__ == '__main__':

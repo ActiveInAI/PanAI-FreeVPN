@@ -16,7 +16,7 @@ import ShoppingCartRoundedIcon from '@mui/icons-material/ShoppingCartRounded';
 import RocketLaunchRoundedIcon from '@mui/icons-material/RocketLaunchRounded';
 import { useKernel, useCanWrite, useAdmins, useStartDeploy, useDeployStatus, useNodeTraffic,
   useAlertConfig, useMe, useSetWatch } from '../lib/api';
-import { useEncryptionFacts } from '../lib/facts';
+import { inboundFacts, needsProviderCheck, useEncryptionFacts } from '../lib/facts';
 import { GOLD_GRADIENT } from '../theme';
 
 import { ProviderOffers, ProviderPurchase } from '../components/ProviderOffers';
@@ -291,13 +291,14 @@ export function Nodes() {
   const nodes = (traffic.data?.nodes ?? []).map(t => {
     const matches = kernel.data?.nodes?.filter(k => k.code === t.code) ?? [];
     const k = !kernel.isError && matches.length === 1 && matches[0].ok !== false ? matches[0] : undefined;
-    const ports = [...new Set((k?.inbounds ?? []).filter(i => i.protocol === 'vless' && i.port).map(i => i.port))];
+    const facts = inboundFacts(k);
+    const { ports } = facts;
     const running = k?.active === 'active';
     const pct = t.quota_gb && t.quota_gb > 0 && t.used_gb != null
       ? Math.max(0, t.used_gb / t.quota_gb * 100) : null;
     const issue = !!t.low || !!t.error || pct == null || t.remaining_gb == null ||
-      !t.vless_encryption || !t.transport_security || !ports.length || !running;
-    return { t, k, ports, running, pct, issue };
+      needsProviderCheck(t) || !facts.encrypted || !facts.complete || !running;
+    return { t, k, ports, running, pct, issue, facts };
   });
   const alerts = nodes.filter(n => n.issue);
   const shown = attention ? alerts : nodes;
@@ -361,7 +362,7 @@ export function Nodes() {
       </Stack>
       {busy && <LinearProgress sx={{ mb: 1 }} />}
       <Box sx={{ display: 'grid', gap: 2, gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 315px), 1fr))' }}>
-        {shown.map(({ t, k, ports, running, pct }) => (
+        {shown.map(({ t, k, ports, running, pct, facts }) => (
           <Card component="article" key={t.code} sx={{ borderColor: t.low ? 'warning.main' : 'divider' }}>
             <CardContent sx={{ display: 'flex', flexDirection: 'column', height: '100%', boxSizing: 'border-box' }}>
               <Stack direction="row" sx={{ alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
@@ -401,9 +402,10 @@ export function Nodes() {
                   ? `${t.rx_gb} GB / ${t.tx_gb} GB` : '暂无分项数据'} />
               </Box>
               <Stack direction="row" sx={{ gap: .75, flexWrap: 'wrap' }}>
-                <Chip size="small" color={t.vless_encryption ? 'primary' : 'warning'} variant="outlined"
-                  label={t.vless_encryption ? 'VLESS Encryption' : '加密参数缺失'} />
-                <Chip size="small" variant="outlined" label={t.transport_security?.toUpperCase() || '传输安全未标注'} />
+                <Chip size="small" color={facts.encrypted ? 'primary' : 'warning'} variant="outlined"
+                  label={facts.encrypted ? 'VLESS Encryption' : '入站加密未核验'} />
+                {facts.transports.map(label => <Chip key={label} size="small" variant="outlined" label={label} />)}
+                {!facts.complete && <Chip size="small" color="warning" variant="outlined" label="传输未核验" />}
               </Stack>
               {(t.provider === 'kuroit' || t.provider === 'kiwivm') && (
                 <Box sx={{ mt: 'auto', pt: 2 }}>
@@ -557,7 +559,7 @@ export function Settings() {
           {kernel.isError && <Alert severity="warning">内核信息读取失败，已显示的数据可能过期。</Alert>}
           <KV k="代理核心" v={enc.core} />
           <KV k="数据加密" v={enc.crypto} hot={enc.pq} />
-          <KV k="传输安全" v={enc.reality} />
+          <KV k="传输安全" v={enc.transport} />
           <KV k="端口" v={enc.port} />
           <Stack direction="row" sx={{ alignItems: 'center', flexWrap: 'wrap', gap: .75, mt: 1.5 }}>
             {nodes.map(n => <Chip key={n.code} label={n.code} size="small" variant="outlined" />)}

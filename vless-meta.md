@@ -1,4 +1,6 @@
-# VLESS
+# VLESS 字段参考
+
+> 下方是第三方客户端的字段示例，包含多种互斥选项，不能直接导入。当前项目的传输由 [panai_transport.py](panel-api/panai_transport.py) 定义。实际接入请使用[管理员发放的订阅](docs/CLIENT_STRATEGY.md)。
 
 ```{.yaml linenums="1"}
 proxies:
@@ -18,7 +20,7 @@ proxies:
   - http/1.1
   fingerprint: xxxx
   client-fingerprint: chrome
-  skip-cert-verify: true
+  skip-cert-verify: false
   name-cert-verify: example.com
   shadow-tls-opts:
     version: 3
@@ -43,9 +45,9 @@ proxies:
 !!! note
     Meta 的 `xtls-*` 流控实际上与 Xray-core 中的 `xtls-*-udp443` 等效，如需拦截 443 端口的 UDP 流量，请使用逻辑规则：`AND,((NETWORK,UDP),(DST-PORT,443)),REJECT`
 
-[通用字段](./index.md)
+通用字段
 
-[TLS 字段](./tls.md)
+TLS 字段
 
 ## uuid
 
@@ -83,5 +85,5 @@ Padding 是可选的参数，仅作用于 1-RTT 以消除握手的长度特征�
 
 传输层，支持 ws/http/h2/grpc/xhttp，不配置或配置其他值则为 tcp
 
-参阅 [传输层配置](./transport.md)
+参阅 传输层配置
 

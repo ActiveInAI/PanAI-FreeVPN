@@ -193,7 +193,7 @@ export interface NodeTraffic {
   cycle_start?: string; next_cycle?: string;
   rx_gb?: number; tx_gb?: number;
   low: boolean; threshold_gb: number; error?: string;
-  /** 供应商:kiwivm=搬瓦工(有厂商 API) / kuroit=节点自计量 / other */
+  /** 供应商:kiwivm=搬瓦工(有厂商 API) / kuroit=客户接口或节点估算 / other */
   provider?: string;
   /** 用量来源:kiwivm/kuroit=厂商 API / vnstat=节点自计量 / none=无数据 */
   source?: string;
@@ -275,7 +275,7 @@ export interface DeployRequest {
   port: number;
   veid: string;
   api_key: string;
-  /** 以下三项仅 kuroit 用:当前驱动未接入厂商 API，部署信息由操作者提供 */
+  /** 以下三项仅 kuroit 用:SSH 部署参数由操作者提供，流量使用独立的只读接口 */
   ip?: string;
   ssh_port?: number;
   root_password?: string;
@@ -565,7 +565,7 @@ export function useNodeUsage() {
   });
 }
 
-/** 内核视图:四台 Xray 的配置面与内核计量。采集要逐台 SSH,给足超时。 */
+/** 内核视图:在册节点 Xray 的配置面与内核计量。采集要逐台 SSH,给足超时。 */
 export type KernelInbound = {
   tag?: string; protocol?: string; port?: number; network?: string; security?: string;
   clients?: number; sniffing?: boolean;

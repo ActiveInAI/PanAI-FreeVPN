@@ -1,11 +1,10 @@
 #!/usr/bin/env bash
 # PanAI-FreeVPN · 规则集(.srs)定期刷新
-# 拉 sing-box 官方最新 geosite/geoip 规则集 -> 持久源 + /etc -> 若 TUN 在跑则重启生效。
+# 拉取 sing-box 官方 geosite/geoip 规则集并更新系统目录 -> 若 TUN 在跑则重启生效。
 # 设计:校验通过才覆盖(坏文件绝不落地);透明直连优先,失败回退本地 10809 代理。
 # 由 panai-freevpn-rulesets.service(systemd 系统 timer,每周)调用;也可手动 sudo 运行。
 set -u
 
-SRC="/home/insome/.local/share/panai-freevpn/rule-set"
 ETC="/etc/sing-box/rule-set"
 TUN_SVC="panai-freevpn-xray-tun.service"
 BASE_GEOSITE="https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set"
@@ -36,7 +35,7 @@ valid_srs() {
 
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
-mkdir -p "$SRC" "$ETC"
+mkdir -p "$ETC" || exit 1
 
 ok=1
 for name in "${!URLS[@]}"; do
@@ -55,9 +54,10 @@ fi
 
 changed=0
 for name in "${!URLS[@]}"; do
-  if ! cmp -s "$TMP/$name" "$SRC/$name" 2>/dev/null; then changed=1; fi
-  install -m 0644 "$TMP/$name" "$SRC/$name"
-  install -m 0644 "$TMP/$name" "$ETC/$name"
+  if ! cmp -s "$TMP/$name" "$ETC/$name" 2>/dev/null; then
+    install -m 0644 "$TMP/$name" "$ETC/$name" || exit 1
+    changed=1
+  fi
 done
 
 if [ "$changed" = 0 ]; then
@@ -65,10 +65,11 @@ if [ "$changed" = 0 ]; then
   exit 0
 fi
 
-log "规则集已更新到 $SRC 与 $ETC。"
+log "规则集已更新到 $ETC。"
 if systemctl is-active --quiet "$TUN_SVC"; then
   log "TUN 在运行,重启 $TUN_SVC 使新规则生效..."
-  systemctl restart "$TUN_SVC" && log "✅ 已重启。" || log "⚠️ 重启失败,请检查。"
+  systemctl restart "$TUN_SVC" || { log "重启失败，请检查。"; exit 1; }
+  log "已重启。"
 else
   log "TUN 未运行,新规则将在下次启动时加载。"
 fi

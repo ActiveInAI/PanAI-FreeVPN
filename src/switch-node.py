@@ -28,27 +28,20 @@ from xray_routing import (                                   # noqa: E402
     auto_pinned_to, has_balancer, must_stay_direct,
     repair_direct_rules, restore_auto_balancer, ensure_internal_routes,
 )
-REGISTRY_PATH = APP_DIR / "nodes.json"
-# 内置节点(未登记在 nodes.json 中的原始节点)
-BUILTIN_NODES = ("USA-LAX-A1",)
+from panai_nodes import nodes_from_client_config  # noqa: E402
+
 NEVER_REWRITE = ("direct", "block")
 
 
 def load_node_codes():
-    codes = list(BUILTIN_NODES)
-    try:
-        data = json.loads(REGISTRY_PATH.read_text(encoding="utf-8"))
-    except Exception:
-        data = {}
-    for code in (data.get("nodes") or {}):
-        code = code.upper()
-        if code not in codes:
-            codes.append(code)
-    return codes
+    return list(nodes_from_client_config(CONFIG_PATH))
 
 
-def dedicated_tags(code):
-    return (f"socks-{code}", f"http-{code}")
+def dedicated_nodes(tags, codes):
+    if isinstance(tags, str):
+        tags = [tags]
+    owners = {f"{proto}-{code}".lower(): code for code in codes for proto in ("socks", "http")}
+    return {owners[t.lower()] for t in tags if t.lower() in owners}
 
 
 XRAY_BIN = "/usr/local/bin/xray"
@@ -103,10 +96,9 @@ def main():
         if not has_balancer(probe, BALANCER_TAG):
             raise SystemExit("AUTO 需要内核 balancer 支持,但配置里没有 "
                              f"balancers[{BALANCER_TAG}];"
-                             "请先执行 local_balancer_setup.py --apply 启用")
+                             "请先在 Xray 配置中核对自动均衡器")
         # 有 balancer,只是被一条无条件规则挡住了 —— 把钉子拔掉即可。
 
-    pinned_by_tag = {tag: code for code in codes for tag in dedicated_tags(code)}
     node_tags = set(codes)
 
     with open(CONFIG_PATH, "r", encoding="utf-8") as f:
@@ -133,9 +125,9 @@ def main():
             current = rule.get("outboundTag")
             if current in NEVER_REWRITE or must_stay_direct(rule):
                 continue                                    # 铁律 1
-            tags = list(rule.get("inboundTag") or [])
-            pinned = sorted({pinned_by_tag[t] for t in tags if t in pinned_by_tag})
+            pinned = sorted(dedicated_nodes(rule.get("inboundTag") or [], codes))
             if len(pinned) == 1:
+                rule.pop("balancerTag", None)
                 rule["outboundTag"] = pinned[0]              # 铁律 2
             elif len(pinned) > 1:
                 continue                                    # 多节点专用口混合:非切换语义
