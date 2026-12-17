@@ -545,6 +545,15 @@ def sanitize(text, data, nodes):
     return text
 
 
+def xray_version_summary(nodes, fleet):
+    """只在所有在册节点都返回版本时汇总，避免将单台结果当成全网版本。"""
+    versions = [(fleet.get(n["code"]) or {}).get("xray") for n in nodes]
+    if not versions or not all(versions):
+        return "未核验"
+    distinct = list(dict.fromkeys(versions))
+    return distinct[0] if len(distinct) == 1 else f"版本不一致（{'、'.join(distinct)}）"
+
+
 def build(data, fleet, no_fleet=False, safe=False):
     nodes = sorted(data["nodes"],
                    key=lambda n: NODE_ORDER.index(n["code"]) if n["code"] in NODE_ORDER else 99)
@@ -788,8 +797,8 @@ def build(data, fleet, no_fleet=False, safe=False):
 <section id="s-clients"><h2>客户端</h2>
 <div class="box alert"><p style="margin:0 0 6px"><strong style="color:var(--red)">
 🔒 客户端内核版本要求</strong></p>
-<p class="note" style="margin:0">{ntai}节点均运行 Xray-core
-<strong><span data-live="xray_version">{esc((fleet.get("USA-LAX-A1") or {}).get("xray") or "26.7.28")}</span></strong>,启用
+<p class="note" style="margin:0">{ntai}节点的 Xray-core 版本为
+<strong><span data-live="xray_version">{esc(xray_version_summary(nodes, {} if no_fleet else fleet))}</span></strong>。节点启用
 <strong>VLESS Encryption(ML-KEM-768 后量子密钥封装)+ REALITY</strong>。
 服务端启动时给出的硬性下限是:客户端 Xray 核心 <strong>≥ {kern}</strong>,
 低于此版本可能被拒绝握手。

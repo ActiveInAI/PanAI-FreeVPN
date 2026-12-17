@@ -60,7 +60,7 @@ HOME = os.path.expanduser("~")
 XRAY = "/usr/local/bin/xray"
 API = "127.0.0.1:10855"
 BAL = "auto"
-TARGET_XRAY = "26.7.28"
+TARGET_XRAY = "26.11.9"
 # 客户端内核的后量子起始版本。低于它的 Xray 内核握不上 ML-KEM-768,
 # 症状是"连不上、查不出" —— 服务端不报错,客户端也只说超时。
 PQ_MIN_CLIENT = (26, 3, 27)

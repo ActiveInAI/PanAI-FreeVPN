@@ -15,12 +15,12 @@
 
 ### 1.2 安装 Xray-core
 
-推荐以 Xray-core 为服务端和本机主代理引擎。当前项目文档锁定参考版本：
+服务端和本机主代理已验证使用 [Xray-core v26.11.9](https://github.com/XTLS/Xray-core/releases/tag/v26.11.9)。
+服务端自检按该版本逐台比对。客户端最低兼容版本仍为 `26.3.27`。
 
-- Xray-core `v26.3.27`
-- 上游发布页：<https://github.com/XTLS/Xray-core/releases/tag/v26.3.27>
+仓库中的脱敏运维文档保留生成时的节点数据。当前运行版本请查看面板的「内核 / 协议」页。
 
-生产部署时可以升级到更高版本，但升级前必须在备用节点验证：
+生产升级前先在备用节点验证配置和服务状态。
 
 ```bash
 xray run -test -c /etc/xray/config.json

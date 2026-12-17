@@ -5,7 +5,7 @@ PanAI-FreeVPN integrates with or documents workflows for upstream proxy projects
 ## Xray-core
 
 - Repository: <https://github.com/XTLS/Xray-core>
-- Referenced release: <https://github.com/XTLS/Xray-core/releases/tag/v26.3.27>
+- The server and local client use [Xray-core v26.11.9](https://github.com/XTLS/Xray-core/releases/tag/v26.11.9).
 - License: Mozilla Public License 2.0
 - Role: main proxy engine and server/client runtime target.
 

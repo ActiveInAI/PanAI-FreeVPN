@@ -66,9 +66,8 @@ CC-BY 4.0 要求在使用处给出署名。本项目在以下位置履行该义�
 - 用途：VLESS + REALITY + ML-KEM-768 的服务端与客户端内核
 - 来源：https://github.com/XTLS/Xray-core
 - 许可：**MPL-2.0**
-- 引入方式：以官方容器镜像 `ghcr.io/xtls/xray-core` 的二进制形式部署，
-  **未修改源码、未静态链接进本项目任何代码**
-- 版本：四台节点统一 26.7.28
+- 使用上游正式发布的独立二进制文件，未修改源码或静态链接到项目中。
+- 服务端和本机客户端已验证 [Xray-core v26.11.9](https://github.com/XTLS/Xray-core/releases/tag/v26.11.9)。
 
 ---
 

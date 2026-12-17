@@ -16,6 +16,7 @@ import importlib.util
 import os
 import pathlib
 import unittest
+from unittest.mock import patch
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 SELFTEST = ROOT / "scripts/selftest.py"
@@ -35,6 +36,28 @@ class SelftestPortabilityTests(unittest.TestCase):
 
     def test_home_follows_current_user(self):
         self.assertEqual(self.load().HOME, os.path.expanduser("~"))
+
+    def test_server_release_and_client_minimum_are_independent(self):
+        module = self.load()
+        self.assertEqual(module.TARGET_XRAY, "26.11.9")
+        self.assertEqual(module.PQ_MIN_CLIENT, (26, 3, 27))
+        for path in ("docs/DEPLOYMENT.md", "THIRD-PARTY-NOTICES.md", "THIRD_PARTY_NOTICES.md"):
+            with self.subTest(path=path):
+                self.assertIn(f"/releases/tag/v{module.TARGET_XRAY}", (ROOT / path).read_text())
+
+    def test_ops_guide_only_reports_versions_observed_across_the_fleet(self):
+        spec = importlib.util.spec_from_file_location("ops_doc", ROOT / "scripts/gen-ops-doc.py")
+        guide = importlib.util.module_from_spec(spec)
+        with patch.dict("sys.modules", {"qrcode": object()}):
+            spec.loader.exec_module(guide)
+        nodes = [{"code": "a"}, {"code": "b"}]
+        servers = {"a": {"xray": "1.2.3"}, "b": {"xray": "1.2.3"}}
+        self.assertEqual(guide.xray_version_summary(nodes, servers), "1.2.3")
+        servers["b"]["xray"] = "1.2.4"
+        self.assertEqual(guide.xray_version_summary(nodes, servers), "版本不一致（1.2.3、1.2.4）")
+        del servers["b"]
+        self.assertEqual(guide.xray_version_summary(nodes, servers), "未核验")
+        self.assertEqual(guide.xray_version_summary([], {}), "未核验")
 
     def test_home_is_not_a_hardcoded_operator_path(self):
         """换个用户跑也必须指向那个用户的家目录,而不是某台机器上的固定路径。"""
