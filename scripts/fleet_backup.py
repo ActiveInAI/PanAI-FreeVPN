@@ -152,15 +152,29 @@ def backup(root,keydir,ssh_config):
     result = restore_check(keydir,target)
     result.update(source=active[0],sha256=sha(encrypted),at=stamp.isoformat(),operation=session)
     target.with_suffix('.verified').write_text(json.dumps(result))
-    # Only expire verified files created here. Keep at least two complete generations.
-    verified = sorted(p for p in root.glob('panel-*.tar.gz.gpg')
-                      if re.fullmatch(r'panel-\d{8}-\d{6}-[a-f0-9]{32}\.tar\.gz\.gpg', p.name)
-                      and p.with_suffix('.verified').is_file())
-    for path in verified[:-2]:
-        if path.stat().st_mtime < stamp.timestamp()-30*86400:
+    expire_verified(root, stamp.timestamp())
+    return result
+
+
+def expire_verified(root, now):
+    # Only matching, intact generations count towards the two recovery points.
+    verified = []
+    for path in root.glob('panel-*.tar.gz.gpg'):
+        if not re.fullmatch(r'panel-\d{8}-\d{6}-[a-f0-9]{32}\.tar\.gz\.gpg', path.name):
+            continue
+        marker = path.with_suffix('.verified')
+        if any(p.is_symlink() or not p.is_file() for p in (path, marker)):
+            continue
+        try:
+            record = json.loads(marker.read_bytes())
+            if isinstance(record, dict) and record.get('sha256') == sha(path.read_bytes()):
+                verified.append(path)
+        except (OSError, ValueError):
+            continue
+    for path in sorted(verified)[:-2]:
+        if path.stat().st_mtime < now - 7 * 86400:
             path.unlink()
             path.with_suffix('.verified').unlink()
-    return result
 
 
 def restore_check(keydir,path):

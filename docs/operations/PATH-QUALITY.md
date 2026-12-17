@@ -25,7 +25,7 @@ Linux TUN 同时接管 IPv4 和 IPv6。默认策略要求 DNS 先交给本地解
 
 从私有部署副本执行 `bash scripts/install-fleet-monitor.sh "$SSH_CONFIG"` 安装质量采集和每日 03:15 备份定时器，使用与节点中心相同的管理通道。两个定时器依赖管理机的用户级 systemd。升级检查仍在每周一 15:00 执行。
 
-备份脚本核对当前写入端与策略，采集业务记录、订阅、部署清单和受管程序。在源端加密，传到管理机后以只读方式在内存解密、核对每个成员、编译 Python 源文件。归档目录为 `~/.local/state/panai-panel-backups/`。已验证归档保留 30 天，至少两份。完整主机重建还依赖独立保管的 SSH 身份、证书和节点配置。
+备份脚本核对当前写入端与策略，采集业务记录、订阅、部署清单和受管程序。在源端加密，传到管理机后以只读方式在内存解密、核对每个成员、编译 Python 源文件。归档目录为 `~/.local/state/panai-panel-backups/`。已验证归档保留 7 天，至少两份。缺少验证记录或哈希不符的文件保留待查，不计入两份下限。完整主机重建还依赖独立保管的 SSH 身份、证书和节点配置。
 
 ```bash
 systemctl --user list-timers panai-quality.timer panai-panel-backup.timer

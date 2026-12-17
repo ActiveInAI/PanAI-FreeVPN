@@ -6,6 +6,8 @@ from pathlib import Path
 import sys
 import tarfile
 import unittest
+import tempfile
+import os
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/'scripts'))
@@ -16,6 +18,21 @@ import xray_transport_restore as transport
 
 
 class MonitorTests(unittest.TestCase):
+    def test_backup_retention(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            paths = []
+            for i in range(5):
+                path = Path(tmp)/f'panel-2026120{i+1}-120000-{i:032x}.tar.gz.gpg'
+                path.write_bytes(bytes([i]))
+                os.utime(path, (0, i * 86400))
+                path.with_suffix('.verified').write_text(json.dumps({'sha256': backup.sha(path.read_bytes())}))
+                paths.append(path)
+            paths[-1].write_bytes(b'corrupt')
+            backup.expire_verified(Path(tmp), 8 * 86400)
+            self.assertEqual([p.exists() for p in paths], [False, True, True, True, True])
+            backup.expire_verified(Path(tmp), 20 * 86400)
+            self.assertEqual([p.exists() for p in paths], [False, False, True, True, True])
+
     def test_history_and_recommendation(self):
         history = {}
         fast = {'ok':True, 'targets':2, 'ms':100}
