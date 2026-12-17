@@ -1233,7 +1233,7 @@ echo "UNIT $([ -f "$D/etc/systemd/system/panai-panel-api.service" ] && echo yes 
                              "PanAI-FreeVPN-团队安全接入指南-全平台用户版.safe.html")
                  if (root / "docs" / n).exists()]
         chk("P", "已弃用的两份指南不在 docs/ 现行位置", not stale,
-            "、".join(stale) if stale else "已移入 docs/deprecated/")
+            "、".join(stale) if stale else "旧版可从 v2026.12.17.8 标签查阅")
         chk("P", "gen-guides.py 已退役", not (root / "scripts" / "gen-guides.py").exists(),
             "仍在 scripts/ 下" if (root / "scripts" / "gen-guides.py").exists() else "已移除")
 
