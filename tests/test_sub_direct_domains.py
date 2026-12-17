@@ -1,9 +1,11 @@
 import importlib.util
 import json
 import pathlib
+import sys
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "panel-api"))
 SPEC = importlib.util.spec_from_file_location("panai_xray_sub", ROOT / "panel-api/panai_xray_sub.py")
 S = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(S)
@@ -18,6 +20,13 @@ NODES = [
 
 class DirectDomainRuleTests(unittest.TestCase):
     """只有内网专用子域 in.arch-gpt.com 直连;公网名走代理(2026-09-25 命名规范)。"""
+
+    def test_full_config_uses_supported_metadata(self):
+        cfg = json.loads(S.xray_config_for("u-1", "测试-001", NODES))
+        self.assertIn("测试-001", cfg.get("remarks", ""))
+        self.assertFalse(set(cfg) - {"remarks", "log", "dns", "inbounds", "outbounds",
+                                     "observatory", "routing", "stats"})
+        self.assertEqual(cfg["routing"]["balancers"][0]["strategy"]["type"], "leastPing")
 
     def rules(self):
         cfg = json.loads(S.xray_config_for("u-1", "测试-001", NODES))

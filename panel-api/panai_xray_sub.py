@@ -117,7 +117,7 @@ def xray_config_for(uid: str, name: str, ordered_nodes: list) -> str:
     ])
 
     config = {
-        "_说明": f"PanAI-FreeVPN · {name} · 多节点自动选路(leastPing),节点失效自动切换",
+        "remarks": f"PanAI-FreeVPN · {name} · 多节点自动选路(leastPing),节点失效自动切换",
         "log": {"loglevel": "warning"},
         "dns": {"servers": [dict(LOCAL_DNS)] + list(DNS_SERVERS)},
         "inbounds": [
