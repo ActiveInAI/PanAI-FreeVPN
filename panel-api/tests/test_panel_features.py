@@ -77,6 +77,16 @@ def node(code, address):
 
 
 class PanelApiTests(unittest.TestCase):
+    def test_quality_is_ready_without_visiting_kernel_first(self):
+        handler = mock.Mock()
+        handler._admin.return_value = {"mode": "admin"}
+        handler._path.return_value = "/admin/network_quality/"
+        with mock.patch.object(panel_api, "panai_kernel") as kernel:
+            panel_api.H.do_GET.__wrapped__(handler)
+            self.assertEqual(kernel.mock_calls[:2], [
+                mock.call.init(panel_api.CFG), mock.call.quality_view()])
+            handler._send.assert_called_once_with(200, kernel.quality_view.return_value)
+
     def test_kiwi_period_and_directional_usage(self):
         reset = int(datetime.datetime(2027, 1, 20, tzinfo=datetime.timezone.utc).timestamp())
         begin = reset - 31 * 86400

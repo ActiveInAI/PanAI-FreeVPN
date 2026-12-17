@@ -2012,6 +2012,7 @@ class H(BaseHTTPRequestHandler):
         if p == "/admin/network_quality/":
             if panai_kernel is None:
                 return self._send(503, {"detail": "网络质量采集不可用"})
+            panai_kernel.init(CFG)
             return self._send(200, panai_kernel.quality_view())
         if p == "/admin/kernel/":
             if panai_kernel is None:
