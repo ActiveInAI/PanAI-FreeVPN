@@ -198,6 +198,7 @@ export interface NodeTraffic {
   /** 用量来源:kiwivm/kuroit=厂商 API / vnstat=节点自计量 / none=无数据 */
   source?: string;
   api_status?: string;
+  quota_source?: 'kuroit' | 'plan';
   vless_encryption?: boolean;
   transport_security?: string;
 }

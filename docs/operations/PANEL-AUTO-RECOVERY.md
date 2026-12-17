@@ -11,11 +11,13 @@ IAD 为首选写入端，LAX 为停写备用端。仅在 LAX 安装仓库内的 
 
 ## Kuroit 客户接口
 
-在厂商客户控制台的 Account 页面确认客户 API 是否可用、允许的只读 GET 路径和响应格式。若缺少此入口，请向厂商核实账号权限。管理端 API 文档不能用作客户权限证明。
+已核对 Kuroit 客户文档。默认模式只需令牌文件，无需维护实例编号或字段映射。面板通过 GET /api/server 分页读取实例列表，按主 IPv4 地址唯一匹配，随后 GET /api/server/{serverId}?state=true 并核对实例编号和地址。只读请求使用 Bearer 认证，不跟随跳转。两台实例必须均在授权范围内。
+
+收发和总量取自 state.network.primary.traffic 的字节计数，账期取自 currentMonthlyPeriod。若 network.primary.limit 为空则标明额度使用本地套餐配置。拒绝错配、过期或不一致的数据。未实测令牌前不能据此确认账号权限。
 
 配置必须在两个面板主机分别部署。使用独立的 /etc/panai-providers 目录，属主为面板服务运行用户，权限 0700。两个文件均为同一属主的 0600 普通文件，禁止符号链接。
 
 - kuroit-api.token 仅存放只读 Bearer 令牌。避免将令牌粘贴到聊天、网址、仓库、命令行及诊断输出。
-- kuroit-api.json 仅存放客户文档确认的字段映射。path 是以 /api/ 开头的相对路径，包含一个 {id} 占位，固定连接 console.webpillar.co.uk，不跟随重定向。nodes 将面板节点代码映射到互不相同的数字实例 ID。unit 可取 bytes、MiB、GiB 或 GB。fields 提供以点分隔的字段路径，必填 id、used、quota，可选 rx 与 tx、start 与 next。日期格式为 YYYY-MM-DD。所有流量字段必须采用同一单位。
+- 仅旧版自定义映射模式使用 kuroit-api.json。该文件存在时优先使用旧配置。默认客户接口请勿创建此文件。
 
 未配置或校验失败时继续显示 vnStat 估计并标示原因。只有对应实例 ID 一致、用量和配额有效时才显示厂商来源。首次启用后应同时核对两台实例的周期、单位和实际厂商账单。

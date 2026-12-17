@@ -102,6 +102,8 @@ const KUROIT_STATUS: Record<string, string> = {
   not_configured: '未配置客户接口',
   configuration_error: '请核对接口配置及文件权限',
   access_denied: '认证失败或权限不足',
+  instance_denied: '该令牌无法读取目标实例',
+  service_unavailable: '令牌已停用或服务维护中',
   rate_limited: '厂商限制请求频率',
   invalid_response: '实例或数据校验失败',
   unavailable: '厂商接口暂不可用',
@@ -391,6 +393,8 @@ export function Nodes() {
                 <KV k="已建立连接" v={String(k?.stats?.established ?? '—')} />
                 <KV k="供应商" v={PROVIDER_LABEL[t.provider ?? ''] ?? t.provider ?? '未标注'} />
                 {t.provider === 'kuroit' && <KV k="厂商 API" v={KUROIT_STATUS[t.api_status ?? ''] ?? '未核验'} />}
+                {t.source === 'kuroit' && t.quota_source && <KV k="额度来源"
+                  v={t.quota_source === 'plan' ? '本地套餐配置' : 'Kuroit API'} />}
                 <KV k={t.source === 'kiwivm' ? '计量起始（推算）' : '计量起始'} v={t.cycle_start || '未获取'} />
                 <KV k="下次重置" v={t.next_cycle || '未获取'} />
                 <KV k="接收 / 发送" v={t.rx_gb != null && t.tx_gb != null

@@ -49,6 +49,61 @@ class KuroitTests(unittest.TestCase):
         self.assertEqual(result['tx_gb'],8.59)
         self.assertNotIn('fixture-only',json.dumps(result))
 
+    def official(self, limit=None):
+        import uuid
+        import datetime
+        self.profile.unlink()
+        self.node.update(address='192.0.2.8', vnstat={'quota_gb': 100})
+        self.sid = str(uuid.uuid4())
+        today = datetime.datetime.now(datetime.timezone.utc).date()
+        server = {'id':self.sid, 'network':{'primary':{
+            'ipv4':[{'address':self.node['address']}], 'limit':limit}},
+            'currentMonthlyPeriod':{'start':str(today)+'T00:00:00.000000Z',
+                                    'end':str(today)+'T23:59:59.999999Z'},
+            'state':{'network':{'primary':{'traffic':{
+                'rx':1000000000,'tx':2000000000,'total':3000000000}}}}}
+        self.listing = {'current_page':1, 'last_page':1, 'data':[server]}
+        self.paths = []
+        def get(path, token):
+            self.paths.append(path)
+            return self.listing if path.startswith('/api/server?') else {'data':server}
+        self.fetch = lambda: api._kuroit_traffic(self.node, self.root, get)
+        return server
+
+    def test_official_list_and_state_with_plan_fallback(self):
+        server = self.official()
+        row = self.fetch()
+        self.assertEqual(row['source'], 'kuroit')
+        self.assertEqual(row['quota_source'],'plan')
+        self.assertEqual((row['used_gb'], row['remaining_gb'],row['rx_gb'],row['tx_gb']), (3,97,1,2))
+        self.assertEqual(self.paths, ['/api/server?results=20&page=1','/api/server/'+self.sid+'?state=true'])
+        self.assertNotIn(self.sid,json.dumps(row))
+        self.assertNotIn(self.node['address'],json.dumps(row))
+        server['network']['primary']['limit']=50
+        self.assertEqual(self.fetch()['remaining_gb'],47)
+
+    def test_official_ambiguous_identity_is_rejected(self):
+        server=self.official()
+        self.listing['data'].append(server)
+        self.assertEqual(self.fetch()['api_status'],'invalid_response')
+        self.assertEqual(len(self.paths),1)
+
+    def test_missing_state_or_inconsistent_bytes_is_not_zero(self):
+        server=self.official()
+        server['state']['network']['primary']['traffic']['total']=1
+        self.assertEqual(self.fetch()['api_status'],'invalid_response')
+        server['state']=None
+        self.assertEqual(self.fetch()['api_status'],'invalid_response')
+
+    def test_pagination_uses_only_fixed_base_and_validates_dates(self):
+        server=self.official()
+        self.listing.update(current_page=1, last_page=2, next_page_url='https://invalid.example/')
+        self.assertEqual(self.fetch()['api_status'],'invalid_response')
+        self.assertEqual(self.paths[-1],'/api/server?results=20&page=2')
+        self.listing.update(last_page=1)
+        server['currentMonthlyPeriod']['end']='2001-01-01T23:59:59Z'
+        self.assertEqual(self.fetch()['api_status'],'invalid_response')
+
     def test_credential_permissions_symlink_and_missing(self):
         self.token.chmod(0o644)
         self.assertEqual(self.read()['api_status'],'configuration_error')
@@ -57,6 +112,8 @@ class KuroitTests(unittest.TestCase):
         self.token.symlink_to(self.profile)
         self.assertEqual(self.read()['api_status'],'configuration_error')
         self.profile.unlink()
+        self.assertEqual(self.read()['api_status'],'configuration_error')
+        self.token.unlink()
         self.assertEqual(self.read()['api_status'],'not_configured')
 
     def test_bad_identity_partial_data_and_non_finite_usage(self):

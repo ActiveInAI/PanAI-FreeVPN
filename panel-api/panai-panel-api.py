@@ -1307,7 +1307,7 @@ def _kuroit_read(path, token):
     import http.client
     conn = http.client.HTTPSConnection('console.webpillar.co.uk', timeout=8)
     try:
-        conn.request("GET", path, headers={"Authorization": "Bearer " + token, "Accept": "application/json"})
+        conn.request("GET", path, headers={"Authorization": "Bearer " + token, "Accept": "application/json", "Content-Type": "application/json"})
         reply = conn.getresponse()
         if reply.status != 200:
             raise ConnectionError(reply.status)
@@ -1333,12 +1333,82 @@ def _kuroit_file(path):
         return stream.read(16385).decode().strip()
 
 
+def _kuroit_customer(node, credential, get):
+    """Fetch the documented end-user server resource. Never follow response URLs."""
+    import math
+    try:
+        bearer = _kuroit_file(credential)
+        if not re.fullmatch(r'[!-~]{1,4096}', bearer):
+            raise ValueError
+    except (OSError, ValueError):
+        return {'api_status': 'configuration_error'}
+
+    def matches(server):
+        addresses = server['network']['primary']['ipv4']
+        return any(a['address'] == node['address'] for a in addresses)
+
+    try:
+        candidates = []
+        pages = None
+        for page in range(1, 11):
+            listing = get('/api/server?results=20&page=' + str(page), bearer)
+            if (listing['current_page'] != page or type(listing['last_page']) is not int
+                    or not page <= listing['last_page'] <= 10 or not isinstance(listing['data'], list)):
+                raise ValueError
+            if pages is not None and pages != listing['last_page']:
+                raise ValueError
+            pages = listing['last_page']
+            candidates.extend(s['id'] for s in listing['data'] if matches(s))
+            if page == pages:
+                break
+        if len(candidates) != 1 or not re.fullmatch(r'[a-zA-Z0-9_-]{1,96}', candidates[0]):
+            raise ValueError
+        server = get('/api/server/' + candidates[0] + '?state=true', bearer)['data']
+        if server['id'] != candidates[0] or not matches(server):
+            raise ValueError
+        period = server['currentMonthlyPeriod']
+        start, end = [datetime.datetime.fromisoformat(period[k].replace('Z', '+00:00'))
+                      for k in ('start', 'end')]
+        if not start <= datetime.datetime.now(datetime.timezone.utc) <= end:
+            raise ValueError
+        traffic = server['state']['network']['primary']['traffic']
+        rx, tx, total = [traffic[k] for k in ('rx', 'tx', 'total')]
+        if any(type(x) is not int or x < 0 for x in (rx, tx, total)) or rx + tx != total:
+            raise ValueError
+        limit = server['network']['primary'].get('limit')
+        if limit is None:
+            limit = _vnstat_quota_gb(node.get('vnstat') or {})
+            quota_source = 'plan'
+        else:
+            quota_source = 'kuroit'
+        if isinstance(limit, bool) or not math.isfinite(float(limit)) or float(limit) <= 0:
+            raise ValueError
+        used = total / 1e9
+        return dict(api_status='verified', source='kuroit', quota_source=quota_source,
+                    used_gb=round(used,1), quota_gb=round(float(limit),1),
+                    remaining_gb=round(max(0,float(limit)-used),1),
+                    rx_gb=round(rx/1e9,2), tx_gb=round(tx/1e9,2),
+                    cycle_start=start.date().isoformat(),
+                    next_cycle=(end + datetime.timedelta(seconds=1)).date().isoformat())
+    except ConnectionError as exc:
+        status = {401:'access_denied',403:'access_denied',404:'instance_denied',
+                  429:'rate_limited',503:'service_unavailable'}.get(exc.args[0] if exc.args else None)
+        return {'api_status': status or 'unavailable'}
+    except (KeyError, ValueError, TypeError, AttributeError, OverflowError, IndexError):
+        return {'api_status': 'invalid_response'}
+    except Exception:
+        return {'api_status': 'unavailable'}
+
+
 def _kuroit_traffic(node, root=Path('/etc/panai-providers'), get=_kuroit_read):
     """Use only the customer API path and response mapping confirmed by the operator."""
     import math
     profile = root / 'kuroit-api.json'
     if not os.path.lexists(profile):
-        return {'api_status': 'not_configured'}
+        credential = root/'kuroit-api.token'
+        if not os.path.lexists(credential):
+            return {'api_status': 'not_configured'}
+        return _kuroit_customer(node, credential, get)
     try:
         config = json.loads(_kuroit_file(profile))
         if set(config) != {'path', 'fields', 'unit', 'nodes'}:
