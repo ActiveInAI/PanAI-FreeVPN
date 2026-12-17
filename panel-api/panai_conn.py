@@ -1025,7 +1025,7 @@ def _xray_api(node, args):
                  "-o", "BatchMode=yes", f"root@{node['address']}",
                  f"{xbin} api {' '.join(args)} -s {api}"],
                 capture_output=True, text=True, timeout=18)
-        return r.stdout or ""
+        return r.stdout if r.returncode == 0 else ""
     except Exception:
         return ""
 
@@ -1036,6 +1036,10 @@ def _xray_api(node, args):
 _ONLINE_TTL = 90
 _ONLINE = {"ts": 0.0, "data": {}}
 _ONLINE_LOCK = threading.Lock()
+
+
+class _OnlineRows(dict):
+    complete = True
 
 
 def _online_ips_one_node(n):
@@ -1049,9 +1053,11 @@ def _online_ips_one_node(n):
     """
     out = {}
     try:
-        data = json.loads(_xray_api(n, ["statsgetallonlineusers"]) or "{}")
+        data = json.loads(_xray_api(n, ["statsgetallonlineusers"]))
+        if not isinstance(data, dict) or not isinstance(data.get("users", []), list):
+            return None
     except Exception:
-        return out
+        return None
     emails = []
     for s in data.get("users", []) or []:
         parts = str(s).split(">>>")
@@ -1077,7 +1083,7 @@ def _online_ips_one_node(n):
                 capture_output=True, text=True, timeout=60)
         raw = r.stdout or ""
     except Exception:
-        return out
+        return None
 
     # 按 @@@ 切段。JSON 是多行的,所以要累积到下一个 @@@ 才解析。
     cur, buf = None, []
@@ -1086,9 +1092,9 @@ def _online_ips_one_node(n):
         if cur is None:
             return
         try:
-            out[cur] = json.loads("".join(buf) or "{}").get("ips", {}) or {}
+            out[cur] = json.loads("".join(buf)).get("ips", {}) or {}
         except Exception:
-            out[cur] = {}
+            return
 
     for line in raw.splitlines():
         if line.startswith("@@@"):
@@ -1097,6 +1103,10 @@ def _online_ips_one_node(n):
         elif cur is not None:
             buf.append(line)
     flush()
+    if r.returncode or set(out) != set(emails):
+        partial = _OnlineRows(out)
+        partial.complete = False
+        return partial
     return out
 
 
@@ -1126,7 +1136,7 @@ def online_ip_map():
                     except Exception:
                         # 某台不通不该让整张表都拿不到 —— 在线信息是尽力而为的,
                         # 少一台的数据远好过一条都没有。
-                        results.append((_node_code(n), {}))
+                        results.append((_node_code(n), None))
         # 节点回报的键是 email。2026-09-09 起 email 是账号名而不是 uuid,
         # 而**所有调用方都按 uuid 取**(enforce_max_ips、面板在线数…)。
         # 不在这里归一,迁移之后 online.get(uuid) 对所有人返回空 ——
@@ -1158,8 +1168,9 @@ def online_ip_map():
             _log_once("online_unknown_email",
                       "在线用户里有 %d 个 email 在名册中查不到,其在线记录未计入:%s"
                       % (len(unknown), "、".join(sorted(unknown)[:5])))
-        _ONLINE["ts"] = time.time()
-        _ONLINE["data"] = m
+        _ONLINE.update(ts=time.time(), data=m,
+                       complete=bool(nodes) and all(row is not None and getattr(row, "complete", True)
+                                                    for _, row in results))
         _PUBLIC_ACCOUNT_IPS.update(other_ips)
         _PRIVATE_ACTIVE_IPS = private_ips
         return m

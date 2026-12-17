@@ -29,6 +29,8 @@ export function DailyReport() {
   const peak = Math.max(1, ...rows.map(r => r.up + r.down));
   const up = rows.reduce((total, r) => total + r.up, 0);
   const down = rows.reduce((total, r) => total + r.down, 0);
+  const percent = (amount: number, total: number) =>
+    total > 0 ? `（${(100 * amount / total).toFixed(2)}%）` : '';
   return <Card component="section" aria-label="流量趋势">
     <CardContent>
       <Stack direction="row" sx={{ alignItems: 'center', gap: 1, flexWrap: 'wrap', mb: 2 }}>
@@ -44,12 +46,17 @@ export function DailyReport() {
         <Typography color="text.secondary">所选时段暂无统计数据</Typography> : <>
         <Stack direction="row" sx={{ gap: 2, flexWrap: 'wrap', mb: 2 }}>
           <Typography>合计 {volume(up + down)}</Typography>
-          <Typography color="primary">上行 {volume(up)}</Typography>
-          <Typography color="success.main">下行 {volume(down)}</Typography>
+          {([['上行', up, 'primary.main'], ['下行', down, 'success.main']] as const).map(([label, amount, color]) => (
+            <Stack key={label} direction="row" sx={{ alignItems: 'center', gap: 1 }}>
+              <Box aria-hidden sx={{ width: 12, height: 12, borderRadius: '3px', bgcolor: color }} />
+              <Typography>{label} {volume(amount)}{percent(amount, up + down)}</Typography>
+            </Stack>
+          ))}
         </Stack>
         <Box sx={{ height: 128, display: 'flex', alignItems: 'stretch', gap: '2px', borderBottom: 1, borderColor: 'divider' }}>
           {rows.map(r => (
-            <Tooltip key={r.date} title={r.date + ' · 上行 ' + volume(r.up) + ' · 下行 ' + volume(r.down)}>
+            <Tooltip key={r.date} title={r.date + ' · 上行 ' + volume(r.up) + percent(r.up, r.up + r.down)
+              + ' · 下行 ' + volume(r.down) + percent(r.down, r.up + r.down)}>
               <Box tabIndex={0} sx={{ flex: 1, display: 'flex', flexDirection: 'column', justifyContent: 'flex-end',
                 '&:hover, &:focus-visible': { bgcolor: 'action.hover' } }}>
                 <Box sx={{ height: (100 * r.up / peak) + '%', bgcolor: 'primary.main' }} />
@@ -63,7 +70,7 @@ export function DailyReport() {
           <Typography variant="caption">{rows.at(-1)?.date}</Typography>
         </Stack>
         <Typography variant="caption" color="text.secondary">
-          仅统计有记录的 {rows.length} 天，缺失日期未补零。按来源 IP 汇总，与账号配额及厂商账单的计量范围不同。
+          每柱代表一天，柱高为当日总量。仅统计有记录的 {rows.length} 天，缺失日期未补零。按来源 IP 汇总，与账号配额及厂商账单的计量范围不同。
         </Typography>
       </>}
     </CardContent>

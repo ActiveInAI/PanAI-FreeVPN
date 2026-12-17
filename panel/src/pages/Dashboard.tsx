@@ -64,15 +64,15 @@ export default function Dashboard() {
         </Grid>
         <Grid size={{ xs: 12, sm: 6, lg: 3 }}>
           <StatCard icon={<SouthRoundedIcon />} label="实时下行" value={metric(sys.bytes_recv, n => `${fmtBytes(n)}/s`)}
-            sub={metricsReady ? `累计 ${metric(sys.bytes_recv_cumulative, fmtBytes)}` : '等待统计数据'} accent="linear-gradient(135deg,#3ddc97,#2bb673)" />
+            sub={metricsReady && sys.bytes_recv_cumulative != null ? `内核启动后累计 ${metric(sys.bytes_recv_cumulative, fmtBytes)}` : '等待节点采样'} accent="linear-gradient(135deg,#3ddc97,#2bb673)" />
         </Grid>
         <Grid size={{ xs: 12, sm: 6, lg: 3 }}>
           <StatCard icon={<NorthRoundedIcon />} label="实时上行" value={metric(sys.bytes_sent, n => `${fmtBytes(n)}/s`)}
-            sub={metricsReady ? `累计 ${metric(sys.bytes_sent_cumulative, fmtBytes)}` : '等待统计数据'} accent="linear-gradient(135deg,#7c9cff,#5a78e0)" />
+            sub={metricsReady && sys.bytes_sent_cumulative != null ? `内核启动后累计 ${metric(sys.bytes_sent_cumulative, fmtBytes)}` : '等待节点采样'} accent="linear-gradient(135deg,#7c9cff,#5a78e0)" />
         </Grid>
         <Grid size={{ xs: 12, sm: 6, lg: 3 }}>
-          <StatCard icon={<BoltRoundedIcon />} label="连接数 / 独立IP"
-            value={`${metric(sys.total_connections, String)} / ${metric(sys.total_unique_ips, String)}`} sub="实时"
+          <StatCard icon={<BoltRoundedIcon />} label="在线连接 / 独立 IP"
+            value={`${metric(sys.total_connections, String)} / ${metric(sys.total_unique_ips, String)}`} sub={sys.total_connections == null ? '等待在线数据' : '按账号与 IP 配对 · 缓存 90 秒'}
             accent="linear-gradient(135deg,#ffb347,#ff7c5c)" />
         </Grid>
 

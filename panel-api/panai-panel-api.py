@@ -1540,12 +1540,91 @@ def node_traffic():
 
 
 # ---------------- server_status ----------------
+_DASH_LOCK = threading.Lock()
+_DASH_SAMPLE = {"previous": {}, "at": None, "values": {}, "busy": False}
+
+
+def _node_traffic_sample(node):
+    # StatsService counters are read without resetting them.
+    data = json.loads(panai_conn._xray_api(node, ["statsquery", "-pattern=inbound"]))
+    values = {}
+    for row in data.get("stat") or []:
+        parts = row.get("name", "").split(">>>")
+        if (len(parts) == 4 and parts[0] == "inbound" and parts[1] in ("vless-in", "vless-h3")
+                and parts[2] == "traffic" and parts[3] in ("uplink", "downlink")):
+            value = int(row.get("value", 0))
+            if value < 0 or (parts[1], parts[3]) in values:
+                raise ValueError("invalid inbound counter")
+            values[parts[1], parts[3]] = value
+    if len(values) != 4:
+        raise ValueError("incomplete inbound counters")
+    return (time.monotonic(), *(sum(values[tag, direction] for tag in ("vless-in", "vless-h3"))
+                                for direction in ("uplink", "downlink")))
+
+
+def _traffic_metrics(previous, current):
+    if not current:
+        return {}
+    metrics = {"bytes_sent_cumulative": sum(row[1] for row in current.values()),
+               "bytes_recv_cumulative": sum(row[2] for row in current.values())}
+    if previous.keys() != current.keys():
+        return metrics
+    upload = download = 0.0
+    for code, (stamp, up, down) in current.items():
+        last, old_up, old_down = previous[code]
+        interval = stamp - last
+        if not 0 < interval <= 30 or up < old_up or down < old_down:
+            return metrics
+        upload += (up - old_up) / interval
+        download += (down - old_down) / interval
+    return dict(metrics, bytes_sent=round(upload), bytes_recv=round(download))
+
+
+def _connection_metrics(online, roster):
+    unique = set()
+    connections = 0
+    for uid, row in online.items():
+        if uid not in roster or panai_conn.excluded_from_panel_statistics(roster[uid], CFG):
+            continue
+        ips = row.get("ips") or {}
+        connections += len(ips)
+        unique.update(ips)
+    return dict(total_connections=connections, total_unique_ips=len(unique))
+
+
+def _collect_dashboard():
+    current = {}
+    try:
+        nodes = list(all_nodes())
+        with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+            current = dict(zip((n["code"] for n in nodes), pool.map(_node_traffic_sample, nodes)))
+        if len(current) != len(nodes):
+            current = {}
+    except Exception:
+        current = {}
+    finally:
+        with _DASH_LOCK:
+            values = _traffic_metrics(_DASH_SAMPLE["previous"], current)
+            _DASH_SAMPLE.update(previous=current, at=time.monotonic(), values=values, busy=False)
+
+
+def _dashboard_metrics():
+    with _DASH_LOCK:
+        at = _DASH_SAMPLE["at"]
+        age = time.monotonic() - at if at is not None else float("inf")
+        if age >= 4 and not _DASH_SAMPLE["busy"]:
+            _DASH_SAMPLE["busy"] = True
+            threading.Thread(target=_collect_dashboard, daemon=True).start()
+        result = dict(_DASH_SAMPLE["values"]) if age < 30 else {}
+    # Share the existing online collection with the user list. Never wait on SSH here.
+    if panai_conn is not None:
+        online = panai_conn._ONLINE.copy()
+        if online.get("complete") and time.time() - online["ts"] <= panai_conn._ONLINE_TTL:
+            result.update(_connection_metrics(online["data"], load_roster()))
+    return result
+
+
 def server_status():
-    def read_int(path):
-        try:
-            return int(Path(path).read_text().strip())
-        except Exception:
-            return 0
     # 内存
     mem = {}
     try:
@@ -1575,9 +1654,7 @@ def server_status():
                 "cpu_percent": cpu,
                 "ram_used": ram_used,
                 "ram_total": ram_total,
-                "bytes_recv": 0, "bytes_sent": 0,
-                "bytes_recv_cumulative": 0, "bytes_sent_cumulative": 0,
-                "total_connections": 0, "total_unique_ips": 0,
+                **_dashboard_metrics(),
             },
             "top5": [],
         },
