@@ -1,0 +1,33 @@
+package main
+
+import (
+	"context"
+	"crypto/sha256"
+	"fmt"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+)
+
+func TestPrune(t *testing.T) {
+	root := t.TempDir()
+	now := time.Now()
+	for i := 1; i <= 5; i++ {
+		b := []byte{byte(i)}
+		p := filepath.Join(root, fmt.Sprintf("iad-2026010%d-000000-%x.dump.gpg", i, sha256.Sum256(b)))
+		if os.WriteFile(p, b, 0600) != nil || os.Chtimes(p, now, now.Add(-12*24*time.Hour)) != nil {
+			t.Fatal("fixture")
+		}
+	}
+	err := prune(context.Background(), root, "iad", now, func(_ context.Context, b []byte) error {
+		if b[0] == 4 {
+			return failed
+		}
+		return nil
+	})
+	left, _ := os.ReadDir(root)
+	if err != nil || len(left) != 3 || left[0].Name()[:12] != "iad-20260103" {
+		t.Fatal("retention")
+	}
+}
