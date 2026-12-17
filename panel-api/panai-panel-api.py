@@ -1381,6 +1381,12 @@ def _kuroit_customer(node, credential, get):
             quota_source = 'plan'
         else:
             quota_source = 'kuroit'
+            # Customer API returns a decimal GB label, while state counters are bytes.
+            if isinstance(limit, str):
+                match = re.fullmatch(r'([0-9]+(?:\.[0-9]+)?)(?:[ \t]*GB)?', limit.strip())
+                if not match:
+                    raise ValueError
+                limit = match.group(1)
         if isinstance(limit, bool) or not math.isfinite(float(limit)) or float(limit) <= 0:
             raise ValueError
         used = total / 1e9

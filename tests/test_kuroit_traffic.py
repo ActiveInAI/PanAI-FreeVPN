@@ -82,6 +82,20 @@ class KuroitTests(unittest.TestCase):
         server['network']['primary']['limit']=50
         self.assertEqual(self.fetch()['remaining_gb'],47)
 
+    def test_official_decimal_gb_suffix_and_exact_bytes(self):
+        server = self.official('3072 GB')
+        row = self.fetch()
+        self.assertEqual(row['quota_source'], 'kuroit')
+        self.assertEqual((row['quota_gb'], row['used_gb'], row['remaining_gb']), (3072, 3, 3069))
+        server['network']['primary']['limit'] = '5120 GB'
+        self.assertEqual(self.fetch()['remaining_gb'], 5117)
+
+    def test_official_unknown_units_are_not_inferred(self):
+        server = self.official()
+        for raw in ['1 GiB', '10 MB', 'no limit', '0 GB', '-1 GB', '10 GB extra']:
+            server['network']['primary']['limit'] = raw
+            self.assertEqual(self.fetch(), {'api_status': 'invalid_response'})
+
     def test_official_ambiguous_identity_is_rejected(self):
         server=self.official()
         self.listing['data'].append(server)
