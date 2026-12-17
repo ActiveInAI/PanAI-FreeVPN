@@ -14,6 +14,7 @@ import Subscriptions from './pages/Subscriptions';
 import Audit from './pages/Audit';
 import NodeQuota from './pages/NodeQuota';
 import Kernel from './pages/Kernel';
+import NetworkQuality from './pages/NetworkQuality';
 import { Admins, Nodes, Settings } from './pages/Misc';
 import { loadConfig } from './lib/config';
 
@@ -33,6 +34,7 @@ export default function App() {
       <Route path="/devices" element={<Protected><Devices /></Protected>} />
       <Route path="/subs" element={<Protected><Subscriptions /></Protected>} />
       <Route path="/audit" element={<Protected><Audit /></Protected>} />
+      <Route path="/quality" element={<Protected><NetworkQuality /></Protected>} />
       <Route path="/kernel" element={<Protected><Kernel /></Protected>} />
       <Route path="/quota" element={<Protected><NodeQuota /></Protected>} />
       <Route path="/admins" element={<Protected><Admins /></Protected>} />

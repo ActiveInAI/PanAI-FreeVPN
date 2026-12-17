@@ -4,7 +4,7 @@ import base64
 from urllib.parse import quote
 from node_policy import nodes_for_subscription
 from panai_xray_sub import xray_config_for
-from panai_transport import descriptor, H3_HOST, H3_PATH
+from panai_transport import descriptor, delivery_paths, H3_HOST, H3_PATH
 
 
 def vless_link_for(uid,name,node,marker=''):
@@ -28,5 +28,5 @@ def ordered(config,meta):
 
 def render(uid,meta,config):
     name=meta.get('name',uid[:8]);nodes=ordered(config,meta)
-    links=base64.b64encode('\n'.join(vless_link_for(uid,name,node) for node in nodes).encode()).decode()
+    links=base64.b64encode('\n'.join(vless_link_for(uid,name,node) for node in delivery_paths(nodes)).encode()).decode()
     return links,xray_config_for(uid,name,nodes) or ''

@@ -23,7 +23,7 @@ outbound 根本没有 encryption 字段,mihomo 虽支持但不在本项目路线
 """
 import ipaddress
 import json
-from panai_transport import client_stream
+from panai_transport import client_stream, delivery_paths
 
 PROBE_URL = "https://www.gstatic.com/generate_204"
 PROBE_INTERVAL = "5m"
@@ -94,7 +94,9 @@ def xray_config_for(uid: str, name: str, ordered_nodes: list) -> str:
     nodes = [n for n in ordered_nodes if n.get("encryption")]
     if not nodes:
         return ""
-    tags = [n["code"] for n in nodes]
+    paths = delivery_paths(nodes)
+    tags = [n["code"] for n in paths]
+    fallback = paths[len(nodes):]
     node_ips = _node_ips(nodes)
     route_rules = [
         # ① 死锁规避:DNS 直连,绝不经过 balancer
@@ -126,14 +128,14 @@ def xray_config_for(uid: str, name: str, ordered_nodes: list) -> str:
             {"tag": "http-in", "protocol": "http", "listen": "127.0.0.1",
              "port": HTTP_PORT, "settings": {}},
         ],
-        "outbounds": [outbound_for(uid, n) for n in nodes] + [
+        "outbounds": [outbound_for(uid, n) for n in paths] + [
             {"tag": "direct", "protocol": "freedom", "settings": {}},
             {"tag": "block", "protocol": "blackhole", "settings": {}},
         ],
         "observatory": {
             "subjectSelector": tags,          # 逐个列出,节点码之间无公共前缀
             "probeUrl": PROBE_URL,
-            "probeInterval": PROBE_INTERVAL,
+            "probeInterval": "30s" if fallback else PROBE_INTERVAL,
             "enableConcurrency": True,
         },
         "routing": {
@@ -141,6 +143,7 @@ def xray_config_for(uid: str, name: str, ordered_nodes: list) -> str:
             "balancers": [{
                 "tag": BALANCER_TAG,
                 "selector": tags,
+                **({"fallbackTag": fallback[0]["code"]} if fallback else {}),
                 "strategy": {"type": "leastPing"},
             }],
             "rules": route_rules,

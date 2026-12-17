@@ -28,6 +28,26 @@ def descriptor(node):
     return value
 
 
+def delivery_paths(nodes):
+    """Expand only authorized nodes with an explicitly verified REALITY port."""
+    primary = list(nodes)
+    fallback = []
+    for node in primary:
+        if 'reality_fallback_port' not in node:
+            continue
+        port = node['reality_fallback_port']
+        if (type(port) is not int or not 1 <= port <= 65535 or descriptor(node) is None
+                or not all(node.get(k) for k in ('code', 'sni', 'pbk', 'sid', 'encryption'))):
+            raise ValueError('invalid REALITY fallback')
+        tcp = dict(node, port=port, code='tcp-' + node['code'])
+        del tcp['transport'], tcp['reality_fallback_port']
+        fallback.append(tcp)
+    paths = primary + fallback
+    if len({node['code'] for node in paths}) != len(paths):
+        raise ValueError('duplicate transport tag')
+    return paths
+
+
 def client_stream(node):
     if descriptor(node) is None:
         return None

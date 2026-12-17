@@ -1,0 +1,8 @@
+[Unit]
+Description=Encrypted PanAI panel snapshot and restore check
+
+[Service]
+Type=oneshot
+UMask=0077
+TimeoutStartSec=6min
+ExecStart=%h/.local/share/panai-fleet/backup

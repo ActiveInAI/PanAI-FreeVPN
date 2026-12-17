@@ -1,0 +1,11 @@
+[Unit]
+Description=Measure VPN paths every two minutes
+
+[Timer]
+OnActiveSec=15s
+OnUnitActiveSec=2min
+AccuracySec=5s
+Unit=panai-quality.service
+
+[Install]
+WantedBy=timers.target

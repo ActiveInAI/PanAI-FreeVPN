@@ -88,6 +88,42 @@ def profile(native,h3=False):
             'streamSettings':h3_stream() if h3 else legacy_stream(native)}
 
 
+def dual_path_config(config):
+    """Retain the native TCP templates while the watcher restores primary H3 tags."""
+    data = copy.deepcopy(config)
+    by_tag = {item['tag']: item for item in data['outbounds']}
+    if len(by_tag) != len(data['outbounds']):
+        raise ValueError('duplicate outbound')
+    balancer, = [b for b in data['routing']['balancers'] if b['tag'] == 'auto']
+    if balancer.get('strategy', {}).get('type') != 'leastPing':
+        raise ValueError('unexpected selection strategy')
+    selectors = balancer['selector']
+    active = [code for code in selectors if code in TARGETS]
+    if set(active) != set(TARGETS) or len(active) != len(TARGETS):
+        raise ValueError('unexpected approved nodes')
+    mirrors = ['tcp-' + code for code in active]
+    observer = data['observatory']
+    for entries in (selectors, observer['subjectSelector']):
+        if set(entries) not in (set(active), set(active + mirrors)) or len(set(entries)) != len(entries):
+            raise ValueError('unrecognized selector')
+    for code, mirror in zip(active, mirrors):
+        src = by_tag[code]
+        peer, = src['settings']['vnext']
+        if (src['protocol'] != 'vless' or src['streamSettings']['security'] != 'reality'
+                or peer['address'] != TARGETS[code] or peer['port'] != 443):
+            raise ValueError('unverified native endpoint')
+        expected = dict(src, tag=mirror)
+        if mirror in by_tag:
+            if by_tag[mirror] != expected:
+                raise ValueError('fallback identity mismatch')
+        else:
+            data['outbounds'].append(expected)
+    balancer['selector'] = active + mirrors
+    balancer['fallbackTag'] = mirrors[0]
+    observer.update(subjectSelector=active + mirrors, probeInterval='30s')
+    return data
+
+
 def is_h3(native):
     stream=native.get('senderSettings',{}).get('streamSettings',{})
     if stream.get('protocolName') not in ('splithttp','xhttp') or not stream.get('securityType','').endswith('tls.Config'):return False

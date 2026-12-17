@@ -70,6 +70,20 @@ class InternalRoutesTests(unittest.TestCase):
         self.assertTrue(office["skipFallback"])
         self.assertEqual(cfg["outbounds"][0]["settings"]["domainStrategy"], "UseIPv4")
 
+    def test_dual_stack_fails_closed_until_verified(self):
+        with patch.object(mode, 'node_endpoint_ips', return_value=['192.0.2.1']):
+            for name in ('tun','privacy'):
+                cfg = mode.build_config(name)
+                inbound = cfg['inbounds'][0]
+                self.assertTrue(inbound['strict_route'])
+                self.assertTrue(any(':' in ip for ip in inbound['address']))
+                self.assertNotIn('route_exclude_address_set', inbound)
+                self.assertEqual(cfg['route']['rules'][0]['action'], 'hijack-dns')
+                self.assertEqual(cfg['route']['rules'][1], {'ip_version':6,'action':'reject'})
+                mode.apply_dual_stack(cfg, ipv6_verified=True)
+                self.assertEqual(cfg['route']['rules'][1]['outbound'], 'xray-socks')
+                self.assertEqual(cfg['dns']['strategy'], 'prefer_ipv4')
+
     def test_tun_internal_dns_precedes_fakeip_and_public_rules(self):
         for value in ("tun", "privacy"):
             dns = mode.base_dns(value)

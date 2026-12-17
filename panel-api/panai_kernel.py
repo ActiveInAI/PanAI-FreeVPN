@@ -16,6 +16,8 @@
 shortIds / serverNames / 公钥本来就写在客户端订阅里,不属机密,照实显示。
 """
 import concurrent.futures
+from pathlib import Path
+import stat
 import json
 import subprocess
 import threading
@@ -198,6 +200,43 @@ def _probe(node):
     except Exception as e:
         base.update({"ok": False, "error": "%s: %s" % (type(e).__name__, e)})
     return base
+
+
+def quality_view(path=Path('/var/lib/panai-panel-quality.json')):
+    """Only return validated aggregate probe data. Never expose addresses or identifiers."""
+    try:
+        info = path.lstat()
+        if (info.st_uid != 0 or info.st_mode & 0o077 or not stat.S_ISREG(info.st_mode)
+                or info.st_size > 65536):
+            raise ValueError
+        data = json.loads(path.read_bytes())
+        if type(data['at']) is not int or data['at'] > time.time() + 30:
+            raise ValueError
+        expected = {(node['code'], network) for node in CFG['nodes'] for network in ('tcp','h3')}
+        rows = []
+        for row in data['rows']:
+            expected.remove((row['code'], row['transport']))
+            if type(row['ok']) is not bool:
+                raise ValueError
+            for field, upper in [('targets',2),('samples',30),('success',100),('ms',10000),
+                                 ('median',10000),('jitter',10000),('score',20000)]:
+                value = row[field]
+                if field in ('ms','median','jitter','score') and value is None:
+                    continue
+                minimum = -20000 if field == 'score' else 0
+                if type(value) not in (int,float) or not minimum <= value <= upper:
+                    raise ValueError
+            rows.append({k:row[k] for k in ('code','transport','ok','ms','median','jitter',
+                                             'samples','targets','success','score')})
+        if expected or not rows:
+            raise ValueError
+        eligible = {r['code'] + '-' + r['transport'] for r in rows if r['ok']}
+        stale = time.time() - data['at'] > 300
+        preferred = data.get('preferred')
+        return dict(at=data['at'], rows=rows, stale=stale,
+                    preferred=preferred if not stale and preferred in eligible else None)
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        return dict(at=None, rows=[], stale=True, preferred=None)
 
 
 def kernel_view(force=False):

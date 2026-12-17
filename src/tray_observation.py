@@ -42,6 +42,9 @@ def balancer_route(output, outbound_to_node):
             if section in tags:
                 return None, None
             tags[section] = fields[1]
+    selected = tags.get("selected", "")
+    if selected.startswith("tcp-") and selected[4:] in outbound_to_node:
+        tags["selected"] = selected[4:]
     if any(tag not in outbound_to_node for tag in tags.values()):
         return None, None
     return (outbound_to_node.get(tags.get("override")),

@@ -14,6 +14,7 @@ import LogoutRoundedIcon from '@mui/icons-material/LogoutRounded';
 import DevicesRoundedIcon from '@mui/icons-material/DevicesRounded';
 import SecurityRoundedIcon from '@mui/icons-material/SecurityRounded';
 import QrCode2RoundedIcon from '@mui/icons-material/QrCode2Rounded';
+import TimelineRoundedIcon from '@mui/icons-material/TimelineRounded';
 import SpeedRoundedIcon from '@mui/icons-material/SpeedRounded';
 import MemoryRoundedIcon from '@mui/icons-material/MemoryRounded';
 import { ListSubheader } from '@mui/material';
@@ -65,6 +66,7 @@ const groups: { title: string; items: { to: string; label: string; icon: React.R
     title: '基础设施',
     items: [
       { to: '/nodes', label: '节点 / 加密', icon: <RouterRoundedIcon /> },
+      { to: '/quality', label: '网络质量', icon: <TimelineRoundedIcon /> },
       { to: '/quota', label: '每节点配额', icon: <SpeedRoundedIcon /> },
       { to: '/kernel', label: '内核 / 协议', icon: <MemoryRoundedIcon /> },
     ],

@@ -179,6 +179,7 @@ out["func_guarded"] = sorted(_func & _never)
 import sys
 sys.path.insert(0, "/opt/panai-panel")
 from panai_subscriptions import ordered
+from panai_transport import delivery_paths
 dist, wrong, missing = Counter(), [], []
 mismatched = 0
 for uid, m in roster.items():
@@ -191,7 +192,7 @@ for uid, m in roster.items():
         missing.append(m.get("name")); continue
     count = len(re.findall(r"vless://", links))
     dist[count] += 1
-    mismatched += int(count != len(ordered(cfg, m)))
+    mismatched += int(count != len(delivery_paths(ordered(cfg, m))))
     if set(re.findall(r"vless://([0-9a-fA-F-]{36})@", links)) != {uid}:
         wrong.append(m.get("name"))
 out["sub"] = {"dist": dict(dist), "mismatched": mismatched, "wrong": wrong[:5], "missing": missing[:5],

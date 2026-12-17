@@ -250,6 +250,34 @@ def base_dns(mode):
     }
 
 
+def apply_dual_stack(config, *, ipv6_verified=False):
+    """Capture both families. Enable v6 forwarding only with a verified upstream."""
+    tun, = [entry for entry in config["inbounds"] if entry["type"] == "tun"]
+    if not tun.get("auto_route") or not tun.get("strict_route"):
+        raise ValueError("dual stack requires strict automatic routing")
+    if not any(ipaddress.ip_interface(a).version == 6 for a in tun["address"]):
+        tun["address"].append("fd76:706e:6169::1/126")
+    # Evaluate geographic rules inside sing-box so they cannot bypass DNS interception.
+    tun.pop("route_exclude_address_set", None)
+    dns = config["dns"]
+    dns["strategy"] = "prefer_ipv4" if ipv6_verified else "ipv4_only"
+    for server in dns["servers"]:
+        if server["type"] == "fakeip":
+            server["inet6_range"] = "fc00::/18"
+    rules = config["route"]["rules"]
+    if rules[0].get("action") != "hijack-dns" or rules[0].get("port") != 53:
+        raise ValueError("DNS interception must precede direct routes")
+    guard = {"ip_version": 6, "action": "reject"}
+    forward = {"ip_version": 6, "action": "route", "outbound": "xray-socks"}
+    if rules[1:2] in ([guard], [forward]):
+        del rules[1]
+    if not ipv6_verified:
+        rules.insert(1, guard)
+    else:
+        rules.insert(1, forward)
+    return config
+
+
 def build_config(mode):
     node_cidrs = [_ip_cidr(ip) for ip in node_endpoint_ips()]
     route_exclude = [
@@ -281,8 +309,6 @@ def build_config(mode):
             }
         },
     }
-    if mode == "tun":
-        tun_inbound["route_exclude_address_set"] = ["geoip-cn"]
 
     route_rules = [
         {"port": 53, "action": "hijack-dns"},
@@ -305,7 +331,7 @@ def build_config(mode):
         {"rule_set": "geosite-geolocation-!cn", "action": "route", "outbound": "xray-socks"}
     )
 
-    return {
+    config = {
         "log": {"level": "warn", "timestamp": True},
         "dns": base_dns(mode),
         "inbounds": [
@@ -375,6 +401,7 @@ def build_config(mode):
             "clash_api": {"external_controller": f"127.0.0.1:{PORTS['api']}"},
         },
     }
+    return apply_dual_stack(config)
 
 
 def root_apply(mode):

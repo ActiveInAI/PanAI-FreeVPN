@@ -30,6 +30,10 @@
 
 [OpenGodAI FreeVPN](https://github.com/opengodai/OpenGodAI-FreeVPN) 单独维护其安装包、构建说明和签名。选择与系统、架构匹配的正式产物。调试包、未签名包和模拟器产物只用于相应测试。主仓库的 [Release](https://github.com/ActiveInAI/PanAI-FreeVPN/releases/latest) 提供运维源码和校验文件。
 
+## 同一节点的两种传输
+
+更新个人订阅后，通用列表中带 `tcp-` 前缀的线路使用 TCP / REALITY，原节点名对应 H3。完整配置在支持该格式的客户端中显示为一个 `PanAI-FreeVPN-Auto` 配置，内部按授权节点展开并选择线路。若某个网络不允许 UDP，可在通用列表选择 TCP 路径。
+
 ## 连接问题
 
 1. 订阅更新失败时，检查地址是否已换发、账号是否启用，以及客户端是否将订阅链接误当作单节点分享链接。

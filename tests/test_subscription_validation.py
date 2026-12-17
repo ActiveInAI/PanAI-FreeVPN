@@ -19,6 +19,48 @@ class SubscriptionValidation(unittest.TestCase):
                     dict(code='USA-IAD-A1',address='192.0.2.2',port=443,encryption='fixture2',sni='example.com',pbk='key2',sid='02',transport=dict(H3_DESCRIPTOR))]
         self.links=[vless_link_for(UID,'fixture',node) for node in self.nodes]
         self.conf=json.loads(xray_config_for(UID,'fixture',self.nodes))
+    def test_dual_paths_follow_account_scope(self):
+        import base64
+        from panai_subscriptions import render
+        for node in self.nodes:
+            node.update(transport=dict(H3_DESCRIPTOR), reality_fallback_port=4443)
+        selected = self.nodes[1]
+        encoded, raw = render(UID, {'name':'test','nodes':[selected['code']]}, {'nodes':self.nodes})
+        links = base64.b64decode(encoded).decode().splitlines()
+        conf = json.loads(raw)
+        self.assertEqual(len(links), 2)
+        self.assertEqual([urlsplit(link).port for link in links], [443, 4443])
+        validate_links(links, UID, [selected])
+        validate_config(conf, UID, [selected])
+        tags = [selected['code'], 'tcp-' + selected['code']]
+        self.assertEqual(conf['observatory']['subjectSelector'], tags)
+        self.assertEqual(conf['routing']['balancers'][0]['fallbackTag'], tags[-1])
+        self.assertEqual(render(UID, {'enable':False}, {'nodes':self.nodes}), ('',''))
+        bad = copy.deepcopy(conf)
+        bad['routing']['balancers'][0]['fallbackTag'] = 'direct'
+        with self.assertRaises(ValueError):
+            validate_config(bad, UID, [selected])
+        with self.assertRaises(ValueError):
+            validate_links(links[:-1], UID, [selected])
+
+    def test_tcp_and_udp_may_share_a_port(self):
+        import base64
+        from panai_subscriptions import render
+        dual = dict(self.nodes[1], reality_fallback_port=443)
+        links, raw = render(UID, {}, {'nodes': [dual]})
+        values = base64.b64decode(links).decode().splitlines()
+        validate_links(values, UID, [dual])
+        validate_config(json.loads(raw), UID, [dual])
+        with self.assertRaises(ValueError):
+            validate_links(values[:1] * 2, UID, [dual])
+
+    def test_invalid_fallback_never_adds_transport(self):
+        for port in (True, 0, 65536, '443'):
+            with self.assertRaises(ValueError):
+                xray_config_for(UID,'test',[dict(self.nodes[1],reality_fallback_port=port)])
+        with self.assertRaises(ValueError):
+            xray_config_for(UID,'test',[dict(self.nodes[0],reality_fallback_port=443)])
+
     def test_mixed_transport_artifacts(self):
         validate_links(self.links,UID,self.nodes);validate_config(self.conf,UID,self.nodes)
     def test_query_fields_individually_corrupted(self):

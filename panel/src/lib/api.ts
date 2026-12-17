@@ -589,6 +589,22 @@ export type KernelNode = {
     users_counted?: number; established?: number; client_ips?: number;
   };
 };
+export interface PathQuality {
+  code: string; transport: 'tcp' | 'h3'; ok: boolean; ms: number | null;
+  median: number | null; jitter: number | null; samples: number;
+  targets: number; success: number; score: number | null;
+}
+
+export function useNetworkQuality() {
+  return useQuery({
+    queryKey: ['network-quality'],
+    queryFn: async () => (await client().get('/admin/network_quality/')).data as {
+      at: number | null; stale: boolean; preferred: string | null; rows: PathQuality[];
+    },
+    refetchInterval: 30000,
+  });
+}
+
 export function useKernel() {
   return useQuery({
     queryKey: ['kernel'],

@@ -1,0 +1,8 @@
+[Unit]
+Description=PanAI HTTPS quality measurements for registered VPN paths
+
+[Service]
+Type=oneshot
+UMask=0077
+TimeoutStartSec=90
+ExecStart=%h/.local/share/panai-fleet/quality

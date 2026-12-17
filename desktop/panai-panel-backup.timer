@@ -1,0 +1,10 @@
+[Unit]
+Description=Daily off-host panel backup
+
+[Timer]
+OnCalendar=*-*-* 03:15:00
+Persistent=true
+Unit=panai-panel-backup.service
+
+[Install]
+WantedBy=timers.target

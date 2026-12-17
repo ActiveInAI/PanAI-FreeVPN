@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Independent validation of the complete subscription artifact before publication."""
 from urllib.parse import parse_qs, urlparse
-from panai_transport import descriptor, H3_HOST, H3_PATH
+from panai_transport import descriptor, delivery_paths, H3_HOST, H3_PATH
 
 
 def require(ok, message):
@@ -32,15 +32,16 @@ def expected_stream(node):
 
 def unique_nodes(nodes):
     by_code = {node["code"]: node for node in nodes}
-    endpoints = {(node["address"], int(node["port"])) for node in nodes}
+    endpoints = {(node["address"], int(node["port"]), expected_query(node)["type"][0]) for node in nodes}
     require(len(by_code) == len(nodes), "duplicate expected node code")
     require(len(endpoints) == len(nodes), "duplicate expected endpoint")
     return by_code
 
 
 def validate_links(links, uid, nodes):
+    nodes = delivery_paths(nodes)
     unique_nodes(nodes)
-    expected = {(node["address"], int(node["port"])): node for node in nodes}
+    expected = {(node["address"], int(node["port"]), expected_query(node)["type"][0]): node for node in nodes}
     require(len(links) == len(nodes), "subscription link count mismatch")
     seen = set()
     for link in links:
@@ -48,7 +49,7 @@ def validate_links(links, uid, nodes):
         require(parsed.scheme == "vless" and parsed.username == uid
                 and parsed.password is None and not parsed.path and not parsed.params,
                 "subscription identity or URI structure mismatch")
-        endpoint = parsed.hostname, parsed.port
+        endpoint = parsed.hostname, parsed.port, parse_qs(parsed.query).get("type", [""])[0]
         require(endpoint in expected and endpoint not in seen, "subscription endpoint mismatch")
         require(parse_qs(parsed.query, keep_blank_values=True) == expected_query(expected[endpoint]),
                 "subscription transport or encryption mismatch")
@@ -57,6 +58,8 @@ def validate_links(links, uid, nodes):
 
 
 def validate_config(conf, uid, nodes):
+    fallback = [n for n in nodes if "reality_fallback_port" in n]
+    nodes = delivery_paths(nodes)
     expected = unique_nodes(nodes)
     all_out = conf.get("outbounds", [])
     all_tags = [item.get("tag") for item in all_out]
@@ -80,6 +83,11 @@ def validate_config(conf, uid, nodes):
     balancer = balancers[0]
     require(balancer.get("tag") == "auto" and balancer.get("strategy") == {"type": "leastPing"},
             "balancer identity or strategy mismatch")
+    if fallback:
+        require(balancer.get("fallbackTag") in {"tcp-" + n["code"] for n in fallback},
+                "fallback must use an authorized transport")
+    else:
+        require("fallbackTag" not in balancer, "unexpected fallback")
     for selector in (balancer.get("selector"), conf.get("observatory", {}).get("subjectSelector")):
         require(isinstance(selector, list) and all(isinstance(tag, str) for tag in selector)
                 and len(selector) == len(expected) and set(selector) == set(expected),

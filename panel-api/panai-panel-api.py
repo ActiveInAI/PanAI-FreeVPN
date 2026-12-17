@@ -1071,7 +1071,8 @@ def write_sub(uid, meta):
         # · 「备用」原本钉在末尾那台(当时是 A2),A2 退订后它漂到了新节点头上 ——
         #   一个会随节点增减自己乱跑的标签,说明它本来就不该写死在名字里。
         ordered = ordered_nodes_for_role(meta.get("role"), meta)
-        links = [vless_link_for(uid, name, n) for n in ordered]
+        from panai_transport import delivery_paths
+        links = [vless_link_for(uid, name, n) for n in delivery_paths(ordered)]
         b64 = base64.b64encode("\n".join(links).encode()).decode()
         (d / f"{meta['subid']}").write_text(b64, encoding="utf-8")
         _sub_sync_to_peers(meta["subid"], b64)   # 订阅文件同步到 104/185
@@ -2008,6 +2009,10 @@ class H(BaseHTTPRequestHandler):
                 return self._send(200, sub_bindings())
             except Exception as e:
                 return self._send(500, {"detail": str(e)})
+        if p == "/admin/network_quality/":
+            if panai_kernel is None:
+                return self._send(503, {"detail": "网络质量采集不可用"})
+            return self._send(200, panai_kernel.quality_view())
         if p == "/admin/kernel/":
             if panai_kernel is None:
                 return self._send(503, {"detail": "内核视图模块未就绪(缺 panai_kernel.py)"})
