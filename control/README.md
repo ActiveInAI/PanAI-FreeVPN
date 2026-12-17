@@ -8,7 +8,7 @@
 - panai-session.service 使用独立账户。受保护的 /etc/panai-session.env 提供 PANEL_ORIGIN（精确 HTTPS 源）和 PANEL_SHADOW=1。浏览器仅在登录与通行密钥管理时提交管理员密钥。业务请求使用 8 小时 HttpOnly、Secure、SameSite=Strict Cookie。会话在服务端内存中，不依赖 Redis。自动化仍可直接提交 API 密钥。
 - PostgreSQL 只开放本地 Unix 套接字，使用 peer 认证。postgres 管理 panai_shadow 数据库和表。panai_shadow、panai_roster 是独立的系统账户与同名数据库角色，无建库、建角色及超级用户权限。撤销 PUBLIC 的数据库连接权限并给两者分别授权 CONNECT。由库管理员运行 shadow.sql、passkeys.sql 和 roster.sql。
 - 通行密钥公钥和加密封装的兼容凭据保存在本机 PostgreSQL。浏览器和数据库均不持有认证器私钥。服务器上的 /etc/panai-session.wrap 和 /etc/panai-roster.wrap 是不同的 32 字节随机密钥，由 systemd LoadCredential 传入。密钥文件归 root、权限 0600，单独保护，禁止覆盖或随数据库导出。丢失会使对应密文无法恢复。撤销管理员密钥后原通行密钥不能继续访问管理 API。
-- 日报在成功读取 /admin/traffic_daily/ 时异步同步，延迟或故障不应改变原响应。名册定时器每五分钟读取本机受保护的名册快照，按账号建立索引并加密完整元数据，事务内逐项核验。停写端只做本地副本核验。账号、订阅及配额仍沿用原写入链路。两个数据库未配置复制，切勿将本地投影用作接管依据。
+- 日报在成功读取 /admin/traffic_daily/ 时异步同步，延迟或故障不应改变原响应。名册定时器每五分钟读取本机受保护的名册快照，按账号建立索引并加密完整元数据，事务内逐项核验。停写端只做本地副本核验。账号、订阅及配额仍沿用原写入链路。LAX 的本地投影与专用流复制副本是两个实例。只有后者接收 IAD 的 WAL，切勿以本地投影判断能否接管。
 
 ## 验收与回滚
 
@@ -23,3 +23,15 @@
 在 control 目录构建 `go build -trimpath -o ~/.local/share/panai-fleet/pgbackup ./cmd/pgbackup`。管理机沿用已有备份接收公钥和受保护的 SSH 配置。每日面板备份成功后，用户服务以 ExecStartPost 调用 pgbackup，参数为 `--ssh-config` 和该配置的绝对路径。两台节点各自通过 pg_dump 生成自定义格式数据流，管理机只落盘加密文件。数据库备份独立存放在 ~/.local/state/panai-postgres-backups/，不包含系统账户、数据库角色定义或服务器包装密钥。
 
 写入后读回密文，在内存中解密、核对三张表的归档目录并用 pg_restore 完整读取数据流。每台按最近七天且至少两份可读备份保留。无法通过哈希、解密或读取验证的备份不自动删除。此项检查不能代替隔离恢复演练。
+
+## 专用复制通道与备份选源
+
+IAD 的 PostgreSQL 16 主实例通过 wg-db 向 LAX 的独立物理只读实例发送 WAL。LAX 保留本机原有 main 实例。后者的数据库角色与数据仍独立。复制节点使用独立的 WireGuard 密钥和 TLS 客户端证书，主端只允许专用地址使用 panai_stream 进行物理复制。禁止转发和通过复制入口访问业务库。SSH 管理通道不承载持续复制。
+
+- 先验证 WireGuard 握手、默认路由和防火墙，再检查 pg_stat_replication、pg_stat_ssl、pg_stat_wal_receiver 和 pg_replication_slots。预期发送端为 streaming，TLS 1.3，槽 panai_lax_20 为 active。接收端处于恢复状态且未暂停回放。
+- panai-pg-replica.service 单独管理 LAX 只读实例。该实例仅通过专用 Unix 套接字访问。start.conf 设为 disabled，避免系统 PostgreSQL 集群生成器重复启动。不要通过 pg_ctlcluster 接管这个副本。
+- 管理机备份先核对当前写入端和停写证明是否存在，再校验集群标识、复制连接和回放位置。副本回放位置达到源端本次采样的刷盘位置后，IAD 的备份从只读实例读取。预检未通过时直接从原实例读取。导出开始后如遇错误，本次任务失败，保留已有备份。LAX 原有 main 实例仍独立备份。
+- 复制为异步模式。复制槽保留 WAL 上限为 1 GiB，长时间中断后需要检查 wal_status 和可用 WAL，缺失时重新构建副本并验证。证书与密钥保存在各自主机，定期检查证书有效期。通行密钥和名册的包装密钥不随 WAL 复制。
+- 回滚备份选源时，恢复管理机升级前的 pgbackup 程序并重新核验两份导出。若要退役通道，先停止副本并确认复制槽不再活动，再处理数据库监听和访问规则，最后处理专用网络和主备调度校验。不得用恢复演练数据覆盖业务库。
+
+复制验证不等同于提升备库。业务切换还需核对主写隔离、密钥可用性、账号与订阅写入、配额、故障回切和同步代次。

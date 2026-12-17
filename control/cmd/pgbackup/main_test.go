@@ -31,3 +31,22 @@ func TestPrune(t *testing.T) {
 		t.Fatal("retention")
 	}
 }
+
+func TestReplicaPosition(t *testing.T) {
+	for _, tc := range []struct {
+		src, dst string
+		want     bool
+	}{
+		{"123|0/F", "123|0/F", true},
+		{"123|0/F", "123|1/0", true},
+		{"123|1/0", "123|0/FFFFFFFF", false},
+		{"123|0/1", "321|0/2", false},
+		{"", "", false},
+		{"123|0/1", "123|0/2\nother", false},
+		{"123|0/1", "123|0/100000000", false},
+	} {
+		if caughtUp(tc.src, tc.dst) != tc.want {
+			t.Fatal(tc)
+		}
+	}
+}

@@ -83,7 +83,15 @@ func prune(ctx context.Context, root, node string, now time.Time, check func(con
 	return ctx.Err()
 }
 func backup(ctx context.Context, node, config, root, keys string) error {
-	ssh := exec.CommandContext(ctx, "ssh", "-T", "-F", config, "-o", "StrictHostKeyChecking=yes", "-o", "UpdateHostKeys=no", "-o", "BatchMode=yes", "-o", "ConnectionAttempts=1", "vpnrepair-"+node, "timeout 75 runuser -u postgres -- pg_dump -Fc --no-password panai_shadow")
+	host, socket := selectSource(ctx, config, node)
+	ssh := remote(ctx, config, host, "timeout 75 runuser -u postgres -- pg_dump -Fc --no-password"+socket+" panai_shadow")
+	if node == "iad" {
+		if socket != "" {
+			fmt.Println("iad: verified streaming replica selected")
+		} else {
+			fmt.Println("iad: primary selected; replica not confirmed")
+		}
+	}
 	in, e := ssh.StdoutPipe()
 	if e != nil {
 		return e
