@@ -1,0 +1,11 @@
+[Unit]
+Description=Check for stable Xray releases every Monday
+
+[Timer]
+OnCalendar=Mon *-*-* 15:00:00
+Persistent=true
+AccuracySec=1min
+Unit=panai-fleet.service
+
+[Install]
+WantedBy=timers.target

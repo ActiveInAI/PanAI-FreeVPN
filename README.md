@@ -9,6 +9,8 @@
 | 我要做什么 | 入口 |
 | --- | --- |
 | 导入个人订阅 | [客户端接入](docs/CLIENT_STRATEGY.md)，向管理员领取自己的订阅链接或二维码 |
+| 领取个人订阅文件 | 管理员打开「订阅治理」的二维码对话框，选择「下载成员门户」并单独交付给对应成员 |
+| 登记节点与更新服务端 Xray | [节点与升级中心](docs/operations/FLEET-CENTER.md) · 每周一 15:00 检查和下载，管理员手动选版 |
 | 使用 Linux 托盘 | [安装用户工具](docs/DEPLOYMENT.md#linux)，查看出口、切换线路或诊断连接 |
 | 开发管理面板 | [前端](panel/README.md) · [后端](panel-api/README.md) |
 | 核对节点流量、账期或购买入口 | 面板 → 节点 / 加密 → 对应供应商卡片 |
@@ -45,7 +47,7 @@
 
 ## 安装和开发
 
-本仓库的发布包包含脱敏源码和校验文件。独立的[跨平台客户端](https://github.com/ActiveInAI/PanAI-FreeVPN-Client)单独发布。成员使用现有客户端时只需导入订阅。
+本仓库的发布包包含脱敏源码和校验文件。独立的[OpenGodAI FreeVPN 客户端](https://github.com/opengodai/OpenGodAI-FreeVPN)单独发布。成员使用现有客户端时只需导入订阅。
 
 运维人员从 **Git 工作树**生成私有副本。先将 `INVENTORY` 指向仓库外的受保护清单，将 `NEW_PRIVATE_DIR` 设为尚不存在的外部目录。清单字段和系统服务要求见[部署说明](docs/DEPLOYMENT.md)。
 

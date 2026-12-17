@@ -18,6 +18,7 @@ import QrCode2RoundedIcon from '@mui/icons-material/QrCode2Rounded';
 import ContentCopyRoundedIcon from '@mui/icons-material/ContentCopyRounded';
 import AutorenewRoundedIcon from '@mui/icons-material/AutorenewRounded';
 import QRCode from 'qrcode';
+import { downloadPortal } from '../lib/memberPortal';
 import { quotaLabel, useCanWrite, useUsers, useRotateSub, type ApiUser } from '../lib/api';
 
 const EMPTY_USERS: ApiUser[] = [];
@@ -25,6 +26,7 @@ const EMPTY_USERS: ApiUser[] = [];
 /** 二维码对话框:扫码即导入,避免把长链接贴进聊天工具。 */
 function QrDialog({ user, onClose }: { user: ApiUser | null; onClose: () => void }) {
   const [tab, setTab] = useState(0);
+  const [error, setError] = useState(false);
   const ref = useRef<HTMLCanvasElement | null>(null);
   const links = useMemo(() => [
     { label: 'vless 链接列表(通用)', url: user?.sub_urls?.links ?? user?.sub_url ?? '' },
@@ -32,7 +34,7 @@ function QrDialog({ user, onClose }: { user: ApiUser | null; onClose: () => void
   ].filter((item) => !!item.url), [user]);
   const current = links[tab]?.url ?? '';
 
-  useEffect(() => setTab(0), [user?.uuid]);
+  useEffect(() => { setTab(0); setError(false); }, [user?.uuid]);
 
   useEffect(() => {
     if (!ref.current || !current) return;
@@ -43,6 +45,7 @@ function QrDialog({ user, onClose }: { user: ApiUser | null; onClose: () => void
     <Dialog open={!!user} onClose={onClose} maxWidth="xs" fullWidth>
       <DialogTitle>{user?.name} · 订阅二维码</DialogTitle>
       <DialogContent>
+        {error && <Alert severity="error">无法生成成员门户，请核对 HTTPS 订阅地址。</Alert>}
         <Tabs value={tab} onChange={(_, v) => setTab(v)} variant="fullWidth" sx={{ mb: 2 }}>
           {links.map((l) => <Tab key={l.label} label={l.label} sx={{ fontSize: '.72rem' }} />)}
         </Tabs>
@@ -58,6 +61,10 @@ function QrDialog({ user, onClose }: { user: ApiUser | null; onClose: () => void
         )}
       </DialogContent>
       <DialogActions>
+        <Button disabled={!user?.sub_urls?.links} onClick={() => {
+          setError(false);
+          if (user?.sub_urls?.links) downloadPortal(user.sub_urls.links).catch(() => setError(true));
+        }}>下载成员门户</Button>
         <Button startIcon={<ContentCopyRoundedIcon />}
           onClick={() => navigator.clipboard?.writeText(current)}>复制地址</Button>
         <Button onClick={onClose}>关闭</Button>

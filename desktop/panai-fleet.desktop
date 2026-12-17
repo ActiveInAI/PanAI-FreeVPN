@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=PanAI-FreeVPN 节点与升级中心
+Exec="${HOME}/.local/share/panai-fleet/center" dashboard
+Icon=network-vpn
+Terminal=false
+Categories=Network;System;

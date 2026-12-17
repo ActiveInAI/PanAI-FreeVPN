@@ -22,9 +22,15 @@
 
 排障只记录必要的时间、节点代码和结果。完整订阅、二维码、终端原始日志及个人连接明细应保留在受保护环境内。旧指南可从 [历史版本](https://github.com/ActiveInAI/PanAI-FreeVPN/tree/v2026.12.17.8/docs/deprecated) 查阅。
 
+## OpenGodAI FreeVPN 成员门户
+
+管理员进入「订阅治理」，打开对应成员的订阅二维码，点击「下载成员门户」。通过私密渠道交付 HTML 文件。该文件内含个人订阅凭据，打开时无需访问管理面板。二维码在导出时由本机生成。
+
+成员在浏览器打开文件，复制地址并在 OpenGodAI FreeVPN 中添加订阅，再更新并选择节点。浏览器禁止剪贴板访问时，可以手动复制已选中的内容。换发订阅后，管理员需重新导出并回收旧文件。
+
 ## 独立客户端
 
-[PanAI-FreeVPN-Client](https://github.com/ActiveInAI/PanAI-FreeVPN-Client) 单独维护其安装包、构建说明和签名。选择与系统、架构匹配的正式产物。调试包、未签名包和模拟器产物只用于相应测试。主仓库的 [Release](https://github.com/ActiveInAI/PanAI-FreeVPN/releases/latest) 提供运维源码和校验文件。
+[OpenGodAI FreeVPN](https://github.com/opengodai/OpenGodAI-FreeVPN) 单独维护其安装包、构建说明和签名。选择与系统、架构匹配的正式产物。调试包、未签名包和模拟器产物只用于相应测试。主仓库的 [Release](https://github.com/ActiveInAI/PanAI-FreeVPN/releases/latest) 提供运维源码和校验文件。
 
 ## 连接问题
 

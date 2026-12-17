@@ -1,0 +1,8 @@
+[Unit]
+Description=PanAI FreeVPN weekly node checks and Xray download
+
+[Service]
+Type=oneshot
+UMask=0077
+TimeoutStartSec=6min
+ExecStart=%h/.local/share/panai-fleet/center check
