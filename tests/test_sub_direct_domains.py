@@ -23,7 +23,9 @@ class DirectDomainRuleTests(unittest.TestCase):
 
     def test_full_config_uses_supported_metadata(self):
         cfg = json.loads(S.xray_config_for("u-1", "测试-001", NODES))
-        self.assertIn("测试-001", cfg.get("remarks", ""))
+        self.assertEqual(cfg.get("remarks"), "PanAI-FreeVPN-Auto")
+        self.assertEqual(json.loads(S.xray_config_for("u-2", "测试-002", NODES))["remarks"],
+                         cfg["remarks"])
         self.assertFalse(set(cfg) - {"remarks", "log", "dns", "inbounds", "outbounds",
                                      "observatory", "routing", "stats"})
         self.assertEqual(cfg["routing"]["balancers"][0]["strategy"]["type"], "leastPing")
