@@ -6,6 +6,7 @@ import {
 import OpenInNewRoundedIcon from '@mui/icons-material/OpenInNewRounded';
 
 const STORAGE = 'panai.provider-offers.v1';
+const KUROIT_DEFAULT_ID = '480';
 const providers = { kiwivm: '搬瓦工', kuroit: 'Kuroit' } as const;
 type Provider = keyof typeof providers;
 const empty = { kiwivm: '', kuroit: '', affiliate: '' };
@@ -27,7 +28,7 @@ function referralId(value: string) {
 
 function purchaseUrl(provider: Provider, referral = readOffers().affiliate) {
   if (provider === 'kiwivm') return 'https://bandwagonhost.com/aff.php?aff=81547';
-  const id = referralId(referral);
+  const id = referral.trim() ? referralId(referral) : KUROIT_DEFAULT_ID;
   return id ? 'https://my.kuroit.com/aff.php?aff=' + id : 'https://www.kuroit.com/';
 }
 
@@ -98,7 +99,8 @@ export function ProviderOffers({ onClose }: { onClose: () => void }) {
               {provider === 'kuroit' && <TextField fullWidth size="small" sx={{ mt: 2 }}
                 id="affiliate-kuroit" autoComplete="off" label="Kuroit 返佣编号或链接（可选）"
                 value={values.affiliate} onChange={e => change('affiliate', e.target.value)}
-                error={invalid} helperText={invalid ? '请填写数字编号或 https://my.kuroit.com/aff.php?aff=数字' : '留空时使用 Kuroit 官网。'} />}
+                placeholder={KUROIT_DEFAULT_ID}
+                error={invalid} helperText={invalid ? '请填写数字编号或 https://my.kuroit.com/aff.php?aff=数字' : `默认返佣编号为 ${KUROIT_DEFAULT_ID}，清空并保存即可恢复默认。`} />}
             </Box>
           );
         })}
