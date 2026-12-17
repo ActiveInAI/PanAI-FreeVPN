@@ -1356,13 +1356,13 @@ def _kuroit_traffic(node, root=Path('/etc/panai-providers'), get=_kuroit_read):
         if not all(re.fullmatch(r'[a-zA-Z0-9_-]+(?:\.[a-zA-Z0-9_-]+)*', p) for p in fields.values()):
             raise ValueError
         scale = {'bytes': 1e-9, 'MiB': 2**20/1e9, 'GiB': 2**30/1e9, 'GB': 1}[config['unit']]
-        token = _kuroit_file(root/'kuroit-api.token')
-        if not re.fullmatch(r'[!-~]{1,4096}', token):
+        bearer = _kuroit_file(root/'kuroit-api.token')
+        if not re.fullmatch(r'[!-~]{1,4096}', bearer):
             raise ValueError
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return {'api_status': 'configuration_error'}
     try:
-        result = get(path.replace('{id}',server), token)
+        result = get(path.replace('{id}',server), bearer)
     except ConnectionError as exc:
         status = {401:'access_denied',403:'access_denied',429:'rate_limited'}.get(exc.args[0] if exc.args else None)
         return {'api_status': status or 'unavailable'}
