@@ -19,8 +19,8 @@ import { useKernel, useCanWrite, useAdmins, useStartDeploy, useDeployStatus, use
 import { useEncryptionFacts } from '../lib/facts';
 import { GOLD_GRADIENT } from '../theme';
 
-// 搬瓦工返佣链接：买机器走此链接（free-VPN 靠 VPS 返佣变现）
-const BANDWAGON_AFFILIATE_URL = 'https://bandwagonhost.com/aff.php?aff=81547';
+import { ProviderOffers, ProviderPurchase } from '../components/ProviderOffers';
+
 const NODE_CODE_RE = /^[A-Z]{3}-[A-Z0-9]{3}-A[0-9]+$/;
 
 export function Admins() {
@@ -132,14 +132,7 @@ function AutoDeployCard({ jobId, setJobId }: { jobId: string | null; setJobId: (
             <MenuItem value="kiwivm">搬瓦工 KiwiVM · 有厂商 API</MenuItem>
             <MenuItem value="kuroit">Kuroit · 已有主机 SSH 部署</MenuItem>
           </TextField>
-          {!isKuroit && (
-            <Button
-              variant="outlined" startIcon={<ShoppingCartRoundedIcon />}
-              href={BANDWAGON_AFFILIATE_URL} target="_blank" rel="noopener"
-            >
-              购买搬瓦工 VPS（返佣链接）
-            </Button>
-          )}
+          <ProviderPurchase provider={isKuroit ? 'kuroit' : 'kiwivm'} />
         </Stack>
 
         <Grid container spacing={1.5}>
@@ -252,6 +245,7 @@ export function Nodes() {
   const traffic = useNodeTraffic();
   const kernel = useKernel();
   const canDeploy = useCanWrite();
+  const [offers, setOffers] = useState(false);
   const [jobId, setJobId] = useState<string | null>(null);
   const [deploy, setDeploy] = useState(false);
   const [addresses, setAddresses] = useState(false);
@@ -290,6 +284,9 @@ export function Nodes() {
         </Box>
         <Button variant="outlined" disabled={busy} startIcon={<RefreshRoundedIcon />}
           onClick={() => { void traffic.refetch(); void kernel.refetch(); }}>{busy ? '刷新中' : '刷新'}</Button>
+        <Button variant="outlined" startIcon={<ShoppingCartRoundedIcon />} onClick={() => setOffers(true)}>
+          购买与优惠
+        </Button>
         <Button variant="contained" disabled={!canDeploy} startIcon={<RocketLaunchRoundedIcon />}
           sx={{ display: !canDeploy ? { xs: 'none', sm: 'inline-flex' } : 'inline-flex' }}
           onClick={() => setDeploy(true)}>{jobId ? '查看部署任务' : '部署新节点'}</Button>
@@ -297,6 +294,7 @@ export function Nodes() {
       {!canDeploy && <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
         当前管理权限不含节点部署。
       </Typography>}
+      {offers && <ProviderOffers onClose={() => setOffers(false)} />}
       {deploy && canDeploy && <Dialog open fullWidth maxWidth="md" aria-labelledby="deploy-title" onClose={() => setDeploy(false)}>
         <DialogTitle id="deploy-title">部署新节点</DialogTitle>
         <DialogContent><AutoDeployCard jobId={jobId} setJobId={setJobId} /></DialogContent>
