@@ -1,34 +1,29 @@
+import { passkey, supported } from '../lib/passkey';
 import { useState } from 'react';
-import { useNavigate } from 'react-router-dom';
 import { Box, Card, CardContent, TextField, Button, Typography, Alert, Stack } from '@mui/material';
 import { BrandWordmark } from '../components/Brand';
-import { configFromKey, parseAdminLink, saveConfig, clearConfig } from '../lib/config';
+import { login } from '../lib/config';
 import { verifyKey } from '../lib/api';
 
 export default function Login() {
-  const navigate = useNavigate();
   const [key, setKey] = useState('');
   const [err, setErr] = useState('');
   const [busy, setBusy] = useState(false);
 
-  async function connect() {
+  async function connect(usePasskey = false) {
     setErr('');
-    // 优先当作裸密钥;也兼容粘贴整条链接
-    const cfg = configFromKey(key) ?? parseAdminLink(key);
-    if (!cfg) {
-      setErr('请输入管理员密钥。');
-      return;
-    }
+    if (busy || (!usePasskey && !key.trim())) return;
     setBusy(true);
-    saveConfig(cfg);
-    // 用需鉴权的端点校验:密钥错会 401 -> 当场拒登(不再"登录成功却空数据")
-    const ok = await verifyKey();
-    setBusy(false);
-    if (ok) {
-      navigate('/');
-    } else {
-      clearConfig();
-      setErr('密钥无效或面板不可达。请检查管理员密钥与网络。');
+    try {
+      if (usePasskey) await passkey('login');
+      else await login(key);
+      if (!await verifyKey()) throw new Error();
+      window.location.replace('/#/');
+      window.location.reload();
+    } catch {
+      setBusy(false);
+      setKey('');
+      setErr(usePasskey ? '通行密钥验证未完成，可使用管理员密钥登录。' : '密钥无效或面板不可达。请检查管理员密钥与网络。');
     }
   }
 
@@ -50,9 +45,10 @@ export default function Login() {
               value={key} onChange={(e) => setKey(e.target.value)}
               onKeyDown={(e) => { if (e.key === 'Enter') connect(); }} />
             {err && <Alert severity="error">{err}</Alert>}
-            <Button variant="contained" size="large" onClick={connect} disabled={busy}>
+            <Button variant="contained" size="large" onClick={() => connect()} disabled={busy}>
               {busy ? '验证中…' : '进入控制台'}
             </Button>
+            {supported && <Button disabled={busy} onClick={() => connect(true)}>使用通行密钥登录</Button>}
           </Stack>
         </CardContent>
       </Card>

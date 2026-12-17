@@ -1,3 +1,4 @@
+import PasskeySettings from '../components/PasskeySettings';
 import { useState } from 'react';
 import {
   Box, Card, CardContent, Typography, Stack, Chip, Grid, Avatar, Button, Alert,
@@ -531,6 +532,7 @@ export function Settings() {
         <Button size="small" variant="outlined" startIcon={<RefreshRoundedIcon />} disabled={refreshing}
           onClick={refresh}>{refreshing ? '刷新中' : '刷新'}</Button>
       </Stack>
+      <PasskeySettings />
       {manual && <Alert severity="info">
         {me.data?.can_write ? '可手动启停账号及管理来源封禁。' : '当前仅可查看配置。'}
         外部通知已暂停，面板不会自动断开连接。

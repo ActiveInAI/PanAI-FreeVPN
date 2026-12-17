@@ -16,10 +16,13 @@ import NodeQuota from './pages/NodeQuota';
 import Kernel from './pages/Kernel';
 import NetworkQuality from './pages/NetworkQuality';
 import { Admins, Nodes, Settings } from './pages/Misc';
-import { loadConfig } from './lib/config';
+import { useQuery } from '@tanstack/react-query';
+import { verifyKey } from './lib/api';
 
 function Protected({ children }: { children: React.ReactNode }) {
-  if (!loadConfig()) return <Navigate to="/login" replace />;
+  const auth = useQuery({ queryKey: ['session'], queryFn: verifyKey, staleTime: 30000 });
+  if (auth.isPending) return <LinearProgress />;
+  if (!auth.data) return <Navigate to="/login" replace />;
   return <Layout>{children}</Layout>;
 }
 

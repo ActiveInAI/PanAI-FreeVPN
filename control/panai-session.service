@@ -1,0 +1,32 @@
+[Unit]
+Description=PanAI panel session gateway
+After=network.target postgresql@16-main.service
+
+[Service]
+Type=simple
+User=panai_shadow
+Group=panai_shadow
+EnvironmentFile=/etc/panai-session.env
+LoadCredential=wrap:/etc/panai-session.wrap
+Environment=PANEL_PASSKEY=1
+ExecStart=/usr/local/libexec/panai-session
+Restart=on-failure
+RestartSec=3
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX AF_INET
+IPAddressDeny=any
+IPAddressAllow=localhost
+LimitCORE=0
+CapabilityBoundingSet=
+MemoryMax=192M
+
+[Install]
+WantedBy=multi-user.target

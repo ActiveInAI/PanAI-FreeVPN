@@ -12,7 +12,7 @@
 | 交付订阅 | 在「订阅治理」打开成员的二维码，选择通用链接或 Xray 完整配置，扫码或复制地址 |
 | 登记节点与更新服务端 Xray | [节点与升级中心](docs/operations/FLEET-CENTER.md) · 每周一 15:00 检查和下载，管理员手动选版 |
 | 使用 Linux 托盘 | [安装用户工具](docs/DEPLOYMENT.md#linux)，查看出口、切换线路或诊断连接 |
-| 开发管理面板 | [前端](panel/README.md) · [后端](panel-api/README.md) |
+| 开发管理面板 | [前端](panel/README.md) · [Go 会话与通行密钥](control/README.md) · [业务 API](panel-api/README.md) |
 | 核对节点流量、账期或购买入口 | 面板 → 节点 / 加密 → 对应供应商卡片 |
 | 核对发布、主备角色和恢复条件 | [发布检查](docs/operations/PANEL-RELEASE-CHECKS.md) · [自动接管](docs/operations/PANEL-AUTO-RECOVERY.md) |
 

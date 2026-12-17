@@ -23,11 +23,13 @@
 
 ## 管理请求与故障接管
 
+[Go 网关](../control/README.md)负责浏览器会话、通行密钥与日报同步。PostgreSQL 保存通行密钥、日报副本和加密名册投影。业务写入仍受现有主备权限控制。
+
 ```text
 浏览器 → HTTPS / Nginx
           ├─ /            → panel/dist
           ├─ /healthz     → 入口本机健康检查
-          ├─ /api/v2/     → 管理 API
+          ├─ /api/v2/     → Go 会话网关 → 管理 API
           └─ /deploy/     → 受权限限制的部署任务
                               ↓
                   当前有写入权的面板服务

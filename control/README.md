@@ -1,0 +1,19 @@
+# Go 会话入口与 PostgreSQL
+
+浏览器首次加载时清除旧的 panai.panel.config，不会读取和自动提交旧密钥。原有 Nginx 入口认证仍然生效。管理员使用密钥登录后，可在「设置 → 通行密钥」登记或移除。登记和移除需重新输入管理员密钥。每个账号在当前主节点只登记一把通行密钥。节点切换后可使用管理员密钥重新登录。注销会撤销当前会话，重启网关会撤销内存中的全部会话。
+
+## 运行边界
+
+- Go 1.26 构建根目录网关和 cmd/roster。网关只监听本机 9010。现有 Nginx 在载入角色配置后引入 session-map.conf，两处 proxy_pass 使用 $panai_session_upstream，保留既有前缀、来源校验、证书验证与主备转发。9009 只接受本机请求。单独更新前端会导致登录不可用。
+- panai-session.service 使用独立账户。受保护的 /etc/panai-session.env 提供 PANEL_ORIGIN（精确 HTTPS 源）和 PANEL_SHADOW=1。浏览器仅在登录与通行密钥管理时提交管理员密钥。业务请求使用 8 小时 HttpOnly、Secure、SameSite=Strict Cookie。会话在服务端内存中，不依赖 Redis。自动化仍可直接提交 API 密钥。
+- PostgreSQL 只开放本地 Unix 套接字，使用 peer 认证。postgres 管理 panai_shadow 数据库和表。panai_shadow、panai_roster 是独立的系统账户与同名数据库角色，无建库、建角色及超级用户权限。撤销 PUBLIC 的数据库连接权限并给两者分别授权 CONNECT。由库管理员运行 shadow.sql、passkeys.sql 和 roster.sql。
+- 通行密钥公钥和加密封装的兼容凭据保存在本机 PostgreSQL。浏览器和数据库均不持有认证器私钥。服务器上的 /etc/panai-session.wrap 和 /etc/panai-roster.wrap 是不同的 32 字节随机密钥，由 systemd LoadCredential 传入。密钥文件归 root、权限 0600，单独保护，禁止覆盖或随数据库导出。丢失会使对应密文无法恢复。撤销管理员密钥后原通行密钥不能继续访问管理 API。
+- 日报在成功读取 /admin/traffic_daily/ 时异步同步，延迟或故障不应改变原响应。名册定时器每五分钟读取本机受保护的名册快照，按账号建立索引并加密完整元数据，事务内逐项核验。停写端只做本地副本核验。账号、订阅及配额仍沿用原写入链路。两个数据库未配置复制，切勿将本地投影用作接管依据。
+
+## 验收与回滚
+
+在本目录执行 `go mod verify`、`go vet ./...` 和 `go test -race ./...`。回环测试需要 Xray，使用随机测试身份和本机 TLS 目标，分别核对普通 REALITY 和 Vision。虚拟通行密钥和数据库往返测试需要隔离 PostgreSQL、Chrome、Node 及 PANEL_TEST_DIST。测试套接字目录名为 pgsock，使用独立的 postgres 测试库及上述表结构，不得连接生产。
+
+恢复演练使用独立数据库。名册导入 panai_roster_drill 后，在相同的 LoadCredential 与用户权限下执行 `panai-roster verify-restore`，核对每条明文、索引和摘要。不得用演练库回写线上。切换业务主写前，必须证明名册、订阅、月度额度和写入代次能在停写、接管及回切过程中保持一致。
+
+回滚时先恢复受保护备份中的旧入口 HTML 并保留旧哈希资源，再恢复原 Nginx 路由、校验和重载。核对一个活动写入端以及原停写证明。停用新定时任务或服务时同步核对调度清单。保留数据库、包装密钥及操作证据。代码回滚不回退用户数据。

@@ -1,0 +1,7 @@
+[Unit]
+Description=Sync panel account projection every five minutes
+[Timer]
+OnActiveSec=5min
+OnUnitInactiveSec=5min
+[Install]
+WantedBy=timers.target

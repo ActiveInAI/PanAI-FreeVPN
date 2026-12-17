@@ -1,6 +1,6 @@
 import axios, { type AxiosInstance } from 'axios';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { loadConfig, clearConfig } from './config';
+import { apiBase, panelHeaders } from './config';
 
 function guardWrites(c: AxiosInstance) {
   c.interceptors.request.use(async request => {
@@ -15,12 +15,10 @@ function guardWrites(c: AxiosInstance) {
 }
 
 function client(): AxiosInstance {
-  const cfg = loadConfig();
   const c = axios.create({
-    baseURL: cfg?.apiBase ?? '',
+    baseURL: apiBase,
     headers: {
-      'Hiddify-API-Key': cfg?.apiKey ?? '',
-      Accept: 'application/json',
+      ...panelHeaders,
     },
     timeout: 15000,
   });
@@ -29,7 +27,6 @@ function client(): AxiosInstance {
     (r) => r,
     (err) => {
       if (err?.response?.status === 401) {
-        clearConfig();
         if (!location.hash.includes('/login')) {
           location.hash = '#/login';
           location.reload();
@@ -297,10 +294,9 @@ export interface DeployStatus {
 }
 
 function deployClient() {
-  const cfg = loadConfig();
   return guardWrites(axios.create({
     baseURL: window.location.origin, // 同源；反代 /deploy → 后端 9009
-    headers: { 'Hiddify-API-Key': cfg?.apiKey ?? '', Accept: 'application/json' },
+    headers: panelHeaders,
     timeout: 20_000, // 异步：POST 立即返 job_id，无需长连接
   }));
 }
@@ -334,10 +330,9 @@ export function useDeployStatus(jobId: string | null) {
 
 // 连接画像要 SSH 四个节点采集,实测约 19s,远超默认 15s 超时 —— 单独放宽。
 function slowClient() {
-  const cfg = loadConfig();
   return axios.create({
-    baseURL: cfg?.apiBase ?? '',
-    headers: { 'Hiddify-API-Key': cfg?.apiKey ?? '', Accept: 'application/json' },
+    baseURL: apiBase,
+    headers: panelHeaders,
     timeout: 90_000,
   });
 }

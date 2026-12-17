@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Link, useLocation, useNavigate } from 'react-router-dom';
+import { Link, useLocation } from 'react-router-dom';
 import {
   Box, Drawer, AppBar, Toolbar, List, ListItemButton, ListItemIcon, ListItemText,
   Typography, IconButton, Avatar, Tooltip, Divider, Chip, Snackbar, Alert,
@@ -20,7 +20,7 @@ import MemoryRoundedIcon from '@mui/icons-material/MemoryRounded';
 import { ListSubheader } from '@mui/material';
 import { BrandWordmark } from './Brand';
 import { DailyReport } from './DailyReport';
-import { clearConfig } from '../lib/config';
+import { logout } from '../lib/config';
 import { useMe, usePanelInfo, useNodeTraffic } from '../lib/api';
 
 // 节点低流量告警:任一节点剩余 ≤ 阈值(默认 100GB)时,顶部弹窗提示切换下一节点
@@ -83,7 +83,6 @@ const nav = groups.flatMap((g) => g.items);
 
 export default function Layout({ children }: { children: React.ReactNode }) {
   const loc = useLocation();
-  const nav2 = useNavigate();
   const me = useMe();
   const info = usePanelInfo();
   const apiFailed = me.isError || info.isError;
@@ -164,7 +163,7 @@ export default function Layout({ children }: { children: React.ReactNode }) {
             </Avatar>
           </Tooltip>
           <Tooltip title="退出/切换面板">
-            <IconButton color="inherit" onClick={() => { clearConfig(); nav2('/login'); location.reload(); }}>
+            <IconButton color="inherit" onClick={logout}>
               <LogoutRoundedIcon />
             </IconButton>
           </Tooltip>
