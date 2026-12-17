@@ -67,10 +67,15 @@ def inventory(config):
         if not clients:
             raise RuntimeError('Forwarding account inventory absent')
         values.append({'tag': inbound['tag'], 'clients': sorted(clients, key=canonical)})
-    if {row['tag'] for row in values} != {'vless-in', 'vless-h3'}:
+    entries = {row['tag']:row['clients'] for row in values}
+    if len(entries)!=len(values) or set(entries)-{'vless-vision'} != {'vless-in','vless-h3'}:
         raise RuntimeError('Unexpected forwarding transports')
-    if canonical(values[0]['clients']) != canonical(values[1]['clients']):
+    clients = entries['vless-in']
+    if clients != entries['vless-h3'] or any(c.get('flow') for c in clients):
         raise RuntimeError('Forwarding transport inventories differ')
+    if 'vless-vision' in entries and entries['vless-vision'] != sorted(
+            [dict(c, flow='xtls-rprx-vision') for c in clients], key=canonical):
+        raise RuntimeError('Vision inventory differs')
     return values
 
 
@@ -130,6 +135,8 @@ def main():
             for user in value.get('users', []):
                 if not user:
                     continue
+                if item['tag']=='vless-vision' and user.get('account',{}).get('flow')!='xtls-rprx-vision':
+                    raise RuntimeError('Vision flow not active')
                 name = user.get('email')
                 if name in observed:
                     raise RuntimeError('Duplicate runtime identity')

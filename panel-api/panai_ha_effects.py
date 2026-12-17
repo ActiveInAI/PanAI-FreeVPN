@@ -84,6 +84,8 @@ class Executor:
             try:
                 if str(uuid.UUID(account['id']))!=account['id'].lower():raise ValueError('noncanonical account')
             except ValueError:raise RuntimeError('runtime account identity malformed') from None
+            if tag=='vless-vision' and account.get('flow')!='xtls-rprx-vision':
+                raise RuntimeError('Unexpected Vision flow')
             email=user.get('email')
             if not isinstance(email,str) or email in users:raise RuntimeError('ambiguous runtime account')
             users[email]=user['account']['id'].lower()
@@ -167,6 +169,7 @@ class Executor:
         ib['settings']['clients']=[c for c in clients if c.get('id')!=uid]
         if payload['present']:
             wanted=dict(previous[0]) if previous else {'id':uid}
+            if tag=='vless-vision':wanted['flow']='xtls-rprx-vision'
             wanted['email']=alias;ib['settings']['clients'].append(wanted)
             if self.runtime_user(alias,tag)!=uid:
                 one=copy.deepcopy(ib);one['settings']['clients']=[wanted]

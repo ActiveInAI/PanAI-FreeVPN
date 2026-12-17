@@ -87,7 +87,7 @@ def main():
     wanted = valid_source()
     STAGE = 'managed_configuration'
     config = json.loads(Path('/usr/local/etc/xray/config.json').read_text())
-    if len(managed_inbounds(config)) != 2:
+    if not any(i['tag']=='vless-h3' for i in managed_inbounds(config)):
         raise RuntimeError('native H3 managed account inventory missing')
     if args.action == 'capture':
         STAGE = 'capture_loaded_credentials'

@@ -29,6 +29,18 @@ def protected(path, private=False):
     return path.read_bytes()
 
 
+def database_rule(row):
+    if not isinstance(row, dict) or len(row) != 1:
+        return False
+    kind, data = next(iter(row.items()))
+    return isinstance(data, dict) and data.get('family') == 'inet' and (
+        data.get('name') if kind == 'table' else data.get('table')) == 'panai_db'
+
+
+def foreign(row):
+    return database_rule(row)
+
+
 def firewall_digest(value):
     # Membership of kernel-updated ("dynamic") sets is per-address accounting
     # state that changes with every new peer. It is runtime data, not firewall
@@ -48,6 +60,13 @@ def firewall_digest(value):
         if isinstance(item, list):
             return [clean(row) for row in item if not isinstance(row, dict) or 'metainfo' not in row]
         return item
+    if isinstance(value, dict) and isinstance(value.get('nftables'), list):
+        db = [row for row in value['nftables'] if database_rule(row)]
+        if db:
+            expected = protected(ROOT / 'replication-firewall.sha256', private=True).decode().strip()
+            if digest(canonical(clean(db))) != expected:
+                raise RuntimeError('Replication firewall drift')
+        value = dict(value, nftables=[row for row in value['nftables'] if not foreign(row)])
     return digest(canonical(clean(value)))
 
 
@@ -67,10 +86,15 @@ def inventory(config):
         if not clients:
             raise RuntimeError('Forwarding account inventory absent')
         values.append({'tag': inbound['tag'], 'clients': sorted(clients, key=canonical)})
-    if {row['tag'] for row in values} != {'vless-in', 'vless-h3'}:
+    entries = {row['tag']:row['clients'] for row in values}
+    if len(entries)!=len(values) or set(entries)-{'vless-vision'} != {'vless-in','vless-h3'}:
         raise RuntimeError('Unexpected forwarding transports')
-    if canonical(values[0]['clients']) != canonical(values[1]['clients']):
+    clients = entries['vless-in']
+    if clients != entries['vless-h3'] or any(c.get('flow') for c in clients):
         raise RuntimeError('Forwarding transport inventories differ')
+    if 'vless-vision' in entries and entries['vless-vision'] != sorted(
+            [dict(c, flow='xtls-rprx-vision') for c in clients], key=canonical):
+        raise RuntimeError('Vision inventory differs')
     return values
 
 
@@ -83,6 +107,8 @@ def validate(baseline, config_bytes, nft_value, binary_bytes):
         raise RuntimeError('Forwarding executable drift')
     if digest(canonical(inventory(json.loads(config_bytes)))) != baseline['inventory_sha256']:
         raise RuntimeError('Forwarding account inventory drift')
+    if Path('/sys/class/net/wg-db').exists() and not any(database_rule(r) for r in nft_value['nftables']):
+        raise RuntimeError('Active replication interface lacks firewall')
     if firewall_digest(nft_value) != baseline['firewall_sha256']:
         raise RuntimeError('Forwarding firewall drift')
 
@@ -130,6 +156,8 @@ def main():
             for user in value.get('users', []):
                 if not user:
                     continue
+                if item['tag']=='vless-vision' and user.get('account',{}).get('flow')!='xtls-rprx-vision':
+                    raise RuntimeError('Vision flow not active')
                 name = user.get('email')
                 if name in observed:
                     raise RuntimeError('Duplicate runtime identity')

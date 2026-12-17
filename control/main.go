@@ -23,6 +23,7 @@ type session struct {
 	until time.Time
 }
 type gateway struct {
+	cdn              controller
 	pass             *passkeys
 	origin, upstream string
 	proxy            *httputil.ReverseProxy
@@ -139,6 +140,10 @@ func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		r.Header.Set(keyHeader, s.key)
+	}
+	if r.URL.Path == "/admin/cdn/" {
+		g.cdnMode(w, r)
+		return
 	}
 	g.proxy.ServeHTTP(w, r)
 }

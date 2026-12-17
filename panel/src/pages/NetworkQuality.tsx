@@ -1,3 +1,4 @@
+import { BackupRoute } from '../components/BackupRoute';
 import { Alert, Box, Button, Card, CardContent, Chip, LinearProgress, Stack, Typography } from '@mui/material';
 import RefreshRoundedIcon from '@mui/icons-material/RefreshRounded';
 import { useNetworkQuality } from '../lib/api';
@@ -13,6 +14,7 @@ export default function NetworkQuality() {
   const best = rows.find(r => r.code + '-' + r.transport === data?.preferred);
   const name = (kind: string) => kind === 'h3' ? 'HTTP/3' : 'TCP / REALITY';
   return <Stack spacing={2}>
+    <BackupRoute />
     <Stack direction="row" sx={{ justifyContent:'space-between', alignItems:'center', gap:2 }}>
       <Box>
         <Typography variant="h6">{outdated ? '等待有效样本' : '通过检测 ' + rows.filter(r => r.ok).length + ' / ' + rows.length}

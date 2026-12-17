@@ -82,7 +82,7 @@ class Boot:
                  if item['target']==node and item['kind']=='firewall']
         if pending:firewall=copy.deepcopy(max(pending,key=lambda item:item['sequence'])['payload'])
         managed_tags={item['tag'] for item in managed_inbounds(current)}
-        current['inbounds']=[dict(item,settings=dict(item['settings'],clients=copy.deepcopy(clients))) if item.get('tag') in managed_tags else item for item in current['inbounds']]
+        current['inbounds']=[dict(item,settings=dict(item['settings'],clients=[dict(c,flow='xtls-rprx-vision') for c in clients] if item.get('tag')=='vless-vision' else copy.deepcopy(clients))) if item.get('tag') in managed_tags else item for item in current['inbounds']]
         projection={'schema':1,'node':node,'checkpoint':metadata,'clients':clients,'subscriptions':subscriptions,
                     'firewall':firewall,'covered_sequence':records.get('ha-effects.json',{}).get('next_sequence',1)-1}
         return current,info,sorted(managed),projection

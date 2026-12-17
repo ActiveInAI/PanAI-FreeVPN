@@ -7,6 +7,8 @@ from pathlib import Path
 
 MAIN_TAG = 'vless-in'
 H3_TAG = 'vless-h3'
+VISION_TAG = 'vless-vision'
+VISION_FLOW = 'xtls-rprx-vision'
 H3_PORT = 25443
 H3_RUNTIME = Path('/etc/panai-panel/h3-runtime.json')
 H3_NATIVE = 'native-bbr-v1'
@@ -99,12 +101,21 @@ def server_inbound(main, mode=None):
 
 
 def managed_inbounds(config):
-    items = [ib for ib in config.get('inbounds', []) if ib.get('tag') in (MAIN_TAG, H3_TAG)]
+    items = [ib for ib in config.get('inbounds', []) if ib.get('tag') in (MAIN_TAG, H3_TAG, VISION_TAG)]
     tags = [ib['tag'] for ib in items]
-    if tags.count(MAIN_TAG) != 1 or tags.count(H3_TAG) > 1:
+    if tags.count(MAIN_TAG) != 1 or tags.count(H3_TAG) > 1 or tags.count(VISION_TAG) > tags.count(H3_TAG):
         raise ValueError('managed inbound identity not unique')
     main = next(ib for ib in items if ib['tag'] == MAIN_TAG)
     for ib in items:
+        if ib['tag'] == VISION_TAG:
+            stream = ib.get('streamSettings', {})
+            expected = [dict(c, flow=VISION_FLOW) for c in main['settings']['clients']]
+            if (ib.get('protocol') != 'vless' or ib.get('port') != 10443 or ib.get('listen') != '0.0.0.0'
+                    or stream.get('network') != 'raw' or stream.get('security') != 'reality'
+                    or stream.get('realitySettings') != main['streamSettings']['realitySettings']
+                    or any(stream.get(k,{}).get('acceptProxyProtocol') for k in ('rawSettings','tcpSettings','sockopt'))
+                    or ib['settings'] != dict(main['settings'], clients=expected)):
+                raise ValueError('Vision endpoint or account inventory mismatch')
         if ib['tag'] == H3_TAG:
             expected = server_inbound(main)
             for key in ('listen', 'port', 'protocol', 'streamSettings'):

@@ -22,6 +22,9 @@ outbound 根本没有 encryption 字段,mihomo 虽支持但不在本项目路线
     observatory 等 DNS,形成死锁。故把 DNS 服务器 IP 放在路由规则最前面直连。
 """
 import ipaddress
+import os
+import subprocess
+from pathlib import Path
 import json
 from panai_transport import client_stream, delivery_paths
 
@@ -150,4 +153,12 @@ def xray_config_for(uid: str, name: str, ordered_nodes: list) -> str:
         },
         "stats": {},
     }
+    policy = Path('/etc/panai-panel/vision-ports.json')
+    if os.path.lexists(policy):
+        if policy.resolve()!=policy or policy.stat().st_uid or policy.stat().st_mode & 0o022:
+            raise RuntimeError('unsafe Vision policy')
+        ports = json.loads(policy.read_bytes())
+        request = json.dumps(dict(source=config,ports=ports)).encode()
+        return subprocess.run(['/usr/local/libexec/panai-transport','profile'],input=request,
+                              capture_output=True,timeout=10,check=True).stdout.decode()
     return json.dumps(config, ensure_ascii=False, indent=2) + "\n"

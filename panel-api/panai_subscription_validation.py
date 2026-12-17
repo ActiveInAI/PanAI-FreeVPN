@@ -67,6 +67,32 @@ def validate_config(conf, uid, nodes):
             "duplicate or invalid outbound tag")
     outbounds = [item for item in all_out if item.get("protocol") == "vless"]
     require(len(outbounds) == len(nodes), "VLESS outbound count mismatch")
+    if any(o["tag"].startswith("vision-") for o in outbounds):
+        primary = ["vision-"+n["code"] for n in fallback]
+        backup = ["xhttp-"+n["code"] for n in fallback]
+        require(len(primary)*2==len(nodes) and [o["tag"] for o in outbounds]==primary+backup,
+                "Vision path inventory mismatch")
+        for o in outbounds:
+            vision = o["tag"].startswith("vision-")
+            code = o["tag"].split("-",1)[1]
+            node = expected[("tcp-" if vision else "")+code]
+            stream = expected_stream(node)
+            user = dict(id=uid,encryption=node["encryption"])
+            if vision:
+                stream["network"]="raw"
+                user["flow"]="xtls-rprx-vision"
+            require(o["settings"]=={"vnext":[dict(address=node["address"],port=10443 if vision else int(node["port"]),users=[user])]}
+                    and o["streamSettings"]==stream, "Vision transport or account mismatch")
+        require(conf["observatory"]["subjectSelector"]==primary+backup and
+                conf["routing"]["balancers"]==[
+                    dict(tag="auto",selector=primary,fallbackTag="retry-xhttp",strategy=dict(type="leastPing")),
+                    dict(tag="xhttp-only",selector=backup,fallbackTag="block",strategy=dict(type="leastPing"))]
+                and conf["routing"]["rules"][0]==dict(type="field",inboundTag=["retry-only"],balancerTag="xhttp-only")
+                and conf["routing"]["rules"][-1].get("balancerTag")=="auto"
+                and all_out[-3:]==[dict(protocol="loopback",tag="retry-xhttp",settings=dict(inboundTag="retry-only")),
+                                    dict(protocol="freedom",tag="direct",settings={}),dict(protocol="blackhole",tag="block",settings={})],
+                "invalid priority routing")
+        return
     require({item["tag"] for item in outbounds} == set(expected), "VLESS outbound tag set mismatch")
     reality_keys = []
     for outbound in outbounds:

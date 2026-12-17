@@ -662,3 +662,21 @@ export async function verifyKey(): Promise<boolean> {
     return false;
   }
 }
+
+interface CDNMode { enabled: boolean; verified: boolean; revision: number; write: boolean }
+export function useCDNMode() {
+  const qc = useQueryClient();
+  const queryKey = ['cdn-mode'];
+  const state = useQuery({
+    queryKey, queryFn: async () => (await client().get<CDNMode>('/admin/cdn/')).data,
+    refetchInterval: 30000, retry: false,
+  });
+  const change = useMutation({
+    mutationFn: async (change: Pick<CDNMode, 'enabled' | 'revision'>) =>
+      (await client().put<CDNMode>('/admin/cdn/', change)).data,
+    onSuccess: (data) => qc.setQueryData(queryKey, data),
+    onError: () => qc.invalidateQueries({ queryKey }),
+    retry: false,
+  });
+  return { state, change };
+}

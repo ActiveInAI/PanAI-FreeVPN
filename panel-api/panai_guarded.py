@@ -46,17 +46,20 @@ def validate(intent):
 def account_candidate(config, uid, alias, present):
     validate(dict(kind='user',uid=uid,alias=alias,present=present))
     new = copy.deepcopy(config)
-    items = [ib for ib in new['inbounds'] if ib.get('tag') in ('vless-in','vless-h3')]
-    require(sorted(i['tag'] for i in items) == ['vless-h3','vless-in'])
+    items = [ib for ib in new['inbounds'] if ib.get('tag') in ('vless-in','vless-h3','vless-vision')]
+    require(sorted(i['tag'] for i in items) in (['vless-h3','vless-in'],['vless-h3','vless-in','vless-vision']))
     for ib in items:
         users = ib['settings']['clients']
         require(all((u['id'] == uid) == (u.get('email') == alias) for u in users))
         if present and not any(u['id'] == uid for u in users):
-            users.append({'id':uid,'email':alias})
+            users.append({'id':uid,'email':alias,**({'flow':'xtls-rprx-vision'} if ib['tag']=='vless-vision' else {})})
         if not present:
             ib['settings']['clients'] = [u for u in users if u['id'] != uid]
         require(ib['settings']['clients'])
-    require(items[0]['settings']['clients'] == items[1]['settings']['clients'])
+    by_tag = {i['tag']:i['settings']['clients'] for i in items}
+    require(by_tag['vless-in']==by_tag['vless-h3'])
+    if 'vless-vision' in by_tag:
+        require(by_tag['vless-vision']==[dict(c,flow='xtls-rprx-vision') for c in by_tag['vless-in']])
     return new
 
 
