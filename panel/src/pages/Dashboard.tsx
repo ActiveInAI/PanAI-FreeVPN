@@ -7,6 +7,7 @@ import MemoryRoundedIcon from '@mui/icons-material/MemoryRounded';
 import { useServerStatus, useUsers } from '../lib/api';
 import { useEncryptionFacts } from '../lib/facts';
 import { GOLD_GRADIENT } from '../theme';
+import { DailyReport } from '../components/DailyReport';
 
 function fmtBytes(n = 0) {
   const u = ['B', 'KB', 'MB', 'GB', 'TB'];
@@ -103,6 +104,7 @@ export default function Dashboard() {
             </CardContent>
           </Card>
         </Grid>
+        <Grid size={12}><DailyReport /></Grid>
       </Grid>
     </Box>
   );

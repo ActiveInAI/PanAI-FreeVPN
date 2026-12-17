@@ -82,6 +82,7 @@ export interface ApiUser extends Quota {
 }
 
 export interface AdminUser {
+  manage_readers?: boolean;
   manual_only?: boolean;
   can_write?: boolean;
   write_block?: 'protected' | 'role' | null;
@@ -140,6 +141,33 @@ export function useAdmins() {
   return useQuery({
     queryKey: ['admins'],
     queryFn: async () => (await client().get('/admin/admin_user/')).data as AdminUser[],
+  });
+}
+
+export type DailyTraffic = { date: string; up: number; down: number };
+
+export function useDailyReport() {
+  return useQuery({
+    queryKey: ['traffic_daily'],
+    queryFn: async () => {
+      const { data } = await client().get<{ daily: DailyTraffic[] }>('/admin/traffic_daily/');
+      if (!Array.isArray(data.daily) || data.daily.some(r =>
+        !/^\d{4}-\d{2}-\d{2}$/.test(r.date) || ![r.up, r.down].every(n => Number.isFinite(n) && n >= 0))) {
+        throw new Error('流量汇总格式异常');
+      }
+      return data;
+    },
+    refetchInterval: 300000,
+  });
+}
+
+export function useReportAccess() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async (body: { id: string } | { name: string; digest: string }) =>
+      'id' in body ? client().delete('/admin/report_readers/' + encodeURIComponent(body.id) + '/') :
+        client().post('/admin/report_readers/', body),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ['admins'] }),
   });
 }
 

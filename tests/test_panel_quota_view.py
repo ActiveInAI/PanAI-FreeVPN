@@ -25,7 +25,7 @@ class QuotaViewTests(unittest.TestCase):
             return api.node_usage()
 
     def test_current_period(self):
-        view = self.view(api.time.strftime('%Y-%m'))
+        view = self.view(api._meter_period(api.time.time())[0])
         rows = {r['name']: r for r in view['rows']}
         self.assertEqual(set(rows), {'A-1', 'B-2'})
         self.assertEqual(rows['A-1']['used_gb'], {'one': 2})
@@ -46,4 +46,4 @@ class QuotaViewTests(unittest.TestCase):
 
     def test_unrecorded_usage_is_not_exposed(self):
         self.cfg['no_traffic_record_groups'] = ['A-']
-        self.assertFalse(any(r['used_gb'] for r in self.view(api.time.strftime('%Y-%m'))['rows']))
+        self.assertFalse(any(r['used_gb'] for r in self.view(api._meter_period(api.time.time())[0])['rows']))

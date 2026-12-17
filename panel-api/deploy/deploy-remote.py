@@ -73,6 +73,10 @@ def resolve_creds(args) -> dict:
                 '  文件格式：{"veid": "...", "api_key": "..."}'
             )
         return {"veid": veid, "api_key": api_key}
+    if args.provider == "kuroit":
+        return {"ip": os.environ.get("KUROIT_IP") or file_creds.get("ip"),
+                "ssh_port": int(os.environ.get("KUROIT_SSH_PORT") or file_creds.get("ssh_port", 22)),
+                "password": os.environ.get("KUROIT_ROOT_PASSWORD") or file_creds.get("password")}
     return file_creds
 
 
@@ -87,7 +91,8 @@ def ssh_deploy(*, ip: str, port: int, password: str, script_text: str, env: dict
         ) from exc
 
     client = paramiko.SSHClient()
-    client.set_missing_host_key_policy(paramiko.AutoAddPolicy())  # 重装后主机指纹必变
+    client.load_system_host_keys()
+    client.set_missing_host_key_policy(paramiko.RejectPolicy())
     # 重装后 sshd 可能晚于 22 端口可连，重试几轮
     last = None
     for attempt in range(6):
@@ -97,9 +102,13 @@ def ssh_deploy(*, ip: str, port: int, password: str, script_text: str, env: dict
                 timeout=20, allow_agent=False, look_for_keys=False,
             )
             break
-        except Exception as exc:  # noqa: BLE001
-            last = exc
-            time.sleep(15)
+        except (paramiko.ssh_exception.NoValidConnectionsError, TimeoutError) as exc:
+            last = type(exc).__name__
+            if attempt < 5:
+                time.sleep(15)
+        except paramiko.SSHException:
+            client.close()
+            raise SystemExit("SSH 身份或认证未通过。请通过厂商控制台独立核对重装后的主机密钥。") from None
     else:
         raise SystemExit(f"SSH 连接失败（重装后未就绪）：{last}")
 
@@ -113,10 +122,10 @@ def ssh_deploy(*, ip: str, port: int, password: str, script_text: str, env: dict
         env_prefix = " ".join(f"{k}={_shquote(v)}" for k, v in env.items())
         stdin, stdout, stderr = client.exec_command(f"{env_prefix} bash {remote}", timeout=600)
         out = stdout.read().decode("utf-8", "replace")
-        err = stderr.read().decode("utf-8", "replace")
+        stderr.read()
         code = stdout.channel.recv_exit_status()
         if code != 0:
-            raise SystemExit(f"远程部署脚本退出码 {code}\n--- stderr ---\n{err}\n--- stdout ---\n{out}")
+            raise SystemExit(f"远程部署脚本退出码 {code}")
         return out
     finally:
         client.close()
@@ -129,7 +138,7 @@ def _shquote(value: str) -> str:
 def extract_vless(output: str) -> str:
     m = VLESS_RE.search(output)
     if not m:
-        raise SystemExit(f"未从部署输出中解析到 vless:// 链接：\n{output[-500:]}")
+        raise SystemExit("未从部署输出中解析到订阅信息")
     return m.group(0)
 
 
@@ -148,7 +157,11 @@ def write_node_payload(*, node_code: str, label: str, country: str, ip: str, vle
         payload["http"] = http
     out_dir.mkdir(parents=True, exist_ok=True)
     path = out_dir / f"{node_code}.node.json"
-    path.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "w") as f:
+        json.dump(payload, f, ensure_ascii=False, indent=2)
+        f.flush()
+        os.fsync(fd)
     return path
 
 
@@ -228,7 +241,8 @@ def main() -> int:
         print(f"节点代码    : {code}  标签: {args.label or '(无)'}  国家: {args.country or '(无)'}")
         print(f"部署脚本    : {script_path}（{len(script_text)} 字节）")
         print(f"远程环境    : {env}")
-        print("计划步骤    : 1) API 重装 Ubuntu  2) 等 SSH:22  3) 推脚本并 root 执行  "
+        print(("计划步骤    : 使用已重装的主机，核验 SSH 身份后部署" if args.provider == "kuroit" else
+               "计划步骤    : 1) API 重装 Ubuntu  2) 等 SSH:22  3) 推脚本并 root 执行  ") +
               "4) 抓 vless://  5) 写 payload" + ("  6) register-node" if args.register else ""))
         if args.provider == "kiwivm":
             print(f"\n提示：KiwiVM 不支持 API 开机。买机器请走返佣链接：\n  {providers.BANDWAGON_AFFILIATE_URL}")
@@ -237,14 +251,16 @@ def main() -> int:
     creds = resolve_creds(args)
     provider = providers.get_provider(args.provider, **creds)
 
-    print(f"[*] 选 Ubuntu 模板…")
-    template = provider.pick_ubuntu()
-    print(f"[✓] 模板: {template}")
-    print(f"[*] 重装系统（root 密码瞬时生成、不落库）…")
-    root_pwd = provider.reinstall_os(template)
+    if os.path.lexists(Path(args.out_dir) / f"{code}.node.json"):
+        raise SystemExit("节点已有部署记录，请人工核对目标。")
+    if args.provider == "kuroit":
+        root_pwd = provider.root_password()
+    else:
+        template = provider.pick_ubuntu()
+        root_pwd = provider.reinstall_os(template)
     ip = provider.public_ip()
     port = provider.ssh_port()
-    print(f"[✓] 重装触发，目标 {ip}:{port}，等 SSH 就绪…")
+    print("[✓] 正在等待 SSH 就绪…")
     if not provider.wait_ssh_ready(timeout=900):
         raise SystemExit("等待 SSH 超时（重装可能未完成）")
     print(f"[✓] SSH 就绪，推送并执行部署脚本…")
@@ -262,7 +278,7 @@ def main() -> int:
         reg = HERE / "register-node.py"
         print(f"[*] 登记到本机 Xray（register-node.py）…")
         subprocess.run([sys.executable, str(reg), str(out_path)], check=True)
-    print("\n部署完成。")
+    print("PANAI_DEPLOY_OK")
     return 0
 
 

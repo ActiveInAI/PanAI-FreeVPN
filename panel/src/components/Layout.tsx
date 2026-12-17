@@ -18,6 +18,7 @@ import SpeedRoundedIcon from '@mui/icons-material/SpeedRounded';
 import MemoryRoundedIcon from '@mui/icons-material/MemoryRounded';
 import { ListSubheader } from '@mui/material';
 import { BrandWordmark } from './Brand';
+import { DailyReport } from './DailyReport';
 import { clearConfig } from '../lib/config';
 import { useMe, usePanelInfo, useNodeTraffic } from '../lib/api';
 
@@ -85,6 +86,7 @@ export default function Layout({ children }: { children: React.ReactNode }) {
   const info = usePanelInfo();
   const apiFailed = me.isError || info.isError;
   const apiReady = !apiFailed && !!me.data && !!info.data?.version;
+  const reportOnly = me.data?.mode === 'report_reader';
   const [mobileOpen, setMobileOpen] = useState(false);
 
   const drawer = (
@@ -94,7 +96,7 @@ export default function Layout({ children }: { children: React.ReactNode }) {
       </Box>
       <Divider sx={{ mb: 1 }} />
       <List sx={{ px: 1.25, flex: 1 }}>
-        {groups.map((g) => [
+        {(reportOnly ? [{ title: '报表', items: [{ ...nav[0], label: '流量趋势' }] }] : groups).map((g) => [
           <ListSubheader key={`h-${g.title}`} disableSticky
             sx={{ bgcolor: 'transparent', color: 'text.secondary', fontSize: '.68rem',
                   letterSpacing: '.16em', lineHeight: 2.4, px: 1.5, mt: 1 }}>
@@ -138,14 +140,14 @@ export default function Layout({ children }: { children: React.ReactNode }) {
 
   return (
     <Box sx={{ display: 'flex', minHeight: '100vh' }}>
-      <TrafficAlert />
+      {me.isSuccess && !reportOnly && <TrafficAlert />}
       <AppBar position="fixed" sx={{ width: { md: `calc(100% - ${WIDTH}px)` }, ml: { md: `${WIDTH}px` } }}>
         <Toolbar sx={{ gap: 1 }}>
           <IconButton aria-label="打开导航" color="inherit" edge="start" onClick={() => setMobileOpen(!mobileOpen)} sx={{ display: { md: 'none' } }}>
             <MenuRoundedIcon />
           </IconButton>
           <Typography component="h1" variant="h6" noWrap sx={{ flex: 1, fontSize: { xs: 16, sm: 19 } }}>
-            {nav.find((n) => (n.to === '/' ? loc.pathname === '/' : loc.pathname.startsWith(n.to)))?.label ?? 'Arch-GPT VPN'}
+            {reportOnly ? '流量趋势' : nav.find((n) => (n.to === '/' ? loc.pathname === '/' : loc.pathname.startsWith(n.to)))?.label ?? 'Arch-GPT VPN'}
           </Typography>
           {me.isSuccess && me.data.can_write && me.data.manual_only &&
             <Tooltip describeChild title="可手动启停账号、封禁和解封来源。自动处置与部署已关闭。">
@@ -190,7 +192,7 @@ export default function Layout({ children }: { children: React.ReactNode }) {
                 me.isPending ? '正在核验写入权限…' : '服务端未确认写入权限，当前只读。'}
             </Alert>
           )}
-          {children}
+          {me.isSuccess && (reportOnly ? <DailyReport /> : children)}
         </Box>
       </Box>
     </Box>

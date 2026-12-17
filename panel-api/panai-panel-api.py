@@ -517,7 +517,7 @@ def rotate_sub(uid):
         for ip in ([] if _state.enabled() else CFG.get("sub_peers") or []):
             try:
                 r = subprocess.run(
-                    ["ssh", "-i", key, "-o", "StrictHostKeyChecking=no",
+                    ["ssh", "-i", key, "-o", "StrictHostKeyChecking=yes",
                      "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", f"root@{ip}",
                      f"test -f {sub_dir}/{old} && echo EXISTS || echo GONE"],
                     capture_output=True, text=True, timeout=20)
@@ -671,15 +671,20 @@ def _meter_index(roster):
             if len(ids) == 1 and ids.issubset(roster)}
 
 
+def _meter_period(now):
+    # The active panel may run on a UTC or UTC+8 host. Both use the same calendar.
+    local = datetime.datetime.fromtimestamp(now, datetime.timezone(datetime.timedelta(hours=8)))
+    start = local.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    return local.strftime("%Y-%m"), int(start.timestamp())
+
+
 def _meter_tick():
     """Observation only. The quota writer and enforcement ledger are independent."""
-    import tempfile
     if not panai_safe.manual_only() or panai_conn is None:
         return
     path = _meter_path()
     if path.is_symlink():
         raise ValueError("unsafe meter path")
-    previous = json.loads(path.read_bytes())["samples"] if path.exists() else {}
     nodes = [n for n in CFG.get("nodes", []) if n.get("code")]
     if not nodes:
         return
@@ -687,6 +692,21 @@ def _meter_tick():
         results = list(pool.map(_meter_read, nodes))
     roster = load_roster()
     if not roster or not panai_safe.manual_only():
+        return
+    _commit_meter(nodes, results, roster)
+
+
+@_state.atomic
+def _commit_meter(nodes, results, roster):
+    path = _meter_path()
+    if not panai_safe.manual_only() or path.is_symlink():
+        return
+    if _state.enabled():
+        roster = load_roster()
+        previous = _state.load(path.name, {"samples": {}})["samples"]
+    else:
+        previous = json.loads(path.read_bytes())["samples"] if path.exists() else {}
+    if not roster:
         return
     index = _meter_index(roster)
     skip = tuple(CFG.get("no_traffic_record_groups", ["架构专用", "全栈专用"]) or [])
@@ -696,8 +716,7 @@ def _meter_tick():
             and not (meta.get("name") or "").startswith(skip)}
     visible = set(refs.values())
     now = int(time.time())
-    month = time.strftime("%Y-%m", time.localtime(now))
-    boundary = int(time.mktime(time.strptime(month, "%Y-%m")))
+    month, boundary = _meter_period(now)
     samples = {}
     for node, result in zip(nodes, results):
         code = node["code"]
@@ -721,6 +740,10 @@ def _meter_tick():
                 item["unmatched"] = unmatched
             item["accounts"] = {k: v for k, v in item["accounts"].items() if k in visible}
             samples[code] = item
+    if _state.enabled():
+        _state.save(path.name, dict(period=month, samples=samples))
+        return
+    import tempfile
     with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as f:
         try:
             json.dump(dict(period=month, samples=samples), f)
@@ -735,7 +758,7 @@ def _meter_loop():
     while panai_safe.manual_only():
         try:
             _meter_tick()
-        except Exception as exc:
+        except (_state.StateBlocked, Exception) as exc:
             print("quota observation failed:", type(exc).__name__, flush=True)
         time.sleep(120)
 
@@ -783,11 +806,12 @@ def node_usage():
     if panai_conn is None:
         raise RuntimeError("quota visibility unavailable")
     store = _quota_store()
-    month = time.strftime("%Y-%m")
+    month, _ = _meter_period(time.time())
     samples = {}
     if panai_safe.manual_only():
         try:
-            meter = json.loads(_meter_path().read_bytes())
+            meter = (_state.load(_meter_path().name, {}) if _state.enabled()
+                     else json.loads(_meter_path().read_bytes()))
             if meter["period"] == month:
                 samples = meter["samples"]
         except (OSError, ValueError, TypeError, KeyError):
@@ -1003,7 +1027,7 @@ def _sub_sync_to_peers(subid, content=None):
     """把订阅文件推到 sub_peers(content=None 表示删除)。best-effort,失败不影响主流程。"""
     if panai_safe.off():panai_safe.refuse('_sub_sync_to_peers')
     key = CFG.get("sub_ssh_key")
-    sshopt = ["-i", key, "-o", "StrictHostKeyChecking=no", "-o", "ConnectTimeout=8", "-o", "BatchMode=yes"]
+    sshopt = ["-i", key, "-o", "StrictHostKeyChecking=yes", "-o", "ConnectTimeout=8", "-o", "BatchMode=yes"]
     remote_dir = CFG.get("sub_dir", "/var/www/sub")
     for ip in CFG.get("sub_peers", []):
         try:
@@ -1101,7 +1125,7 @@ def _run_xray_api(node, args):
         r = subprocess.run([xbin, "api", *args, "-s", api], capture_output=True, text=True, timeout=12)
     else:
         r = subprocess.run(
-            ["ssh", "-i", key, "-o", "StrictHostKeyChecking=no", "-o", "ConnectTimeout=8",
+            ["ssh", "-i", key, "-o", "StrictHostKeyChecking=yes", "-o", "ConnectTimeout=8",
              "-o", "BatchMode=yes", f"root@{node['address']}",
              f"{xbin} api {' '.join(args)} -s {api}"],
             capture_output=True, text=True, timeout=18)
@@ -1193,7 +1217,7 @@ def _vnstat_traffic(node):
     mode = "d" if cycle_day else "m"
     try:
         r = subprocess.run(
-            ["ssh", "-i", key, "-o", "StrictHostKeyChecking=no", "-o", "BatchMode=yes",
+            ["ssh", "-i", key, "-o", "StrictHostKeyChecking=yes", "-o", "BatchMode=yes",
              "-o", "ConnectTimeout=8", f"root@{node['address']}",
              f"vnstat -i {iface} --json {mode}"],
             capture_output=True, text=True, timeout=30)
@@ -1437,6 +1461,74 @@ def bulk_register(rows):
             "total": len(rows or []), "changed": len(done)}
 
 
+_READERS = "panel-report-readers.json"
+_READERS_LOCK = threading.RLock()
+
+
+def _report_readers():
+    if _state.enabled():
+        return _state.load(_READERS, {})
+    path = Path(CFG["roster"]).with_name(_READERS)
+    if not os.path.lexists(path):
+        return {}
+    info = path.lstat()
+    if path.is_symlink() or not path.is_file() or info.st_uid != os.getuid() or info.st_mode & 0o077:
+        raise _state.StateBlocked("unsafe report permissions")
+    return json.loads(path.read_bytes())
+
+
+def _may_manage_readers(admin):
+    return (admin.get('mode') == 'super_admin' and admin.get('can_add_admin') is True
+            and not panai_safe.manual_only() and not write_block(admin))
+
+
+@_state.atomic
+def _change_reader(admin, body, remove=None):
+    import tempfile
+    if not _may_manage_readers(admin):
+        raise PermissionError()
+    with _READERS_LOCK:
+        readers = dict(_report_readers())
+        if remove is not None:
+            if remove not in readers:
+                raise ValueError()
+            del readers[remove]
+            result = {"revoked": True}
+        else:
+            if not isinstance(body, dict) or set(body) != {"name", "digest"}:
+                raise ValueError()
+            name, digest = body['name'], body['digest']
+            if (not isinstance(name, str) or not re.fullmatch(r'[\w.-]{1,48}', name)
+                    or not isinstance(digest, str) or not re.fullmatch('[0-9a-f]{64}', digest)
+                    or len(readers) >= 100 or any(r['name'] == name or r['digest'] == digest
+                                                 for r in readers.values())
+                    or any(a.get("name") == name for a in admin_records())):
+                raise ValueError()
+            key = uuidlib.uuid4().hex
+            readers[key] = dict(name=name, digest=digest)
+            result = {"id": key}
+        if _state.enabled():
+            _state.save(_READERS, readers)
+        else:
+            path = Path(CFG["roster"]).with_name(_READERS)
+            with tempfile.NamedTemporaryFile(mode='w', dir=path.parent, delete=False) as tmp:
+                try:
+                    json.dump(readers, tmp)
+                    tmp.flush()
+                    os.fsync(tmp.fileno())
+                    os.replace(tmp.name, path)
+                    directory = os.open(path.parent, os.O_DIRECTORY)
+                    try:
+                        os.fsync(directory)
+                    finally:
+                        os.close(directory)
+                finally:
+                    Path(tmp.name).unlink(missing_ok=True)
+        if _report_readers() != readers:
+            raise _state.StateBlocked("report permissions not confirmed")
+        return result
+
+
 def write_block(admin):
     if (os.path.lexists(panai_safe.MARKER)
             or os.path.lexists(panai_safe.MARKER.with_name('management-pending.json'))
@@ -1450,6 +1542,21 @@ def write_block(admin):
 def _ha_request(function):
     @wraps(function)
     def call(self,*args,**kwargs):
+        if function.__name__ != 'do_GET' and self._path().startswith(('/admin/', '/deploy/')):
+            import syslog
+            # Avoid touching the state backend before writer and role checks.
+            caller = self.headers.get("Hiddify-API-Key", "")
+            actor = next((a for a in admin_records() if caller and caller.isascii()
+                          and secrets.compare_digest(caller, a['key'])), None)
+            category = self._path().strip('/').split('/')[:2]
+            action = category[-1] if category[-1] in {
+                'user','block_ip','unblock_ip','kick','rotate_sub','report_readers',
+                'alert_config','alert_test','loc_invite','loc_forget','bulk_register','kiwivm'
+            } else 'unknown'
+            self._audit_operation = dict(operation=uuidlib.uuid4().hex, method=function.__name__[3:],
+                action=action, actor=hashlib.sha256(str(actor.get('name','')).encode()).hexdigest()[:16]
+                if actor else 'anonymous')
+            syslog.syslog(syslog.LOG_NOTICE, json.dumps(dict(self._audit_operation, phase='attempt')))
         # 处置已关:任何非 GET 请求在路由分发之前一律拒绝,含两个免鉴权的定位上报入口。
         if function.__name__!='do_GET' and os.path.lexists(panai_safe.MARKER):
             return self._send(403,{'detail':'处置与写操作已关闭'})
@@ -1493,8 +1600,13 @@ class H(BaseHTTPRequestHandler):
     server_version = "PanAIFreeVpnPanelAPI"
 
     def _send(self, code, obj):
+        if getattr(self, '_audit_operation', None):
+            import syslog
+            syslog.syslog(syslog.LOG_NOTICE, json.dumps(dict(self._audit_operation, phase='response', status=code)))
+            self._audit_operation = None
         body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
         self.send_response(code)
+        self.send_header("Cache-Control", "no-store")
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
@@ -1523,9 +1635,16 @@ class H(BaseHTTPRequestHandler):
 
     def _admin(self):
         key = self.headers.get("Hiddify-API-Key", "")
+        if not key or not key.isascii():
+            return None
         for admin in admin_records():
             if secrets.compare_digest(key, admin["key"]):
                 return admin
+        if re.fullmatch(r"view_[A-Za-z0-9_-]{43}", key):
+            digest = hashlib.sha256(key.encode()).hexdigest()
+            for row in _report_readers().values():
+                if secrets.compare_digest(digest, row["digest"]):
+                    return dict(name=row['name'], mode='report_reader', can_add_admin=False)
         return None
 
     def _auth(self):
@@ -1559,20 +1678,33 @@ class H(BaseHTTPRequestHandler):
             if panai_locfix is None:
                 return self._send_html(503, "定位模块未就绪(缺 panai_locfix.py)")
             return self._send_html(200, panai_locfix.page_html(m.group(1)))
-        if not self._auth():
+        current_admin = self._admin()
+        if current_admin is None:
             return self._send(401, {"detail": "unauthorized"})
+        if current_admin.get('mode') == 'report_reader' and p not in ('/admin/me/', '/admin/traffic_daily/'):
+            return self._send(403, {"detail": "仅可查看汇总报表"})
+        if p == "/admin/traffic_daily/":
+            if panai_conn is None:
+                return self._send(503, {"detail": "流量汇总暂不可用"})
+            report = panai_conn.traffic_report(90)
+            return self._send(200, {"daily": [
+                {k: row[k] for k in ('date', 'up', 'down')} for row in report['daily']
+            ]})
         if p == "/admin/me/":
-            admin = dict(self._admin())
+            admin = dict(current_admin)
             admin.pop("key", None)
             admin["write_block"] = write_block(admin)
             admin["can_write"] = admin["write_block"] is None
             admin["manual_only"] = panai_safe.manual_only()
+            admin["manage_readers"] = _may_manage_readers(current_admin)
             return self._send(200, admin)
         if p == "/admin/admin_user/":
-            return self._send(200, [
+            users = [
                 {k: value for k, value in admin.items() if k != "key"}
                 for admin in admin_records()
-            ])
+            ]
+            users.extend(dict(uuid=k, name=v["name"], mode="report_reader") for k,v in _report_readers().items())
+            return self._send(200, users)
         if p == "/admin/user/":
             return self._send(200, list_users())
         if p == "/admin/server_status/":
@@ -1638,12 +1770,24 @@ class H(BaseHTTPRequestHandler):
             if deploy_core is None:
                 return self._send(503, {"detail": "deploy 后端未就绪"})
             job = deploy_core.get_job(m.group(1))
-            return self._send(200, job) if job else self._send(404, {"detail": "未知 job_id"})
+            if not job:
+                return self._send(404, {"detail": "未知 job_id"})
+            public = {k: job[k] for k in ("status", "ok") if k in job}
+            if job.get("status") == "done" and not job.get("ok"):
+                public["error"] = "部署未确认，请在服务器核对任务状态，勿重复提交。"
+            return self._send(200, public)
         return self._send(404, {"detail": "not found"})
 
     @_ha_request
     def do_POST(self):
         p = self._path()
+        if p == "/admin/report_readers/":
+            try:
+                return self._send(201, _change_reader(self._admin(), self._body()))
+            except PermissionError:
+                return self._send(403, {"detail": "无报表授权权限"})
+            except ValueError:
+                return self._send(400, {"detail": "请检查名称、重复授权或授权数量"})
         # 坐标上报:**必须在 _auth() 之前**(用户手里没有 admin key)。
         # 免鉴权端点的三道闸门,一道都不能省:
         #   1. 体积上限 —— 否则一个 Content-Length: 10G 就能把内存吃光
@@ -1803,6 +1947,13 @@ class H(BaseHTTPRequestHandler):
             if deploy_core is None:
                 return self._send(503, {"detail": "deploy 后端未就绪(缺 deploy_core/依赖)"})
             body = self._body()
+            if not isinstance(body, dict):
+                return self._send(400, {"detail": "部署请求格式错误"})
+            for existing in all_nodes():
+                if (str(body.get("node_code") or "").upper() == existing.get("code")
+                        or (existing.get("address") and str(body.get("ip") or "").strip() == existing["address"])
+                        or (existing.get("veid") and str(body.get("veid") or "").strip() == str(existing["veid"]))):
+                    return self._send(409, {"detail": "目标已在节点清单中，禁止覆盖现有节点"})
             body["register"] = False   # 93 上不做本机 xray-client 登记(那是本机的事)
             try:
                 job_id = deploy_core.start_deploy_job(body)
@@ -1833,6 +1984,14 @@ class H(BaseHTTPRequestHandler):
     def do_DELETE(self):
         if not self._auth():
             return self._send(401, {"detail": "unauthorized"})
+        reader = re.fullmatch(r"/admin/report_readers/([0-9a-f]{32})/", self._path())
+        if reader:
+            try:
+                return self._send(200, _change_reader(self._admin(), {}, remove=reader[1]))
+            except PermissionError:
+                return self._send(403, {"detail": "无报表授权权限"})
+            except ValueError:
+                return self._send(404, {"detail": "授权不存在"})
         uid = self._uuid_from_path()
         if uid:
             try:

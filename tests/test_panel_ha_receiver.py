@@ -32,6 +32,20 @@ class ReceiverTests(unittest.TestCase):
         self.assertEqual(self.control.marker()['phase'],'writers_stopped')
         with self.assertRaises(RuntimeError):self.receiver.apply(self.op)
 
+    def test_meter_replaces_stale_observation_on_handover(self):
+        name = 'node-observed-traffic.json'
+        self.assertIn(name, self.value['absent_files'])
+        self.value['absent_files'].remove(name)
+        record = {'period': '2026-12', 'samples': {'A': {'updated': 42}}}
+        self.value['records'][name] = record
+        self.value['manifest'][name] = r.ha.digest(json.dumps(record,sort_keys=True).encode())
+        raw = json.dumps(self.value,sort_keys=True).encode()
+        r.ha.atomic(self.data/name, {'period': '2026-11'})
+        self.receiver.prepare(raw,self.op,r.ha.digest(raw))
+        self.receiver.apply(self.op)
+        self.assertEqual(json.loads((self.data/name).read_bytes()), record)
+        self.assertEqual((self.data/name).stat().st_mode & 0o777, 0o600)
+
     def test_lost_peer_proof_prevents_import(self):
         self.receiver.prepare(self.raw,self.op,self.sha);self.proof['safe_to_takeover']=False
         with self.assertRaises(RuntimeError):self.receiver.apply(self.op)

@@ -450,6 +450,52 @@ class HttpTests(Switch):
         (answer,) = sent
         return answer
 
+    def test_reports_never_include_raw_records(self):
+        self.conn.traffic_report.return_value = {'daily': [{'date':'2026-10-01','up':1,'down':2}],
+                                                 'top_ips':['sensitive'], 'per_user':['private']}
+        code, result = self.request('GET','/admin/traffic_daily/')
+        self.assertEqual(code, 200)
+        self.assertEqual(list(result), ['daily'])
+        self.assertEqual(result['daily'][0]['up'], 1)
+
+    def test_job_view_filters_secrets_and_logs(self):
+        self.deploy.get_job.return_value = dict(status="done", ok=True, vless="private", log="private")
+        self.assertEqual(self.request("GET","/deploy/status/abcd/"),(200,{"status":"done","ok":True}))
+
+    def test_deploy_rejects_existing_inventory(self):
+        with patch.object(api, 'all_nodes', return_value=[{'code':'USA-TST-A1','address':'192.0.2.11','veid':77}]):
+            for field, value in [('node_code','usa-tst-a1'), ('ip','192.0.2.11'),('veid','77')]:
+                code, _ = self.request('POST','/deploy/kiwivm/',body=json.dumps({field:value}).encode())
+                self.assertEqual(code,409)
+            self.deploy.start_deploy_job.assert_not_called()
+
+    def test_report_reader_can_only_read_summary_and_can_be_revoked(self):
+        import hashlib
+        from secrets import token_urlsafe
+        token = 'view_' + token_urlsafe(32)
+        digest = hashlib.sha256(token.encode()).hexdigest()
+        body = json.dumps({'name':'reporter','digest':digest}).encode()
+        superuser = {'key':'fixture-key','mode':'super_admin','can_add_admin':True}
+        self.conn.traffic_report.return_value = {'daily': []}
+        with patch.object(api, 'admin_records', return_value=[superuser]), \
+             patch.dict(api.CFG, {'roster':str(self.dir/'roster.json')}):
+            marker = self.dir/'MANUAL_ONLY'
+            marker.touch()
+            self.assertEqual(self.request('POST','/admin/report_readers/',body=body)[0],403)
+            marker.unlink()
+            code, result = self.request('POST','/admin/report_readers/',body=body)
+            self.assertEqual(code,201)
+            self.assertNotIn(digest,json.dumps(result))
+            self.assertEqual(self.request('GET','/admin/traffic_daily/',token)[0],200)
+            self.assertEqual(self.request('GET','/admin/me/',token)[1]['mode'],'report_reader')
+            for path in ('/admin/user/', '/admin/admin_user/', '/nodes/traffic/', '/admin/traffic_report/'):
+                self.assertEqual(self.request('GET',path,token)[0],403)
+            self.assertEqual(self.request('POST','/admin/report_readers/',token,body)[0],403)
+            self.assertEqual(self.request('POST','/admin/report_readers/',body=body)[0],400)
+            path='/admin/report_readers/'+result['id']+'/'
+            self.assertEqual(self.request('DELETE',path)[0],200)
+            self.assertEqual(self.request('GET','/admin/me/',token)[0],401)
+
     def test_off_every_write_route_is_403_before_auth_role_check_or_business_code(self):
         self.off()
         for key in ('fixture-key', '', 'wrong-key'):

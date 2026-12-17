@@ -14,6 +14,11 @@ spec.loader.exec_module(api)
 
 
 class MeterTests(unittest.TestCase):
+    def test_same_billing_boundary_on_both_panel_hosts(self):
+        boundary = 1767225600 - 8 * 3600
+        self.assertEqual(api._meter_period(boundary), ('2026-01', boundary))
+        self.assertEqual(api._meter_period(boundary - 1)[0], '2025-12')
+
     def test_alias_requires_unique_registered_identity(self):
         clients = [{'id': 'a', 'email': 'prior'}, {'id': 'a', 'email': 'prior'},
                    {'id': 'b', 'email': 'conflict'}, {'id': 'a', 'email': 'conflict'},

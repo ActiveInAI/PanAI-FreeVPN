@@ -104,6 +104,16 @@ class ControllerTests(unittest.TestCase):
         path.write_text('{}')
         with self.assertRaises(RuntimeError):self.control.snapshot(self.op)
 
+    def test_meter_survives_verified_export(self):
+        for name in ha.STATE_FILES[:4]:
+            ha.atomic(self.data/name, {})
+        meter = {'period': '2026-12', 'samples': {'node': {'updated': 12}}}
+        ha.atomic(self.data/'node-observed-traffic.json', meter)
+        self.control.stop(self.op)
+        sha = self.control.snapshot(self.op)['snapshot_sha256']
+        raw = self.control.export(self.op, sha)
+        self.assertEqual(ha.verify_snapshot(raw, self.op, sha)['records']['node-observed-traffic.json'], meter)
+
     def test_snapshot_failure_does_not_publish_stop_proof(self):
         self.control.stop(self.op)
         p=self.data/'roster.json';p.write_text('corrupt JSON');p.chmod(0o600)

@@ -20,18 +20,25 @@ import { useEncryptionFacts } from '../lib/facts';
 import { GOLD_GRADIENT } from '../theme';
 
 import { ProviderOffers, ProviderPurchase } from '../components/ProviderOffers';
+import { ReaderAccess } from '../components/DailyReport';
 
 const NODE_CODE_RE = /^[A-Z]{3}-[A-Z0-9]{3}-A[0-9]+$/;
 
 export function Admins() {
   const { data, isLoading, isError } = useAdmins();
+  const me = useMe();
   if (isLoading) return <LinearProgress />;
   if (isError) return <Alert severity="error">无法读取管理员列表</Alert>;
   if (!data?.length) return <Alert severity="info">暂无管理员记录</Alert>;
   return (
     <Box>
+      {me.data?.manage_readers ? <ReaderAccess readers={data.filter(a => a.mode === 'report_reader')} /> :
+        <Alert severity="info" sx={{ mb: 2 }}>
+          {me.data?.manual_only ? '受控管理仅允许手动启停账号及管理来源封禁。' : '当前权限仅可查看管理员列表。'}
+          报表员仅可查看汇总流量。系统管理员由服务端配置。
+        </Alert>}
       <Grid container spacing={2}>
-        {(data ?? []).map((a, i) => (
+        {data.map((a, i) => (
           <Grid size={{ xs: 12, sm: 6, md: 4 }} key={a.uuid ?? i}>
             <Card><CardContent>
               <Stack direction="row" spacing={2} sx={{ alignItems: 'center' }}>
@@ -40,11 +47,12 @@ export function Admins() {
                 </Avatar>
                 <Box>
                   <Typography sx={{ fontWeight: 700 }}>{a.name}</Typography>
-                  <Chip size="small" label={a.mode ?? 'admin'} sx={{ mt: 0.5 }} />
+                  <Chip size="small" label={a.mode === 'super_admin' ? '超级管理员' : a.mode === 'admin' ? '管理员'
+                    : a.mode === 'report_reader' ? '只读报表员' : '只读'} sx={{ mt: 0.5 }} />
                 </Box>
               </Stack>
               <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 1.5 }}>
-                上限 {a.max_users ?? '∞'} 用户 · {a.max_active_users ?? '∞'} 活跃 · 语言 {a.lang}
+                {a.mode === 'report_reader' ? '汇总流量 · CSV 导出' : '权限来源 · 服务端配置'}
               </Typography>
             </CardContent></Card>
           </Grid>
@@ -104,7 +112,6 @@ function AutoDeployCard({ jobId, setJobId }: { jobId: string | null; setJobId: (
     veid: '', api_key: '', provider: 'kiwivm', ip: '', ssh_port: '22', root_password: '',
   });
   const [confirmed, setConfirmed] = useState(false);
-  const [register, setRegister] = useState(true);
   const set = (k: keyof typeof f) => (e: React.ChangeEvent<HTMLInputElement>) => {
     setConfirmed(false);
     setF({ ...f, ...(k === 'provider' ? { api_key: '', root_password: '', veid: '', ip: '' } : {}), [k]: e.target.value });
@@ -136,7 +143,7 @@ function AutoDeployCard({ jobId, setJobId }: { jobId: string | null; setJobId: (
         ip: f.ip.trim(),
         ssh_port: Number(f.ssh_port) || 22,
         root_password: f.root_password,
-        register,
+        register: false,
       },
       { onSuccess: (job) => { setJobId(job.job_id); setConfirmed(false); setF(prev => ({ ...prev, api_key: '', root_password: '' })); } },
     );
@@ -222,9 +229,7 @@ function AutoDeployCard({ jobId, setJobId }: { jobId: string | null; setJobId: (
           <FormControlLabel
             control={<Checkbox checked={confirmed} onChange={(e) => setConfirmed(e.target.checked)} />}
             label="我确认该机器可被重装、其上数据可丢弃" />
-          <FormControlLabel
-            control={<Checkbox checked={register} onChange={(e) => setRegister(e.target.checked)} />}
-            label="部署成功后接入并登记节点" />
+          <Typography variant="body2" color="text.secondary">请先独立核验 SSH 主机密钥。新节点部署后需另行验收登记。</Typography>
           <Box sx={{ flexGrow: 1 }} />
           <Button
             variant="contained" startIcon={busy ? <CircularProgress size={16} /> : <RocketLaunchRoundedIcon />}
@@ -250,11 +255,6 @@ function AutoDeployCard({ jobId, setJobId }: { jobId: string | null; setJobId: (
         {phase === 'done' && (
           <Alert severity={status.data?.ok ? 'success' : 'warning'} sx={{ mt: 1.5 }}>
             {status.data?.ok ? '部署完成。' : `部署未成功：${status.data?.error ?? ''}`}
-            {status.data?.vless && (
-              <Typography variant="caption" sx={{ display: 'block', mt: 0.5, overflowWrap: 'anywhere', minWidth: 0 }}>
-                vless:// 已生成并登记（勿外泄）。
-              </Typography>
-            )}
           </Alert>
         )}
         <Divider sx={{ mt: 2 }} />

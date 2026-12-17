@@ -89,7 +89,7 @@ throttled=[(m.get('name'),round(m.get('current_usage_GB',0) or 0,2))
 def act(node):
     try:
         ip=node['address']
-        c=['systemctl','is-active','xray'] if is_local(node) else ['ssh','-i',KEY,'-o','StrictHostKeyChecking=no','-o','ConnectTimeout=8','-o','BatchMode=yes','root@'+ip,'systemctl is-active xray']
+        c=['systemctl','is-active','xray'] if is_local(node) else ['ssh','-i',KEY,'-o','StrictHostKeyChecking=yes','-o','ConnectTimeout=8','-o','BatchMode=yes','root@'+ip,'systemctl is-active xray']
         return subprocess.run(c,capture_output=True,text=True,timeout=14).stdout.strip() or 'unknown'
     except Exception: return 'timeout'
 nodes=[]

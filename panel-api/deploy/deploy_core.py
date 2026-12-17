@@ -10,7 +10,7 @@
 """自研后端（9009）的「自动部署」参考 handler。
 
 面板前端 POST 同源 `/deploy/kiwivm`（反代到本服务），本服务调 `src/deploy-remote.py`
-执行「KiwiVM 重装 → SSH 推 deploy-reality-node.sh → 抓 vless://」，回 {ok, vless, log}。
+执行「KiwiVM 重装 → SSH 推 deploy-reality-node.sh → 抓 vless://」，只返回任务结果，不回传订阅凭据。
 
 分两层，便于嵌入任意框架：
   - deploy_kiwivm(req, ...)  —— 框架无关核心，subprocess 可注入（离线可测）
@@ -37,10 +37,9 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
 # deploy-remote.py 默认在 src/；可用环境变量覆盖（9009 上文件布局可能不同）
-DEPLOY_REMOTE_SCRIPT = os.environ.get("DEPLOY_REMOTE_SCRIPT", str(REPO / "src" / "deploy-remote.py"))
+DEPLOY_REMOTE_SCRIPT = os.environ.get("DEPLOY_REMOTE_SCRIPT", str(Path(__file__).with_name("deploy-remote.py")))
 DEPLOY_PYTHON = os.environ.get("DEPLOY_PYTHON", sys.executable)
 NODE_CODE_RE = re.compile(r"^[A-Z]{3}-[A-Z0-9]{3}-A[0-9]+$")
-VLESS_RE = re.compile(r"vless://\S+")
 
 
 class DeployError(ValueError):
@@ -52,14 +51,10 @@ def _subprocess_runner(cmd: list[str], env: dict, timeout: int) -> tuple[int, st
     return p.returncode, p.stdout or "", p.stderr or ""
 
 
-def _tail(text: str, limit: int = 4000) -> str:
-    return text if len(text) <= limit else text[-limit:]
-
-
 def validate_req(req: dict) -> dict:
     """快速校验 + 归一化入参（端点可在入队前 400，不必先起任务）。非法抛 DeployError。"""
     code = str(req.get("node_code", "")).upper()
-    if not NODE_CODE_RE.match(code):
+    if not NODE_CODE_RE.fullmatch(code):
         raise DeployError("节点代码格式应为 USA-LAX-A1")
     provider = str(req.get("provider") or "kiwivm").strip().lower()
     if provider not in ("kiwivm", "kuroit"):
@@ -73,12 +68,16 @@ def validate_req(req: dict) -> dict:
         if not veid or not api_key:
             raise DeployError("缺少 KiwiVM veid / api_key")
     else:
-        # Kuroit 没有任何 API:重装必须操作者在网页控制台自己做完,
-        # 面板只接管"SSH 进去部署"那一半。缺 IP 或密码就没法继续,
-        # 与其部署到一半失败,不如在入队前就说清楚。
+        import ipaddress
+        try:
+            address = ipaddress.ip_address(ip)
+            if not address.is_global or address.is_multicast or not 1 <= int(ssh_port) <= 65535:
+                raise ValueError
+        except ValueError:
+            raise DeployError("请填写有效的公网主机地址及 SSH 端口") from None
         if not ip or not root_password:
             raise DeployError(
-                "Kuroit 无 API:请先在其网页控制台把系统重装为 Debian 12,"
+                "请先在其网页控制台把系统重装为 Debian 12,"
                 "再填入服务器 IP 与重装后的 root 密码")
     return {
         "node_code": code, "provider": provider,
@@ -132,14 +131,11 @@ def deploy_kiwivm(req: dict, *, runner=None, timeout: int = 1800) -> dict:
         rc, out, err = run(cmd, env, timeout)
     except subprocess.TimeoutExpired:
         return {"ok": False, "error": f"部署超时（>{timeout}s）"}
-    except Exception as exc:  # noqa: BLE001
-        return {"ok": False, "error": f"部署进程异常：{exc}"}
-
-    log = _tail(out + ("\n--- stderr ---\n" + err if err.strip() else ""))
-    m = VLESS_RE.search(out)
-    if rc == 0 and m:
-        return {"ok": True, "vless": m.group(0), "log": log}
-    return {"ok": False, "error": f"部署失败（退出码 {rc}）", "log": log}
+    except Exception:
+        return {"ok": False, "error": "部署进程异常，请核对执行结果"}
+    if rc == 0 and "PANAI_DEPLOY_OK" in out.splitlines():
+        return {"ok": True}
+    return {"ok": False, "error": f"部署失败（退出码 {rc}）"}
 
 
 def auth_ok(api_key_header: str | None) -> bool:
@@ -184,8 +180,8 @@ def run_job(job_id: str, req: dict, *, runner=None) -> None:
         result = deploy_kiwivm(req, runner=runner)
     except DeployError as exc:  # 理论上已在入队前校验，兜底
         result = {"ok": False, "error": str(exc)}
-    except Exception as exc:  # noqa: BLE001
-        result = {"ok": False, "error": f"任务异常：{exc}"}
+    except Exception:
+        result = {"ok": False, "error": "部署结果未确认"}
     _job_set(job_id, status="done", **result)
 
 
@@ -268,8 +264,7 @@ def _selftest() -> int:
             "label": "x", "country": "US"}
 
     # —— 成功路径（桩 runner 模拟部署脚本输出含 vless://）——
-    sample_out = ("[*] ...\nvless://uuid@1.2.3.4:443?type=tcp&security=reality&"
-                  "pbk=K&sid=S&sni=www.apple.com&fp=chrome#USA-LAX-A1\n部署完成。\n")
+    sample_out = "PANAI_DEPLOY_OK\n"
     seen = {}
 
     def ok_runner(cmd, env, timeout):
@@ -277,7 +272,7 @@ def _selftest() -> int:
         return 0, sample_out, ""
 
     res = deploy_kiwivm(good, runner=ok_runner)
-    assert res["ok"] is True and res["vless"].startswith("vless://"), res
+    assert res == {"ok": True}, res
     # 凭据进 env 不进 argv
     assert "SECRETKEY123" not in " ".join(seen["cmd"]), "api_key 不应出现在命令行参数"
     assert seen["env"]["KIWIVM_VEID"] == "123" and seen["env"]["KIWIVM_API_KEY"] == "SECRETKEY123"
@@ -287,7 +282,7 @@ def _selftest() -> int:
     # —— 失败路径（退出码非 0 / 无 vless）——
     res2 = deploy_kiwivm(good, runner=lambda c, e, t: (1, "boom", "stderr detail"))
     assert res2["ok"] is False and "退出码 1" in res2["error"], res2
-    assert "stderr detail" in res2["log"], res2
+    assert "stderr detail" not in str(res2), res2
 
     # —— register=False 不传 --register ——
     res3 = deploy_kiwivm({**good, "register": False}, runner=ok_runner)
@@ -298,7 +293,7 @@ def _selftest() -> int:
     jid = start_deploy_job(good, runner=ok_runner, spawn=False)
     job = get_job(jid)
     assert job and job["status"] == "done" and job["ok"] is True, job
-    assert job["vless"].startswith("vless://"), job
+    assert "vless" not in job and "log" not in job, job
     assert get_job("不存在的id") is None
 
     # —— 入队前校验失败 → DeployError，不建 job ——

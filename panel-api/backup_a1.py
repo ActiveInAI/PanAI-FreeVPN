@@ -45,9 +45,9 @@ def legacy_backup():
     # 清理登记在 atexit,不放在末尾。原先 os.remove 写在最后一行之前,
     # 中间任何一步(ssh 超时、A2 不可达)抛异常都会把这个含全部凭据的包留在 /tmp。
     atexit.register(lambda: os.path.exists(tar) and os.remove(tar))
-    def a2(cmd,t=25): return subprocess.run(['ssh','-i',KEY,'-o','StrictHostKeyChecking=no','-o','ConnectTimeout=10','-o','BatchMode=yes','root@'+A2,cmd],capture_output=True,text=True,timeout=t)
+    def a2(cmd,t=25): return subprocess.run(['ssh','-i',KEY,'-o','StrictHostKeyChecking=yes','-o','ConnectTimeout=10','-o','BatchMode=yes','root@'+A2,cmd],capture_output=True,text=True,timeout=t)
     a2('mkdir -p /root/a1-backup && chmod 700 /root/a1-backup')
-    subprocess.run('cat %s | ssh -i %s -o StrictHostKeyChecking=no -o BatchMode=yes root@%s "umask 077; cat > /root/a1-backup/a1-backup-%s.tar.gz"'%(tar,KEY,A2,ts),shell=True,timeout=120)
+    subprocess.run('cat %s | ssh -i %s -o StrictHostKeyChecking=yes -o BatchMode=yes root@%s "umask 077; cat > /root/a1-backup/a1-backup-%s.tar.gz"'%(tar,KEY,A2,ts),shell=True,timeout=120)
     # 本地 umask 管不到远端:落地文件的权限由**远端 shell** 的 umask 决定,
     # 所以既要在远端命令里显式 umask 077,也要把历史上已经落成 644 的补回来。
     # 这一条是实测发现的 —— 本地改完 umask 后,A2 上的新包仍然是 644。

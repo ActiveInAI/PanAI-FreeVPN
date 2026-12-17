@@ -24,7 +24,8 @@ WRITERS = ('panai-panel-api.py', 'monthly_quota.py', 'consistency_check.py',
            'panai_node_quota.py', 'panai_expiry.py', 'encryption_sentinel.py',
            'regenerate_subscriptions.py', 'geo-update.py', 'gen_dashboard.py', 'backup_a1.py')
 STATE_FILES = ('roster.json', 'monthly-usage.json', 'userstats-snapshot.json',
-               'node-params-baseline.json', 'node-user-traffic.json', 'conn-history.json',
+               'node-params-baseline.json', 'node-user-traffic.json', 'node-observed-traffic.json',
+               'conn-history.json',
                'conn-offsets.json', 'sub-audit.json', 'sub-binding.json', 'subid-history.json',
                'account-throttle.json', 'ip-blocklist.json', 'ip-throttle.json',
                'ip-traffic.json', 'ip-traffic-last.json', 'ip-traffic-daily.json',
@@ -32,7 +33,7 @@ STATE_FILES = ('roster.json', 'monthly-usage.json', 'userstats-snapshot.json',
                'alert-state.json', 'alert-log.json', 'feishu-p2p.json',
                'loc-attempts.json', 'loc-fix.json', 'loc-invites.json', 'geo-cache.json',
                'ha-effects.json', 'panel-shared-config.json', 'ha-notifications.json',
-               'ha-node-status.json')
+               'ha-node-status.json', 'panel-report-readers.json')
 STOPPED = {'MainPID': 0, 'API_listening': False, 'writer_processes': 0,
            'service_cgroup_processes': 0, 'unit_stopped': True}
 

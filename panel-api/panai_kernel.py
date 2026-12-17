@@ -190,7 +190,7 @@ def _probe(node):
                                capture_output=True, text=True, timeout=60)
         else:
             r = subprocess.run(
-                ["ssh", "-i", key, "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=no",
+                ["ssh", "-i", key, "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
                  "-o", "ConnectTimeout=8", "root@%s" % node.get("address"), "python3 -"],
                 input=PROBE, capture_output=True, text=True, timeout=75)
         line = (r.stdout or "").strip().splitlines()
