@@ -12,14 +12,20 @@ test -x "$python"
 test -x "$app/center"
 test -s "$keys/recipient.gpg"
 test -f .private-release.json
-install -m600 src/xray_transport_restore.py "$app/src/"
+state="$HOME/.local/state/panai-fleet"
+install -d -m700 "$state"
+(
+  cd control
+  go mod verify
+  CGO_ENABLED=0 go build -buildvcs=false -trimpath -ldflags='-s -w' -o "$app/quality-go.next" ./cmd/quality
+)
+printf '%s\n' '{"iad":"192.0.2.232","lax":"192.0.2.231","akl":"192.0.2.233","domain":"vpn-origin.example"}' > "$state/quality-targets.json.next"
+mv -T "$state/quality-targets.json.next" "$state/quality-targets.json"
+mv -T "$app/quality-go.next" "$app/quality-go"
+printf '#!/bin/bash\nexec %q %q\n' "$app/quality-go" "$1" > "$app/quality.new"
+install -m600 scripts/fleet_backup.py "$app/scripts/"
+printf '#!/bin/bash\nexec %q -IB %q --ssh-config %q "$@"\n' "$python" "$app/scripts/fleet_backup.py" "$1" > "$app/backup.new"
 for name in quality backup; do
-  install -m600 "scripts/fleet_$name.py" "$app/scripts/"
-  {
-    printf '#!/bin/bash\nexec %q -IB %q ' "$python" "$app/scripts/fleet_$name.py"
-    if [[ "$name" == backup ]]; then printf '%s ' --ssh-config; fi
-    printf '%q "$@"\n' "$1"
-  } > "$app/$name.new"
   chmod 700 "$app/$name.new"
   mv -T "$app/$name.new" "$app/$name"
 done

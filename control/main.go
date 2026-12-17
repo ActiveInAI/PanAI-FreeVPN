@@ -141,8 +141,8 @@ func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		r.Header.Set(keyHeader, s.key)
 	}
-	if r.URL.Path == "/admin/cdn/" {
-		g.cdnMode(w, r)
+	if r.URL.Path == "/admin/cdn/" || r.URL.Path == "/admin/network_quality/" {
+		g.managedRoute(w, r)
 		return
 	}
 	g.proxy.ServeHTTP(w, r)

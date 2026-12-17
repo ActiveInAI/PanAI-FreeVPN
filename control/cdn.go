@@ -47,9 +47,14 @@ func localController(ctx context.Context, change *cdnChange) (cdnState, error) {
 	return result, err
 }
 
-func (g *gateway) cdnMode(w http.ResponseWriter, r *http.Request) {
+func (g *gateway) managedRoute(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	write := r.Method == http.MethodPut
+	qualityRequest := r.URL.Path == "/admin/network_quality/"
+	if qualityRequest && r.Method != "GET" {
+		w.WriteHeader(405)
+		return
+	}
 	if !write && r.Method != "GET" {
 		w.WriteHeader(405)
 		return
@@ -90,6 +95,10 @@ func (g *gateway) cdnMode(w http.ResponseWriter, r *http.Request) {
 	}
 	if json.NewDecoder(io.LimitReader(resp.Body, 16384)).Decode(&me) != nil || me.Mode == "" || me.Mode == "report_reader" {
 		w.WriteHeader(403)
+		return
+	}
+	if qualityRequest {
+		networkQuality(w, r)
 		return
 	}
 	allowed := me.CanWrite && me.Mode == "super_admin"

@@ -12,7 +12,7 @@ export default function NetworkQuality() {
   const outdated = isError || data?.stale;
   const codes = [...new Set(rows.map(r => r.code))];
   const best = rows.find(r => r.code + '-' + r.transport === data?.preferred);
-  const name = (kind: string) => kind === 'h3' ? 'HTTP/3' : 'TCP / REALITY';
+  const name = (kind: string) => kind === 'vision' ? 'Vision / REALITY' : kind === 'h3' ? 'XHTTP / HTTP/3' : 'TCP / REALITY';
   return <Stack spacing={2}>
     <BackupRoute />
     <Stack direction="row" sx={{ justifyContent:'space-between', alignItems:'center', gap:2 }}>

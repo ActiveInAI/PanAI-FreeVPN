@@ -585,7 +585,7 @@ export type KernelNode = {
   };
 };
 export interface PathQuality {
-  code: string; transport: 'tcp' | 'h3'; ok: boolean; ms: number | null;
+  code: string; transport: 'tcp' | 'vision' | 'h3'; ok: boolean; ms: number | null;
   median: number | null; jitter: number | null; samples: number;
   targets: number; success: number; score: number | null;
 }
