@@ -97,7 +97,18 @@ function ProviderLinks({ provider }: { provider: keyof typeof PROVIDER_LINKS }) 
   );
 }
 
+const KUROIT_STATUS: Record<string, string> = {
+  verified: '已核对实例与用量',
+  not_configured: '未配置客户接口',
+  configuration_error: '请核对接口配置及文件权限',
+  access_denied: '认证失败或权限不足',
+  rate_limited: '厂商限制请求频率',
+  invalid_response: '实例或数据校验失败',
+  unavailable: '厂商接口暂不可用',
+};
+
 const SOURCE_LABEL: Record<string, string> = {
+  kuroit: '用量来自 Kuroit API',
   kiwivm: '用量来自厂商 API',
   vnstat: '用量来自节点自计量(vnstat)',
   none: '用量未接',
@@ -379,6 +390,7 @@ export function Nodes() {
                 <KV k="VLESS 端口" v={ports.join(' / ') || '未获取'} />
                 <KV k="已建立连接" v={String(k?.stats?.established ?? '—')} />
                 <KV k="供应商" v={PROVIDER_LABEL[t.provider ?? ''] ?? t.provider ?? '未标注'} />
+                {t.provider === 'kuroit' && <KV k="厂商 API" v={KUROIT_STATUS[t.api_status ?? ''] ?? '未核验'} />}
                 <KV k={t.source === 'kiwivm' ? '计量起始（推算）' : '计量起始'} v={t.cycle_start || '未获取'} />
                 <KV k="下次重置" v={t.next_cycle || '未获取'} />
                 <KV k="接收 / 发送" v={t.rx_gb != null && t.tx_gb != null
@@ -394,7 +406,8 @@ export function Nodes() {
                   <Divider sx={{ mb: 1 }} />
                   <Typography variant="caption" color="text.secondary">
                     {t.source === 'kiwivm' && !t.error ? '厂商总量为计费依据，收发分项按采样估算。'
-                      : t.source === 'vnstat' ? '按节点收发流量估算，账单以厂商为准。'
+                      : t.source === 'kuroit' ? '厂商接口已核对实例，流量按十进制 GB 展示。'
+                      : t.source === 'vnstat' ? '当前使用节点收发流量估算，账单以厂商为准。'
                       : '流量暂不可用，请在厂商控制台核对。'}
                   </Typography>
                   <ProviderLinks provider={t.provider} />

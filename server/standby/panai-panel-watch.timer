@@ -1,0 +1,11 @@
+[Unit]
+Description=Probe preferred PanAI panel from the standby
+
+[Timer]
+OnBootSec=180
+OnUnitInactiveSec=30
+AccuracySec=1
+Unit=panai-panel-watch.service
+
+[Install]
+WantedBy=timers.target

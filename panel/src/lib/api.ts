@@ -195,8 +195,9 @@ export interface NodeTraffic {
   low: boolean; threshold_gb: number; error?: string;
   /** 供应商:kiwivm=搬瓦工(有厂商 API) / kuroit=节点自计量 / other */
   provider?: string;
-  /** 用量来源:kiwivm=厂商 API / vnstat=节点自计量 / none=无数据 */
+  /** 用量来源:kiwivm/kuroit=厂商 API / vnstat=节点自计量 / none=无数据 */
   source?: string;
+  api_status?: string;
   vless_encryption?: boolean;
   transport_security?: string;
 }

@@ -1,0 +1,12 @@
+[Unit]
+Description=PanAI standby panel API health and verified recovery
+After=network-online.target
+ConditionPathExists=/usr/local/lib/panai-panel/panel-ha-transition.py
+
+[Service]
+Type=oneshot
+User=root
+UMask=0077
+TimeoutStartSec=360
+Restart=no
+ExecStart=/usr/bin/python3 -IB /usr/local/lib/panai-panel/panel-ha-transition.py --watch-once

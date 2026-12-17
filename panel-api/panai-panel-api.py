@@ -1302,6 +1302,105 @@ def _kiwi_cycle(provider, next_reset, now):
     return details
 
 
+def _kuroit_read(path, token):
+    """GET only. Never forward the header to redirects or environment proxies."""
+    import http.client
+    conn = http.client.HTTPSConnection('console.webpillar.co.uk', timeout=8)
+    try:
+        conn.request("GET", path, headers={"Authorization": "Bearer " + token, "Accept": "application/json"})
+        reply = conn.getresponse()
+        if reply.status != 200:
+            raise ConnectionError(reply.status)
+        raw = reply.read(1048577)
+        if len(raw) > 1048576:
+            raise ValueError("oversize response")
+        return json.loads(raw)
+    finally:
+        conn.close()
+
+
+def _kuroit_file(path):
+    import stat
+    if (path.parent.resolve() != path.parent or path.parent.stat().st_uid != os.getuid()
+            or path.parent.stat().st_mode & 0o022):
+        raise ValueError("untrusted directory")
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, 'rb') as stream:
+        info = os.fstat(fd)
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+                or info.st_mode & 0o077 or info.st_nlink != 1 or info.st_size > 16384):
+            raise ValueError("unsafe provider settings")
+        return stream.read(16385).decode().strip()
+
+
+def _kuroit_traffic(node, root=Path('/etc/panai-providers'), get=_kuroit_read):
+    """Use only the customer API path and response mapping confirmed by the operator."""
+    import math
+    profile = root / 'kuroit-api.json'
+    if not os.path.lexists(profile):
+        return {'api_status': 'not_configured'}
+    try:
+        config = json.loads(_kuroit_file(profile))
+        if set(config) != {'path', 'fields', 'unit', 'nodes'}:
+            raise ValueError
+        server = str(config['nodes'][node['code']])
+        if (not re.fullmatch('[1-9][0-9]{0,18}', server)
+                or list(map(str, config['nodes'].values())).count(server) != 1):
+            raise ValueError
+        path = config['path']
+        if path.count('{id}') != 1 or not re.fullmatch(r'/api/(?:[a-zA-Z0-9_-]+/)*\{id\}(?:/[a-zA-Z0-9_-]+)*/?', path):
+            raise ValueError
+        fields = config['fields']
+        if not {'id','used','quota'} <= set(fields) <= {'id','used','quota','rx','tx','start','next'}:
+            raise ValueError
+        if not all(re.fullmatch(r'[a-zA-Z0-9_-]+(?:\.[a-zA-Z0-9_-]+)*', p) for p in fields.values()):
+            raise ValueError
+        scale = {'bytes': 1e-9, 'MiB': 2**20/1e9, 'GiB': 2**30/1e9, 'GB': 1}[config['unit']]
+        token = _kuroit_file(root/'kuroit-api.token')
+        if not re.fullmatch(r'[!-~]{1,4096}', token):
+            raise ValueError
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return {'api_status': 'configuration_error'}
+    try:
+        result = get(path.replace('{id}',server), token)
+    except ConnectionError as exc:
+        status = {401:'access_denied',403:'access_denied',429:'rate_limited'}.get(exc.args[0] if exc.args else None)
+        return {'api_status': status or 'unavailable'}
+    except Exception:
+        return {'api_status': 'unavailable'}
+
+    def field(name):
+        value = result
+        for part in fields[name].split('.'):
+            value = value[int(part)] if isinstance(value, list) else value[part]
+        return value
+
+    def quantity(name):
+        raw = field(name)
+        number = float(raw) * scale
+        if isinstance(raw, bool) or not math.isfinite(number) or number < 0:
+            raise ValueError
+        return number
+    try:
+        if str(field('id')) != server:
+            raise ValueError
+        quota, used = quantity('quota'), quantity('used')
+        if quota <= 0:
+            raise ValueError
+        row = dict(api_status='verified', source='kuroit', used_gb=round(used, 1),
+                   quota_gb=round(quota, 1), remaining_gb=round(max(0, quota-used), 1))
+        if 'rx' in fields and 'tx' in fields:
+            row.update(rx_gb=round(quantity('rx'),2), tx_gb=round(quantity('tx'),2))
+        if 'start' in fields and 'next' in fields:
+            start, end = [datetime.date.fromisoformat(field(k)) for k in ('start','next')]
+            if not start <= datetime.datetime.now(datetime.timezone.utc).date() < end:
+                raise ValueError
+            row.update(cycle_start=start.isoformat(), next_cycle=end.isoformat())
+        return row
+    except (KeyError, ValueError, TypeError, OverflowError, IndexError):
+        return {'api_status': 'invalid_response'}
+
+
 def node_traffic():
     """各节点剩余月流量(GB)。需节点配 veid+kiwivm_api_key;缺则 remaining_gb=None。缓存 5 分钟。"""
     now = time.time()
@@ -1325,6 +1424,11 @@ def node_traffic():
                 "vless_encryption": bool(n.get("encryption")),
                 "transport_security": ("reality" if (n.get("pbk") and n.get("sid"))
                                        else (n.get("security") or None))}
+        if item["provider"] == "kuroit":
+            item.update(_kuroit_traffic(n))
+            if item["source"] == "kuroit":
+                item["low"] = item["remaining_gb"] <= threshold
+                return item
         vn = _vnstat_traffic(n)
         if vn:
             item.update(vn)

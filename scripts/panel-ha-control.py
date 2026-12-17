@@ -362,7 +362,11 @@ def main():
                      'default_role','never_auto_disable_groups','quota_policy','traffic_alert_gb',
                      'alerts','sub_base','version','admin_key','admins']}
         business['nodes']=[{k:v for k,v in node.items() if k!='local'} for node in business['nodes']]
+        active = json.loads(protected(ROOT/'ACTIVE')) if os.path.lexists(ROOT/'ACTIVE') else {}
         print(json.dumps({'policy_sha256':policy,'state':control.state(),
+                          'active_source': active.get('phase') == 'active' and not control.marker(),
+                          'ready_for_recovery': not any(os.path.lexists(p) for p in
+                              (ROOT/'MAINTENANCE', DATA/'management-pending.json', DATA/'whole-host-policy.json')),
                           'local_api_healthy':api_healthy(),
                           'business_sha256':digest(json.dumps(business,sort_keys=True).encode()),
                           'local_nodes':[n['address'] for n in cfg['nodes'] if n.get('local')]}))
