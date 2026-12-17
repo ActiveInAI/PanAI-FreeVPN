@@ -45,3 +45,11 @@ Go 工具 cmd/transport 从已核验的两份 VLESS 账号清单派生独立 Vis
 完整配置使用两组 leastPing。主组只选 Vision。主组不可用时，loopback 将流量送入第二组，只选 XHTTP。两组均不可用时阻断代理请求。每 15 秒探测一次，恢复后新连接优先使用 Vision，既有连接可能需要重连。原有直连分流保留。通用链接列表不支持这种自动切换。
 
 新配置开关为受保护的 /etc/panai-panel/vision-ports.json，内容按已验证的节点代码指定 Vision 端口。未登记的节点不能自动加入。profile 子命令从标准输入接收 source 和 ports，batch 从标准输入接收端口映射并在新目录生成候选文件。发布时保留原始订阅 URL 和回滚副本，不允许未验证的节点进入生产订阅。
+
+## Go 运维程序
+
+- cmd/quality 每两分钟从现有本机 Xray 的已登记账号构造临时检测配置。Vision 和 XHTTP 各自检测两个 HTTPS 目标，只有两者成功且出口地址符合登记才通过。聚合结果写入两端 public.path_quality。管理接口从 PostgreSQL 读取并验证六条线路、时间戳及推荐类型。
+- cmd/panelbackup 在两端以 /usr/local/libexec/panai-panelbackup 安装，文件归 root、权限 0700。管理机只从唯一活动写入端获取加密流。启动时核对停写标识、任务调度摘要、配置、受管源码、程序清单和本机 API 健康。新归档兼容原有 GPG 格式，同时包含 Vision 端口策略。恢复核验对尚存的 Python 文件仍使用隔离编译器，仅做语法检查。
+- cmd/fleetcheck 在三台节点以 /usr/local/libexec/panai-fleetcheck 安装，文件归 root、权限 0700。管理机以 probe 核对节点与出口，以 check 额外检查并下载正式版。保留每周一 15:00 的原定时器。该程序没有升级入口，版本变更仍需管理员选定。节点上的既有启动校验器、桌面窗口和手动升级事务仍使用原有实现。
+
+先核对主机、程序摘要、系统服务和回滚文件，再在管理机运行安装脚本。管理机与节点的架构必须匹配。恢复文件备份与数据库备份时分别验收。不得把只读检查成功当成升级或回滚成功。
