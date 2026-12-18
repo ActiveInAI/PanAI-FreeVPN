@@ -24,7 +24,7 @@ import threading
 import time
 import urllib.request
 import urllib.error   # 显式导入:靠 request 间接带出 error 能跑但不可靠
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from node_policy import all_nodes as _policy_all_nodes
@@ -379,11 +379,16 @@ _RE_XRAY = re.compile(
     r".*?\bemail:\s*(?P<email>\S+)")
 
 
-def _xray_ts(s):
+def _xray_ts(s, code):
+    """Xray timestamps use the forwarding host clock, independent of the HA writer."""
+    offset = CFG.get("xray_log_offsets_minutes", {}).get(code, 480 if code == "USA-LAX-A1" else 0)
+    if type(offset) is not int or not -840 <= offset <= 840:
+        return None
     try:
-        return int(datetime.strptime(s, "%Y/%m/%d %H:%M:%S").timestamp())
-    except Exception:
-        return int(time.time())
+        wall = datetime.strptime(s, "%Y/%m/%d %H:%M:%S")
+        return int(wall.replace(tzinfo=timezone(timedelta(minutes=offset))).timestamp())
+    except (ValueError, OverflowError):
+        return None
 
 
 def _ingest_xray(text, code, hist, index=None):
@@ -412,7 +417,9 @@ def _ingest_xray(text, code, hist, index=None):
             email = uid
         if email in skip:
             continue
-        ts = _xray_ts(m.group("ts"))
+        ts = _xray_ts(m.group("ts"), code)
+        if ts is None:
+            continue
         u = hist.setdefault(email, {"ips": {}, "clients": {}})
         rec = u["ips"].setdefault(ip, {"first": ts, "last": ts, "count": 0, "nodes": [], "src": []})
         rec["first"] = min(rec["first"], ts)
@@ -486,8 +493,8 @@ def _binding_check(binding, uid, ts, ip, app, cc):
 def _nginx_ts(s):
     try:
         return int(datetime.strptime(s, "%d/%b/%Y:%H:%M:%S %z").timestamp())
-    except Exception:
-        return int(time.time())
+    except (ValueError, OverflowError):
+        return None
 
 
 def _ingest_nginx(text, submap, hist, code="", audit=None, binding=None, geo=None):
@@ -515,6 +522,8 @@ def _ingest_nginx(text, submap, hist, code="", audit=None, binding=None, geo=Non
             continue
         own_node = ip in own_node_ips
         ts = _nginx_ts(m.group("t"))
+        if ts is None:
+            continue
         info = parse_ua(ua)
         shared = len(uuids) > 1
         status = int(m.group("st") or 0)
