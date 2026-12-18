@@ -20,5 +20,5 @@
 
 - 日志服务使用 `/usr/local/libexec/panai-logfilter --policy /etc/panai-panel/private-log-policy.json`。加入 `--check` 可只检查策略和 FIFO 类型。
 - 配额服务使用 `/usr/local/libexec/panai-quota tick`。用 `check` 只读核验计量及三个入站。原有校准和状态展示工具仍保留。
-- systemd 255 上切换日志主进程前确认 socket 活跃、Restart=always、原有看门狗有效。切换期间使用临时 RestartMode=direct，待新进程就绪并确认看门狗心跳后恢复原模式。不要直接重启依赖链。
+- systemd 255 下实测 RestartMode=direct 仍会触发依赖服务重启。切换日志主进程前确认 socket 和看门狗正常，核对维护窗口范围，先验证替代出口，再逐台切换。重启后检查 Xray、Nginx、开发出口和日志管道。配额服务可以独立切换。
 - 每次更改定时器或服务配置，都须核对主备写入策略的原始调度清单和变更范围，保持备用端停写。回滚时恢复原单元和相应的校验证明，保留最新配额数据。
